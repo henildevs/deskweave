@@ -22,6 +22,8 @@ pub const OPEN_THERE: &str = concat!("Open ", name!(), " on your other computer"
 pub const LOOKING: &str = "Looking for it…";
 pub const STILL_LOOKING: &str = concat!("Still looking. Is ", name!(), " installed there?");
 pub const IS_OPEN: &str = "It is open there";
+pub const LEFT_ONE: &str = "You left this one out.";
+pub const LEFT_SOME: &str = "You left these out.";
 pub const CANNOT_SEE: &str = "They cannot see each other";
 pub const PORT_TAKEN: &str = "Another program here uses port 1716.";
 pub const NO_SIGHT: &str = concat!(
@@ -76,6 +78,12 @@ pub const CHOOSE_HERE: &str = "Choose here";
 /// The last two words stay in one line.
 pub const TURN_ON_ACCESS: &str = concat!("Turn on ", name!(), " under\u{a0}“Accessibility”");
 pub const MOUSE_NEEDS_IT: &str = "The mouse and keyboard need it.";
+/// After an update macOS can show a switch that is on and does nothing, or no Weave at all.
+pub const MOUSE_NEEDS_IT_MAC: &str = concat!(
+    "The mouse and keyboard need it. Is ",
+    name!(),
+    " missing there? Add it with “+”. Is it on already? Take it out with “−” first."
+);
 pub const ASKS_THERE: &str = "It asks you there.";
 pub const NOT_ALLOWED: &str = "Not allowed yet";
 pub const ASK_AGAIN: &str = "Ask again";
@@ -92,7 +100,6 @@ pub const IT_WORKS: &str = "It works";
 
 // It is finished, or not
 pub const NOTHING_YET: &str = "Nothing is shared yet.";
-pub const OPEN_AGAIN: &str = concat!("Open ", name!(), " there again.");
 pub const BY_ITSELF: &str = "It goes on by itself as soon as it is back.";
 pub const NOT_FINISHED: &str = "Not finished";
 pub const CHOOSE_AGAIN: &str = "Choose again";
@@ -104,8 +111,26 @@ fn them(name: &str) -> String {
     named(name, "the other one")
 }
 fn named(name: &str, long: &str) -> String {
-    let is_long = shown(name).chars().count() >= 16;
-    if is_long { long.into() } else { apart(name) }
+    if is_long(name) {
+        long.into()
+    } else {
+        apart(name)
+    }
+}
+fn is_long(name: &str) -> bool {
+    shown(name).chars().count() >= 16
+}
+
+/// Brings back one that was left out. With a long name there is no room for the last word.
+pub fn again(it: &str) -> String {
+    let after = if is_long(it) { "" } else { " again" };
+    format!("Show {}{after}", shown(it))
+}
+/// `me`: this computer. The other one may have left it out, and does not say so.
+pub fn open_again(me: &str) -> String {
+    let press = again(&unquoted(me));
+    let name = name!();
+    format!("Open {name} there again. If it is open, press “\u{2068}{press}\u{2069}” there.")
 }
 
 /// Below the clipboard and the files of a device, if they go one way only.

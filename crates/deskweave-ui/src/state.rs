@@ -46,6 +46,8 @@ pub struct Known {
     pub theme: Theme,
     /// `None`: this Deskweave does not have it.
     pub at_login: Option<bool>,
+    /// This desktop starts nothing at login without a line in its own settings.
+    pub login_line: Option<LoginLine>,
     pub icon: Option<bool>,
     /// A pop-up when a computer goes or is back.
     pub arrivals: Option<bool>,
@@ -82,8 +84,8 @@ pub struct Known {
     pub sending: Option<Sending>,
     /// Files hang over the window. They go to this one if they are let go beside all devices. Empty: to none.
     pub drag: Option<String>,
-    /// What did not arrive of what this window sent.
-    pub rest: Vec<Sending>,
+    /// Files that wait, or did not all arrive. At most one for each device.
+    pub early: Vec<Early>,
     pub sight: Option<Sight>,
     /// On the page of whom something is said about the last one, and what.
     pub ended: Option<(String, Problem)>,
@@ -91,8 +93,19 @@ pub struct Known {
     pub leaves: bool,
     /// What this window can still take back.
     pub undo: Option<Undo>,
+    /// A computer that had looked at this screen ended the pair. It stays until somebody has read it.
+    pub gone: Option<Problem>,
     /// Something about all of it is wrong. It wins over everything else that wants to stand there.
     pub bar: Option<Problem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoginLine {
+    pub desktop: &'static str,
+    /// `None`: a path in it has a character that would break it.
+    pub line: Option<String>,
+    /// Just now.
+    pub copied: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -215,6 +228,8 @@ impl Device {
 #[derive(Clone, Default)]
 pub struct Sending {
     pub to: String,
+    /// Of its transfer.
+    pub number: String,
     /// The name of each, and its size in bytes. A folder has none until it is counted.
     pub files: Vec<(String, Option<u64>)>,
     /// So many of them are there.
@@ -225,6 +240,25 @@ pub struct Sending {
     pub incoming: bool,
     /// The time that is left, or why there is none.
     pub how: String,
+}
+
+/// Files to or from a device that do not move: they wait, or it ended before all were there.
+#[derive(Clone, Default)]
+pub struct Early {
+    /// The ID of the device.
+    pub of: String,
+    /// What happened, and how far it came. The first can be empty.
+    pub lines: [String; 2],
+    /// It has ended: no more comes by itself.
+    pub is_over: bool,
+    /// It is one folder.
+    pub is_folder: bool,
+    /// For the page: the reason, or what happens next.
+    pub why: String,
+    /// What is still to be sent, as in [`Sending`]. Empty if they come from there, or were not sent by the app.
+    pub files: Vec<(String, Option<u64>)>,
+    /// To stop it, or to send the rest.
+    pub press: Press,
 }
 
 #[derive(Clone)]
@@ -317,6 +351,8 @@ pub struct View {
     pub notes: Vec<Press>,
     /// Somebody stands below this computer, where that line would be.
     pub is_under: bool,
+    /// Who stands above this computer, and who below it, has a second line below its name.
+    pub is_long: [bool; 2],
     /// What the button for one more computer says while one looks for this one. Empty: only its sign.
     pub offer: String,
     /// Nothing else on Your desk is as important.
@@ -353,6 +389,10 @@ pub fn view(known: &Known, open: &Open) -> View {
         (view.note, view.notes) = bottom(&known.note);
     }
     view.is_under = known.devices.iter().any(|d| d.place == Place::Below);
+    view.is_long = [Place::Above, Place::Below].map(|place| {
+        let mut devices = view.devices.iter();
+        devices.any(|d| d.place == place && !d.more.is_empty())
+    });
     view.offer = match &known.looking[..] {
         [] => String::new(),
         [name] if name.chars().count() < 16 => w::connect(name),
@@ -379,7 +419,7 @@ pub fn view(known: &Known, open: &Open) -> View {
         view.turn += &format!(" {:?} {}", press.act, press.of);
     }
     for press in view.scene.presses.iter().filter(|_| !view.scene.waits) {
-        view.row += &press.of;
+        view.row += &format!(" {:?} {}", press.act, press.of);
     }
     view
 }
@@ -407,15 +447,21 @@ fn bottom(note: &Note) -> (String, Vec<Press>) {
 fn over(known: &Known, step: Step) -> Scene {
     let mut scene = scene(known, step);
     let is_off = known.paused && known.bar.is_none();
+    let line = known.bar();
+    // A pair that is being made goes first. The note is there again after it.
+    let is_note = known.is_note(&line) && matches!(step, Step::Open | Step::Nothing);
     // The first page itself says why nothing runs, and the one without a network says that.
-    if step == Step::First || known.bar.is_none() && !is_off {
+    if step == Step::First || known.bar.is_none() && !is_off && !is_note {
         return scene;
     }
-    let line = known.bar();
     let is_main = !line.press.text.is_empty();
     // While files move, the button is not there, and the page stays as it is. UPDATED never has one.
     let is_whole = is_main || line.text == w::UPDATED;
-    let own = is_whole.then(|| w::on_a_page(&line.text)).flatten();
+    let own = if is_note {
+        Some((w::WAS_REMOVED, line.text.to_string()))
+    } else {
+        is_whole.then(|| w::on_a_page(&line.text)).flatten()
+    };
     if let Some((title, text)) = own {
         (scene.title, scene.text) = (title.into(), text);
         if is_main {
@@ -581,8 +627,17 @@ impl Known {
             }
             _ if self.paused => problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume)),
             _ if self.no_network => problem("", w::NO_NETWORK, Press::default()),
-            _ => Problem::default(),
+            // What is wrong now goes first. This waits.
+            _ => self.gone.clone().unwrap_or_default(),
         }
+    }
+    fn is_note(&self, line: &Problem) -> bool {
+        self.gone.as_ref() == Some(line)
+    }
+    /// While everything is off, nothing is said of its files.
+    fn early_of(&self, device: &Device) -> Option<&Early> {
+        let mut early = self.early.iter().filter(|_| !self.paused);
+        early.find(|early| early.of == device.id)
     }
     fn is_here(&self, device: &Device) -> bool {
         device.here && !self.paused
@@ -794,13 +849,21 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let note = note(device).filter(|_| told);
     // What somebody has to do comes first.
     let news = !device.came.is_empty() && !needs_you && sending.is_none();
+    let early = known
+        .early_of(device)
+        .filter(|_| !needs_you && !news && sending.is_none());
+    let [first, second] = early.map_or([""; 2], |early| [&*early.lines[0], &*early.lines[1]]);
+    let is_on_map = place != Place::Nowhere;
     let line = match note {
         _ if sending.is_some() => "",
         // Where its progress was.
         _ if news => &device.came,
+        // In the row below there is room for one: what has ended says that, the others how much it is.
+        _ if early.is_some_and(|early| early.is_over || is_on_map) && !first.is_empty() => first,
+        _ if early.is_some() => second,
         Some(note) => note,
         // On the map the dot says it.
-        None if place != Place::Nowhere => "",
+        None if is_on_map => "",
         None if !here => w::NOT_HERE,
         None if device.kind == Kind::Phone || !known.controls => w::CONNECTED,
         None => w::NO_PLACE,
@@ -826,6 +889,26 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         moving: sending.is_some(),
         gets: !known.paused && device.gets(),
         news,
+        more: if is_on_map && !first.is_empty() {
+            second
+        } else {
+            ""
+        }
+        .into(),
+        // Whoever is not connected has a sign for that.
+        sign: match early {
+            Some(early) if here || early.is_over => {
+                if early.is_folder {
+                    "folder"
+                } else {
+                    "files"
+                }
+            }
+            _ => "",
+        }
+        .into(),
+        ended: early.is_some_and(|early| early.is_over),
+        press: early.map(|early| early.press.clone()).unwrap_or_default(),
         ..known.inside(&device.id)
     }
 }
@@ -916,6 +999,28 @@ fn files(sending: &Sending) -> Vec<File> {
     sending.files.iter().enumerate().map(file).collect()
 }
 
+/// What waits, or did not all arrive, on the page of its device.
+fn early(part: &mut Part, early: &Early) {
+    let [first, second] = &early.lines;
+    let (name, text) = if !early.files.is_empty() {
+        (first, early.why.clone())
+    } else if first.is_empty() {
+        (second, early.why.clone())
+    } else {
+        (first, format!("{second}. {}", early.why))
+    };
+    if !name.is_empty() {
+        let line = line(name, text.trim_end(), LineKind::Text);
+        part.arrived.insert(0, line);
+    }
+    part.files = files(&Sending {
+        files: early.files.clone(),
+        ..Sending::default()
+    });
+    part.said.running = second.into();
+    part.said.stop = early.press.clone();
+}
+
 /// One device, everyday.
 fn one(known: &Known, device: &Device) -> Part {
     let name = w::shown(&device.name);
@@ -939,6 +1044,9 @@ fn one(known: &Known, device: &Device) -> Part {
             text = format!("{text}\n{}", last.text);
         }
         let mut part = said(name, text);
+        if let Some(it) = known.early_of(device) {
+            early(&mut part, it);
+        }
         part.said.problem = device.problem.clone().unwrap_or_default();
         return Part { presses, ..part };
     }
@@ -975,16 +1083,18 @@ fn one(known: &Known, device: &Device) -> Part {
         .unwrap_or_default();
     if let Some(sending) = sending {
         part.files = files(sending);
-        part.said.stop = press(w::STOP, Act::Stop);
-    } else if device.sends() {
-        part.said.send = main(w::SEND, Act::Send);
-        if device.folders {
-            part.said.send_folder = press(w::SEND_FOLDER, Act::SendFolder);
+        part.said.stop = on(&sending.number, press(w::STOP, Act::Stop));
+    } else {
+        let it = known.early_of(device);
+        if let Some(it) = it {
+            early(&mut part, it);
         }
-        if let Some(rest) = known.rest.iter().find(|r| r.to == device.id) {
-            part.files = files(rest);
-            part.said.running = rest.how.clone().into();
-            part.said.stop = press(w::SEND_REST, Act::Rest);
+        // What waits goes first.
+        if device.sends() && part.said.stop.act != Act::Stop {
+            part.said.send = main(w::SEND, Act::Send);
+            if device.folders {
+                part.said.send_folder = press(w::SEND_FOLDER, Act::SendFolder);
+            }
         }
     }
     let sight = known.sight.as_ref();
@@ -1172,6 +1282,21 @@ fn settings(known: &Known) -> Part {
     ];
     lines.retain(|l| !(known.no_files && l.press.act == Act::Folder));
     lines.extend(at_login(known));
+    lines.extend(known.login_line.as_ref().map(|it| {
+        let text = w::needs_a_line(it.desktop);
+        let button = if it.copied {
+            w::LINE_COPIED
+        } else {
+            w::COPY_THE_LINE
+        };
+        match it.line {
+            None => line(&text, "", LineKind::Text),
+            Some(_) => Line {
+                press: press(button, Act::CopyLine),
+                ..line(&text, "", LineKind::Button)
+            },
+        }
+    }));
     let shows = if known.icon_broke {
         w::ICON_BROKE
     } else if known.no_panel {
@@ -1823,6 +1948,44 @@ mod tests {
         assert_eq!(view(&known, &Open::Settings).right.said.text, "");
     }
 
+    /// What is wrong now goes first, and the note is there as soon as that is over.
+    #[test]
+    fn a_note_waits_until_all_else_is_said() {
+        type Set = fn(&mut Known, bool);
+        let mut known = known();
+        known.gone = Some(problem("", "It looked.", press(w::OK, Act::Sight)));
+        let bar = |known: &Known| view(known, &Open::Map).bar.text;
+        let title = |known: &Known, step| view(known, &Open::Pair(step)).scene.title;
+        let wrong: [(Set, &str); 3] = [
+            (|known, is| known.paused = is, w::IS_OFF),
+            (|known, is| known.no_network = is, w::NO_NETWORK),
+            (
+                |known, is| known.bar = is.then(|| problem("", w::NOT_COPIED, Press::default())),
+                w::NOT_COPIED,
+            ),
+        ];
+        for (set, says) in wrong {
+            set(&mut known, true);
+            assert_eq!(bar(&known), says);
+            assert_ne!(title(&known, Step::Open), w::WAS_REMOVED, "{says}");
+            set(&mut known, false);
+            assert_eq!(bar(&known), "It looked.", "after {says}");
+            for step in [Step::Open, Step::Nothing] {
+                assert_eq!(title(&known, step), w::WAS_REMOVED, "after {says}");
+            }
+        }
+        // It comes between nobody who is just making a pair.
+        for step in [
+            Step::First,
+            Step::Code,
+            Step::Many,
+            Step::Address,
+            Step::Gone,
+        ] {
+            assert_ne!(title(&known, step), w::WAS_REMOVED, "{step:?}");
+        }
+    }
+
     #[test]
     fn what_can_be_undone_stays_while_all_is_off() {
         let mut known = known();
@@ -1841,6 +2004,7 @@ mod tests {
         known.ready = None;
         let gone = known.devices.pop().unwrap();
         known.undo = Some(Undo::Forgot(Box::new(gone)));
+        known.gone = Some(problem("", "It looked.", press(w::OK, Act::Sight)));
         assert_eq!(view(&known, &Open::Map).bar.press.act, Act::Undo);
         known.undo = Some(Undo::Moved("moved".into(), vec![]));
         assert_eq!(view(&known, &Open::Edit("mac".into())).said, "moved");

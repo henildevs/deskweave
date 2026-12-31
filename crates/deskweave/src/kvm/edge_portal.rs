@@ -1175,7 +1175,7 @@ impl Portal {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashSet;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
@@ -1192,7 +1192,8 @@ pub(super) mod tests {
 
     use deskweave_core::portal::PORTAL;
 
-    use super::super::remote_desktop::{RemoteDesktop, last_answers, owed, tests as controlled};
+    use super::super::remote_desktop::tests::{self as controlled, asked};
+    use super::super::remote_desktop::{RemoteDesktop, last_answers};
     use crate::saving::{self, Turn};
 
     use super::*;
@@ -1222,8 +1223,8 @@ pub(super) mod tests {
         error: &'static str,
         /// What it says to each request. 0 is yes.
         code: u32,
-        /// It needs so long for that.
-        slow: Duration,
+        /// It does not say it as long as this is set.
+        waits: Rc<Cell<bool>>,
         /// The rights go a moment after the first question, in the pause before the next try.
         forgets: bool,
         /// After so many of them it says yes.
@@ -1652,8 +1653,10 @@ pub(super) mod tests {
                 let interface = "org.freedesktop.portal.Request";
                 let signal = Message::signal(path, interface, "Response").expect("signal");
                 let signal = signal.sender(THEM).expect("sender").build(&(code, results));
-                let slow = self.world.borrow().slow;
-                tokio::time::sleep(slow).await;
+                let waits = Rc::clone(&self.world.borrow().waits);
+                while waits.get() {
+                    tokio::time::sleep(ms(1)).await;
+                }
                 self.bus.send(&signal.expect("signal")).await.expect("send");
             }
         }
@@ -1849,7 +1852,7 @@ pub(super) mod tests {
             refuses: "",
             error: "org.example.No",
             code: 0,
-            slow: Duration::ZERO,
+            waits: Rc::default(),
             zones: vec![(1920, 1080, 0, 0)],
             layout: None,
             barriers: Vec::new(),
@@ -2119,7 +2122,7 @@ pub(super) mod tests {
     /// The capture and the control are asked for at the same time.
     #[test]
     fn the_end_waits_for_each_answer() {
-        for (desktop, control) in [("51.2", 0), (PLASMA, 80)] {
+        for (desktop, is_control_first) in [("51.2", true), (PLASMA, false)] {
             let each = move || {
                 try_all(async {
                     let dir = tempfile::tempdir().expect("temp dir");
@@ -2130,10 +2133,11 @@ pub(super) mod tests {
                     let world = controlled::serve(&bus, world);
                     let token = Token { ours, old: None };
                     let other = RefCell::new(PathBuf::new());
+                    let waits = Rc::new(Cell::new(true));
                     let captures = async {
-                        until("the control is asked for", || owed() == 1).await;
+                        until("the control is asked for", || asked() == 1).await;
                         let captures = desk(desktop, |w| {
-                            w.slow = ms(40);
+                            w.waits = Rc::clone(&waits);
                             let ours = w.token().ours;
                             std::fs::write(&ours, "one").expect("write");
                             *other.borrow_mut() = ours;
@@ -2141,17 +2145,23 @@ pub(super) mod tests {
                         captures.await
                     };
                     let end = async {
-                        until("both are asked", || owed() == 2).await;
-                        spawn(async move {
-                            tokio::time::sleep(ms(control)).await;
+                        until("both are asked", || asked() == 2).await;
+                        let answers = async {
+                            world.borrow_mut().waits = !is_control_first;
+                            waits.set(is_control_first);
+                            tokio::time::sleep(ms(40)).await;
                             world.borrow_mut().waits = false;
-                        });
-                        last_answers().await;
-                        let _ = saving::all_until(Turn::First).await;
-                        for file in [&token.ours, &*other.borrow()] {
-                            let saved = std::fs::read_to_string(file).expect("a file");
-                            assert_eq!(saved, "new", "{desktop}");
-                        }
+                            waits.set(false);
+                        };
+                        let ends = async {
+                            last_answers().await;
+                            let _ = saving::all_until(Turn::First).await;
+                            for file in [&token.ours, &*other.borrow()] {
+                                let saved = std::fs::read_to_string(file).expect("a file");
+                                assert_eq!(saved, "new", "{desktop}");
+                            }
+                        };
+                        tokio::join!(ends, answers);
                     };
                     let controls = RemoteDesktop::open(&bus, &token, desktop != PLASMA, true);
                     let _ = tokio::join!(controls, captures, end);

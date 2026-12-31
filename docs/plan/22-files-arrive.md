@@ -79,9 +79,10 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 - **The rest** has its own totals, so that the receiver does not miss the files it has. The places count on. **A folder** counts as one file and begins again as a whole.
 - **How long:** 24 hours after the last break, or until the eleventh break in a row without one more file that arrived.
 - **What it holds:** paths, sizes and times. No open file, no buffer and no port. Later jobs for the same device stand behind it: the receiver remembers only the last one, so they would take its place. Dragged files wait, too.
-- **"Cancel" is on both sides** while the rest is missing. On the receiver it marks the job as stopped. It comes with 22c, which is not built without it.
+- **"Cancel" is on both sides** while files move. While a rest is only awaited, the sender has it, and the receiver sees what has arrived and has no button. The command `files cancel` can still stop it there: that marks the job as stopped.
 - **The receiver promises nothing.** It says "The rest may still come", which is always true, so it needs no timer to take that back. If the job ends at the sender, by a stop or an error, the sender says so with an
   empty packet `deskweave.files.rest`, and the receiver stops saying it. If the sender's computer was restarted, nobody says it.
+  So the app gives the sender 30 seconds after it is back. If nothing has begun by then, it says "Not finished".
 
 ## What people see
 
@@ -91,12 +92,13 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 | All bytes have left | "Being saved there" | as today |
 | The end, with an answer | "Arrived on MacBook." | "5 files are in Downloads" (21d) |
 | The end, without one | "Sent to Pixel." | as today |
-| Not saved there | "It does not take the rest. It was stopped there, or it could not be saved, or Weave was restarted there." The pop-up also says "2 of 5 files arrived" | as today, with the reason |
-| The break, at once | "Waits for up to a day", with what has arrived and "Stop" | In the app "Not everything from Tower has arrived. The rest may still come.", with "Stop". The pop-up also says how many have not come |
+| Not saved there | "Not finished". "It does not take the rest. It was stopped there, or it could not be saved, or Weave was restarted there." The pop-up also says "2 of 5 files arrived" | as today, with the reason |
+| The break, at once | "Disconnected", "2 files waiting", with "Stop" | In the app "Disconnected", "2 of 5 arrived", without a button. The pop-up also says how many have not come |
 | The end after a break | "Arrived on MacBook." | "3 files are in Downloads", as the rest is a job of 3 |
-| Stopped there, or its Weave was restarted | "It does not take the rest. It was stopped there, or it could not be saved, or Weave was restarted there." | as today |
-| Stopped here after the last byte of a file | "Stopped. One file may have arrived." | "1 file is in Downloads": a whole file is never thrown away |
-| 24 hours, or the eleventh break | "It did not come back." or "The connection breaks off again and again." With "Send the rest" | - |
+| Stopped there, or its Weave was restarted | "Not finished". "It does not take the rest. It was stopped there, or it could not be saved, or Weave was restarted there." | as today |
+| Stopped here | "Stopped", "2 of 5 arrived" for ten seconds, and nothing to press | as today |
+| Stopped here after the last byte of a file | "Stopped", "One more may be there" | "1 file is in Downloads": a whole file is never thrown away |
+| 24 hours, or the eleventh break | "Not finished". "It did not come back." or "The connection breaks off again and again." With "Send the rest" | - |
 | Quit Weave while something waits | The question that is asked for running files counts it, too | - |
 
 - The receiver says that the rest may come only if the sender lists `deskweave.files.rest` and nobody stopped it. From others it says what it says today. `files` tells programs so with `restMayCome`.
@@ -106,6 +108,13 @@ Any other end is one more break, and the sender asks again. That is safe, as the
   a "no", as that can mean that Weave was started again there. A folder that is stopped here while it is saved there counts, too. The app says then that
   something may be missing, also after one more try that failed before anything arrived. The pop-up says how many arrived, and that one more may be there.
   The app says the same when Weave ends here while files go: what it knew last can be old.
+
+In the app this stands below the device on the map, in two lines, with the button on its screen if that is large enough. The reason and
+the list are on its page, and no longer in the line on top. "Not finished" stays until something new goes to that device, or
+the app is closed. Then nothing offers the rest any more. All that waits for one device is counted together, and one "Stop" stops it,
+the last one first, so that none of them has its turn in between.
+What something else has sent, such as the menu of the file manager, is told the same way, but without "Send the rest": the app does not know where
+those files lie.
 
 ## If the other computer is hostile
 

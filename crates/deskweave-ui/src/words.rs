@@ -177,6 +177,7 @@ pub const OR_DROP: &str = "Or drop them here.";
 pub const LET_GO: &str = "Let go to send";
 pub const STOP: &str = "Stop";
 pub const SEND_REST: &str = "Send the rest";
+pub const SEND_AGAIN: &str = "Send again";
 pub const SHOW: &str = "Show";
 pub const GONE: &str = "It is not there any more.";
 pub const TURNING_ON: &str = "Turning on";
@@ -230,7 +231,7 @@ pub fn not_here(last: &str, no_network: bool, is_phone: bool) -> String {
     format!("Not here.{when}{then}")
 }
 pub const IS_WAITING: &str = "Waiting";
-pub const IS_AWAY: &str = "Waits for up to a day";
+pub const GOES_ON: &str = "Goes on by itself if it is back within a day.";
 pub const MAY_COME: &str = "The rest may still come.";
 pub const IS_MOVING: &str = "On the way";
 pub const IS_COUNTING: &str = "Counting what is in it";
@@ -239,16 +240,21 @@ pub const IS_SAVING: &str = "Being saved there";
 /// The name of a file. The dots come before its ending: that says what it is.
 pub fn file(name: &str) -> String {
     let name = shown(name);
-    let count = name.chars().count();
     if name == NO_NAME {
         "A file without a name".into()
-    } else if count <= 30 {
-        name
     } else {
-        let start: String = name.chars().take(17).collect();
-        let end: String = name.chars().skip(count - 12).collect();
-        format!("{}…{end}", start.trim_end())
+        cut(name, 17, 12)
     }
+}
+/// So many letters of its start and of its end.
+fn cut(name: String, start: usize, end: usize) -> String {
+    let count = name.chars().count();
+    if count <= start + 1 + end {
+        return name;
+    }
+    let start: String = name.chars().take(start).collect();
+    let end: String = name.chars().skip(count - end).collect();
+    format!("{}…{end}", start.trim_end())
 }
 
 /// Of files that come in, only the current name and the numbers are known.
@@ -258,18 +264,41 @@ pub fn one_of(name: &str, at: u64, files: u64) -> String {
         _ => format!("{at} of {files}: {}", file(name)),
     }
 }
-pub fn not_sent(files: usize) -> String {
-    match files {
-        1 => "This was not sent".into(),
-        _ => format!("{files} were not sent"),
+
+// Below a device: files that wait, or did not all arrive. Each of the two lines has room for about 20 letters.
+pub const DISCONNECTED: &str = "Disconnected";
+pub const NOT_FINISHED: &str = "Not finished";
+pub const STOPPED: &str = "Stopped";
+/// `folders`: how many of them are folders. Only a single one is called by its name.
+pub fn waiting(name: &str, files: u64, folders: u64) -> String {
+    match (files, folders) {
+        (1, 0) => "1 file waiting".into(),
+        (1, _) => format!("\u{2068}{}\u{2069} waiting", cut(shown(name), 7, 4)),
+        (n, 0) => format!("{n} files waiting"),
+        (n, _) => format!("{n} waiting"),
     }
 }
-/// Nobody knows whether the first one of them arrived.
-pub fn may_be_missing(files: usize) -> String {
-    match files {
-        1 => "This may be missing there".into(),
-        _ => format!("{files} may be missing there"),
+/// `is_there`: the other one has said so. Without that they are only sent.
+pub fn so_far(done: u64, files: u64, is_there: bool) -> String {
+    match done {
+        0 => "Nothing arrived".into(),
+        _ if is_there => format!("{done} of {files} arrived"),
+        _ => format!("{done} of {files} sent"),
     }
+}
+/// Nobody knows whether the next one after `done` arrived.
+pub fn in_doubt(done: u64, files: u64, stopped: bool) -> &'static str {
+    match (files, files - done) {
+        (1, _) if stopped => "It may be there",
+        _ if stopped && done == 0 => "One may be there",
+        _ if stopped => "One more may be there",
+        (1, _) => "It may be missing",
+        (_, 1) => "One may be missing",
+        _ => "Some may be missing",
+    }
+}
+pub fn may_come(files: u64) -> String {
+    format!("{files} may still come")
 }
 /// `folders`: how many of them are folders.
 pub fn arrived(files: u64, folders: u64) -> String {
@@ -347,22 +376,6 @@ pub fn not_from_here(n: usize) -> String {
 }
 /// They were dropped, and something else is still on its way.
 pub const IS_NEXT: &str = "This is sent next.";
-/// `known`: how many are here, and how many there were to be. `None`: more may still come.
-pub fn not_all_from(it: &str, known: Option<(u64, u64)>) -> String {
-    let it = the(it);
-    match known {
-        Some((0, 1)) => format!("A file from {it} did not arrive."),
-        Some((0, files)) => format!("{files} files from {it} did not arrive."),
-        Some((done, files)) if done < files => {
-            let rest = files - done;
-            format!("{done} of {files} files from {it} arrived, {rest} did not.")
-        }
-        _ => format!("Not everything from {it} has arrived."),
-    }
-}
-pub const STOPPED: &str = "Stopped. Not everything has arrived.";
-/// All of one had left already. It need not be the last one: the next may be on its way.
-pub const STOPPED_LATE: &str = "Stopped. One file may have arrived.";
 
 /// Name and line of a choice. `None`: this version does not know the word.
 pub fn choice(
@@ -528,6 +541,13 @@ pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 pub fn forgot_us(it: &str) -> String {
     format!("{} does not know this computer any more.", start(&the(it)))
 }
+/// Above the note on the page of connecting.
+pub const WAS_REMOVED: &str = "This computer was removed";
+/// Only this one says who did it: without a note the pair may have ended here, outside the app. `when`: from [`day_of`].
+pub fn forgot_us_after(it: &str, when: &str) -> String {
+    let it = start(&the(it));
+    format!("{it} removed this computer. It last looked at this screen {when}.")
+}
 /// What the daemon says in one word (`why`): what, and what can be done.
 #[expect(
     clippy::too_many_lines,
@@ -558,7 +578,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             concat!(
                 "In the System Settings, under Privacy and Security, Accessibility, turn on ",
                 name!(),
-                ". If you started it in the Terminal, turn on the Terminal."
+                ". Is it missing there? Add it with “+”. Is it on already? Take it out with “−” first. \
+                If you started it in the Terminal, turn on the Terminal."
             ),
         ),
         "password_field" => (
@@ -1164,12 +1185,12 @@ const MACOS_FIRST: &str = "macOS has to allow it first";
 const MACOS_THERE: &str = concat!(
     "There, turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 const MACOS_HERE: &str = concat!(
     "Turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 fn ask_again(seconds: Option<u64>) -> String {
     match seconds.unwrap_or(60).div_ceil(60) {
@@ -1278,6 +1299,14 @@ pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";
 pub const BY_ITSELF: &str = "Start by itself";
 pub const AT_LOGIN: &str = "When you log in";
+/// Below that, on a desktop that starts nothing by itself.
+pub fn needs_a_line(desktop: &str) -> String {
+    format!("{desktop} needs one line in its own settings.")
+}
+pub const COPY_THE_LINE: &str = "Copy the line";
+pub const LINE_COPIED: &str = "Copied";
+/// On "Your desk", after the yes to starting at login.
+pub const ONE_MORE_STEP: &str = "One more step in Settings";
 pub const ICON: &str = if cfg!(windows) {
     "Icon beside the clock"
 } else if cfg!(target_os = "macos") {
@@ -1373,6 +1402,20 @@ mod tests {
             }
         }
         assert_eq!(short("The disk is full"), "The disk is full");
+    }
+
+    #[test]
+    fn a_mac_names_the_right_list_and_the_right_button() {
+        let mouse = why("no_permission").unwrap().1;
+        for says in ["Accessibility", "Add it with “+”", "Take it out with “−”"] {
+            assert!(mouse.contains(says), "{says}: {mouse}");
+        }
+        let there = ended("permission", "MacBook", false, true, None).unwrap().1;
+        assert!(there.starts_with("There, "), "{there}");
+        for screen in [there.as_str(), MACOS_HERE] {
+            assert!(screen.contains("under Screen Recording"), "{screen}");
+            assert!(screen.contains("add it with “+”"), "{screen}");
+        }
     }
 
     #[test]

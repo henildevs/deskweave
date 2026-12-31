@@ -1,6 +1,9 @@
 open-1 | Open Weave on your other computer | Looking for it… |  |
 open-2 | Open Weave on your other computer | Still looking. Is Weave installed there? | [It is open there] |
 open-3 | Open Weave on your other computer | Looking for it… | [Back] |
+open-left | Open Weave on your other computer | You left this one out. | [Show MacBook again] |
+open-left-long | Open Weave on your other computer | You left this one out. | [Show The computer below the stairs] |
+open-left-4 | Open Weave on your other computer | You left these out. | [Show MacBook again] [Show MacBook again(2)] [Show MacBook again(3)] [Show MacBook again(4)] [It is open there] [Back] |
 code-shows | Type this on your other computer | Only on one you trust. | [Not this one] |
 code-types | What does Home PC show? |  | [Show it here] [Not this one] |
 code-types-2 | What does Home PC show? |  | [Show it here] [Not this one] | 4, 8
@@ -13,7 +16,7 @@ share-3 | Choose what to share | Only Home PC controls MacBook and may ask to se
 share-4 | Choose what to share | Only MacBook controls Home PC and may ask to see it. | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
 share-locked | Choose what to share | An administrator has locked files. | [Go on*] | Mouse and keyboard, Screen, Clipboard, Files
 share-waits | Connected | Choose on MacBook what to share. | [Choose here] |
-allow | Turn on Weave under “Accessibility” | The mouse and keyboard need it. | [Open System Settings*] [Back] |
+allow | Turn on Weave under “Accessibility” | The mouse and keyboard need it. Is Weave missing there? Add it with “+”. Is it on already? Take it out with “−” first. | [Open System Settings*] [Back] |
 allow-waits | Connected | The mouse and keyboard still wait for MacBook. |  |
 stands-1 | Where does Home PC stand? |  |  | Above, Left, Right, Below
 stands-2 | Where does Home PC stand? |  | [Go on*] | Above, Home PC, Right, Below
@@ -40,7 +43,7 @@ address-2 | Nobody answers there | Check the address. A firewall there can stop 
 offline | This computer is offline | Connect it to the same Wi-Fi or router as the other one. |  |
 many | Where do you see the number? |  | [Home PC] [Studio PC] [Show it here] |
 many-same | Where do you see the number? |  | [Home PC] [Home PC(2)] [Home PC(3)] [Home PC(4)] [Home PC(5)] [Show it here] |
-gone | MacBook is not there any more | Open Weave there again. | [Back] |
+gone | MacBook is not there any more | Open Weave there again. If it is open, press “Show Home PC again” there. | [Back] |
 unheard | Home PC does not answer | It goes on by itself as soon as it is back. | [Close*] |
 unfinished | Not finished | Nothing is shared yet. | [Choose again*] |
 without-1 | Connected | Both share clipboard and files. | [Done*] [Change] |
@@ -61,7 +64,7 @@ share-waits-long | Connected | Choose on the other one what to share. | [Choose 
 allow-waits-long | Connected | The mouse and keyboard still wait for the other one. |  |
 stands-1-long | Where does the other one stand? |  |  | Above, Left, Right, Below
 stands-waits-long | Connected | Choose on the other one where this one stands. | [Choose here] |
-gone-long | The other one is not there any more | Open Weave there again. | [Back] |
+gone-long | The other one is not there any more | Open Weave there again. If it is open, press “Show Home PC again” there. | [Back] |
 go-1-long | Now go over to the other one | Push the mouse past the left edge. | [Back] |
 go-late-long | Does it not go over? | Maybe the other one stands on another side. | [Choose the side again*] [Later] |
 done-2-long | Your mouse is over there |  |  |

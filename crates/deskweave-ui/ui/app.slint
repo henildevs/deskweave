@@ -13,6 +13,12 @@ export { Look, Do, Say, Now, Drag, Loom, Pictures }
 // What this computer has to say: it is turned off, or something can be taken back.
 component Bar inherits Rectangle {
     in property <Problem> problem;
+    // With more lines the app would be too low for all the rest.
+    in property <bool> brief;
+    // Then it became another one. The second press of two was meant for the button before. Only its own button waits: this
+    // line can change again and again, and "Stop" has to be heard.
+    property <duration> since: -500ms;
+    changed problem => { root.since = animation-tick(); }
     border-radius: 12px;
     background: Look.plain.card;
     border-width: problem.text == "" ? 0px : 1px;
@@ -29,11 +35,15 @@ component Bar inherits Rectangle {
                 text: root.problem.title + root.problem.text;
                 font-weight: root.problem.text == "" ? 650 : 400;
                 wrap: word-wrap;
-                // Others may have a very long name in them. The path of a file of ours has to be read to its end.
-                height: Math.min(self.preferred-height, root.problem.ours ? 180px : 60px); low: self.preferred-height > self.height + 0.5px;
+                // Others may have a very long name in them. The path of a file of ours and who looked have to be read to the end.
+                height: Math.min(self.preferred-height, !root.problem.ours ? 60px : root.brief ? 80px : 180px); low: self.preferred-height > self.height + 0.5px;
             }
         }
-        if root.problem.press.text != "": VerticalLayout { alignment: center; Button { once: true; press: root.problem.press; } }
+        if root.problem.press.text != "": VerticalLayout { alignment: center; Button {
+            once: true;
+            press: root.problem.press;
+            clicked => { if (animation-tick() - root.since >= 500ms) { Do.go(self.press.act, self.press.of); } }
+        } }
     }
 }
 
@@ -52,6 +62,8 @@ export component App inherits Window {
     in property <string> note;
     in property <[Press]> notes;
     in property <bool> is-under;
+    in property <bool> long-above;
+    in property <bool> long-below;
     in property <string> offer;
     in property <bool> offers-first;
     in property <string> question;
@@ -103,6 +115,18 @@ export component App inherits Window {
         Do.rest = true;
         rest.restart();
     }
+    // Slint lets a program reach the clipboard only through a field. What is selected starts its cursor, which wakes the app
+    // twice a second, and only the loss of the keyboard ends that. So it has the keyboard for this moment.
+    public function copy(text: string) {
+        copied.text = text;
+        copied.focus();
+        copied.select-all();
+        copied.copy();
+        copied.text = "";
+        keys.focus();
+    }
+    // Nobody sees these colours. Without them Slint puts in its own, and 5 kB of code for them.
+    copied := TextInput { visible: false; read-only: true; color: transparent; selection-background-color: transparent; selection-foreground-color: transparent; text-cursor-width: 0px; }
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
     rest := Timer { interval: 500ms; running: Do.wait || Do.rest; triggered => { Do.wait = false; Do.rest = false; } }
@@ -170,6 +194,8 @@ export component App inherits Window {
             height: self.min-height;
             visible: root.told.text != "" || root.told.title != "";
             problem: root.told;
+            // Only who looked: the path of a file is always whole.
+            brief: root.height < 560px && root.told.press.act == Act.sight;
         }
 
         if root.side-width < root.width && root.page != Page.pair: Rectangle {
@@ -216,6 +242,8 @@ export component App inherits Window {
                     note: root.note;
                     notes: root.notes;
                     is-under: root.is-under;
+                    long-above: root.long-above;
+                    long-below: root.long-below;
                     m: root.m;
                     narrow: root.narrow;
                 }

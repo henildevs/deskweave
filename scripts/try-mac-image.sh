@@ -129,6 +129,9 @@ has() { # <Info.plist> <key> <value>
   [ "$its" = "$3" ] || no "$1: $2 is \"$its\", not \"$3\""
 }
 has "$app/Contents/Info.plist" LSMinimumSystemVersion 13.0
+for place in DownloadsFolder DesktopFolder DocumentsFolder RemovableVolumes NetworkVolumes; do
+  has "$app/Contents/Info.plist" "NS${place}UsageDescription" "$(basename "$app" .app) saves the files you receive, and reads those you send."
+done
 for file in icon.icns copyright.txt licences.txt font-license.txt; do
   [ -s "$app/Contents/Resources/$file" ] || no "$file is not in the app"
 done

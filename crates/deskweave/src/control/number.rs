@@ -59,7 +59,7 @@ pub fn hold(req: &ipc::Request, app: &Rc<AppState>, held: &mut Option<Held>) -> 
     answer(app)
 }
 
-/// The other things to do: `show`, `new`, `aside` and `type`.
+/// The other things to do: `show`, `new`, `aside`, `back` and `type`.
 pub async fn number_command(req: &ipc::Request, app: &AppState) -> Result<Value, Refusal> {
     let id = || {
         let id = req.args.get("id").and_then(Value::as_str);
@@ -74,9 +74,13 @@ pub async fn number_command(req: &ipc::Request, app: &AppState) -> Result<Value,
             let id = id()?;
             registry.borrow_mut().number_do(|n| n.aside(id, now));
         }
+        Some("back") => {
+            let id = id()?;
+            registry.borrow_mut().number_do(|n| n.back(id));
+        }
         Some("type") => return type_number(req, app, id()?).await,
         _ => {
-            let text = "say what: open, close, show, new, type or aside";
+            let text = "say what: open, close, show, new, type, aside or back";
             return Err(Refusal(ErrorCode::BadArgs, text.to_owned(), None));
         }
     }

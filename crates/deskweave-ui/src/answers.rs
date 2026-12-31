@@ -585,11 +585,15 @@ pub fn press(text: &str, act: Act, of: &str) -> Press {
     }
 }
 
-/// The files that move now, or next. Ours before those that come in.
+/// The files that move now, or next. Ours before those that come in. Not what waits for a device that is away.
 pub fn transfer(all: &Value) -> Option<&Value> {
     let first = |(way, state): (&str, &str)| {
-        let is_it =
-            |t: &&Value| t["direction"] == way && t["state"] == state && t["kind"] == "file";
+        let is_it = |t: &&Value| {
+            t["direction"] == way
+                && t["state"] == state
+                && t["kind"] == "file"
+                && t["why"] != "away"
+        };
         list(&all["files"]["transfers"]).filter(is_it).last()
     };
     let ways = [
@@ -609,7 +613,7 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
 pub fn is_moving(all: &Value) -> bool {
     list(&all["files"]["transfers"]).any(moves)
 }
-fn moves(transfer: &Value) -> bool {
+pub fn moves(transfer: &Value) -> bool {
     transfer["state"] == "running" || transfer["state"] == "waiting"
 }
 
@@ -619,12 +623,11 @@ pub fn goes_to(all: &Value, id: &str) -> bool {
     list(&all["files"]["transfers"]).any(is_it)
 }
 
-/// The files that did not arrive. `None`: nothing is known of any yet.
-pub fn not_got(all: &Value) -> Option<Vec<Value>> {
-    let failed =
-        |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "failed";
+/// The numbers of what did not arrive. `None`: nothing is known of any yet.
+pub fn failed(all: &Value) -> Option<Vec<Value>> {
     let transfers = all["files"]["transfers"].as_array()?;
-    Some(transfers.iter().filter(failed).cloned().collect())
+    let failed = transfers.iter().filter(|t| t["state"] == "failed");
+    Some(failed.map(|t| t["id"].clone()).collect())
 }
 
 /// `files`: with the folders. `folders`: of many only those that are listed.
@@ -760,6 +763,11 @@ fn last_look(at: &Value, seconds: &Value, now: u64, calendar: fn(i64) -> Option<
     }
 }
 
+/// Whether a note says that it ended the pair.
+pub fn is_noted(all: &Value, id: &str) -> bool {
+    list(&all["devices"]["gone"]).any(|it| it["id"] == id)
+}
+
 /// `now`: the seconds since 1970.
 #[expect(
     clippy::too_many_lines,
@@ -880,6 +888,17 @@ pub fn known(all: &Value, now: u64) -> Known {
             let names = ids.iter().map(|id| name(entry(all, &text(id))));
             names.collect()
         }),
+        gone: list(&all["devices"]["gone"]).next().map(|it| {
+            let when = last_look(&it["lastLook"], &it["lastLookFor"], now, Clock::at);
+            let of = format!("read {} {}", it["lastLook"], text(&it["id"]));
+            Problem {
+                text: w::forgot_us_after(&name(it), &when).into(),
+                press: press(w::OK, Act::Sight, &of),
+                // A long name takes none of it away.
+                ours: true,
+                ..Problem::default()
+            }
+        }),
         no_network: no_network && !paired.is_empty(),
         pointer: match kvm["state"].as_str() {
             Some("driving") => text(&kvm["device"]),
@@ -907,6 +926,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             };
             Sending {
                 to: text(&t["device"]),
+                number: t["id"].to_string(),
                 files: vec![(
                     w::one_of(&text(&t["name"]), done + 1, files),
                     (!is_counting).then_some(size),
@@ -915,7 +935,6 @@ pub fn known(all: &Value, now: u64) -> Known {
                 incoming,
                 part: part.min(1.0) as f32,
                 how: match t["state"] == "waiting" {
-                    true if t["why"] == "away" => w::IS_AWAY,
                     true => w::IS_WAITING,
                     false if is_counting => w::IS_COUNTING,
                     false if t["saving"] == true => w::IS_SAVING,
@@ -936,6 +955,38 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_766_100_000;
+
+    #[test]
+    fn a_note_is_there_until_it_is_read() {
+        let note = |id: &str, name: &str, seconds: Value| json!({ "id": id, "name": name, "lastLook": NOW, "lastLookFor": seconds });
+        let notes = [
+            note("mac", "MacBook", json!(840)),
+            note("b", "nobody", Value::Null),
+        ];
+        let mut all = json!({ "devices": { "devices": [], "gone": notes } });
+        let shown = known(&all, NOW).gone.expect("a note");
+        let says = w::forgot_us_after("MacBook", "today from ").replace("from .", "from ");
+        assert!(shown.text.starts_with(&says), "{}", shown.text);
+        assert_eq!(
+            (&*shown.press.text, &*shown.press.of),
+            (w::OK, &*format!("read {NOW} mac"))
+        );
+        assert!(
+            shown.ours
+                && shown.press.act == Act::Sight
+                && is_noted(&all, "b")
+                && !is_noted(&all, "c")
+        );
+
+        all["devices"]["gone"] = json!([note("b", "nobody", Value::Null)]);
+        let shown = known(&all, NOW).gone.expect("the next note").text;
+        let says = w::forgot_us_after(&format!("{} nobody", w::COMPUTER), "today at ");
+        assert!(shown.starts_with(says.trim_end_matches('.')), "{shown}");
+        for none in [Value::Null, json!([])] {
+            all["devices"]["gone"] = none;
+            assert!(known(&all, NOW).gone.is_none() && !is_noted(&all, "b"));
+        }
+    }
 
     #[test]
     fn the_last_look_is_seen_from_now() {

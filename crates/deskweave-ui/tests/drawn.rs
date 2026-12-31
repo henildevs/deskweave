@@ -84,6 +84,36 @@ impl Case {
                 assert!(low <= 0.0, "{}: a name is {low} px in the shelf", c.what);
             }
         }
+        // Two lines below a name need more room than one.
+        let mores = c.by_id("Standing::more").into_iter();
+        for more in mores.filter(|m| m.accessible_label().is_some_and(|text| !text.is_empty())) {
+            let r = Rect::of(&more);
+            let line = c.by_id("Map::line").first().map_or(c.h, |l| Rect::of(l).y);
+            assert!(
+                r.bottom <= line,
+                "{}: a second line is in the shelf",
+                c.what
+            );
+            let mut screens = c.any("Glass").into_iter().map(|g| Rect::of(&g));
+            assert!(
+                !screens.any(|g| meet(&r, &g)),
+                "{}: a second line lies behind a screen",
+                c.what
+            );
+        }
+        // A button on a screen needs all of itself there.
+        if c.name.starts_with("map-") {
+            let screens: Vec<_> = c.any("Glass").iter().map(Rect::of).collect();
+            for (text, b) in c.buttons() {
+                let screen = screens.iter().find(|g| meet(g, &b));
+                let has_room = screen.is_none_or(|g| {
+                    b.x >= g.x + 3.0
+                        && b.right <= g.right - 3.0
+                        && b.y >= g.y + (g.bottom - g.y) / 3.0
+                });
+                assert!(has_room, "{}: no room for “{text}”", c.what);
+            }
+        }
         // The side scrolls when it is too long, everything else has to fit.
         let floor = |r: &Rect| {
             if c.app.get_page() == Page::Side && r.x >= c.side() {
@@ -324,6 +354,52 @@ fn the_longest_last_look_is_whole() {
                         when.chars().count(),
                         size.0
                     );
+                    let file = std::path::Path::new(&folder).join(file);
+                    made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Who ended the pair and when it had looked: all of it can be read, and "OK" is there. Only the smallest app has no room for
+/// the longest one.
+#[test]
+fn the_longest_note_is_whole() {
+    let longest =
+        "from 30\u{a0}September 2026 at 11:38\u{a0}PM to\u{a0}1\u{a0}October 2026 at 12:22\u{a0}AM";
+    let name = "W".repeat(32);
+    let (short, today) = ("MacBook", "today from 10:38 to\u{a0}10:52");
+    // On Your desk, and where the app opens when nobody is paired any more.
+    for (page, it, when) in [
+        ("forgot-us", short, today),
+        ("forgot-us", &name, longest),
+        ("forgot-us-last", short, today),
+        ("forgot-us-last", &name, longest),
+    ] {
+        let (mut known, open) = made_up::situation(page).unwrap();
+        let says = words::forgot_us_after(it, when);
+        known.gone.as_mut().unwrap().text = (&*says).into();
+        for theme in [Theme::Light, Theme::Dark] {
+            for size in SIZES.into_iter().chain([(420, 640), (1060, 640)]) {
+                let mut c = open_this(page, &known, &open, theme, size);
+                c.what += &format!(" of {it}");
+                c.nothing_leaves();
+                c.texts_are_whole(|_| false);
+                let texts = c.texts();
+                let how = |says: &str| {
+                    let is_it =
+                        |text: &str| text.replace('\u{a0}', " ") == says.replace('\u{a0}', " ");
+                    let (_, e) = texts.iter().find(|(text, _)| is_it(text)).expect(says);
+                    e.accessible_description().unwrap()
+                };
+                let has_room = size != (380, 480) || when != longest || page != "forgot-us";
+                assert_eq!(how(&says).contains("low"), !has_room, "{}", c.what);
+                how("OK");
+                if let Some(folder) = std::env::var_os("PICTURES")
+                    && size.1 == 640
+                {
+                    let file = format!("{page}-{}-{theme:?}-{}.png", it.len(), size.0);
                     let file = std::path::Path::new(&folder).join(file);
                     made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
                 }
@@ -582,8 +658,10 @@ fn all_screens_have_one_size_and_stand_in_lines() {
         assert_eq!(!screens.is_empty(), shown, "{}", c.what);
         let Some(one) = screens.first() else { return };
         let (w, h) = (one.right - one.x, one.bottom - one.y);
+        // The note needs three lines in the smallest app.
+        let least = if c.name == "forgot-us" { 50.0 } else { 55.0 };
         assert!(
-            (w / h - 1.6).abs() < 0.02 && w > 55.0,
+            (w / h - 1.6).abs() < 0.02 && w > least,
             "{}: {w} by {h}",
             c.what
         );
@@ -1458,7 +1536,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 None => {}
             }
             let walk = &mut known.walk;
-            for it in walk.many.iter_mut().chain([&mut walk.other]) {
+            let left = walk.left.iter_mut();
+            for it in walk.many.iter_mut().chain(left).chain([&mut walk.other]) {
                 it.name.clone_from(name);
             }
             let files = known.devices.iter_mut();
@@ -1486,6 +1565,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                         "back-1",
                         "forget",
                         "screen-sign",
+                        "map-not-finished",
+                        "map-files-wait",
                     ]
                     .contains(situation)
                 {
@@ -1498,7 +1579,9 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 // Only where a name stands on its own in one line, on the map or a button, it may end in dots.
                 c.texts_are_whole(|text| {
                     let used_by = words::used_by(name);
-                    [words::shown(name), words::stranger(name), used_by].contains(&text.to_owned())
+                    let again = words::walk::again(name);
+                    let all = [words::shown(name), words::stranger(name), used_by, again];
+                    all.contains(&text.to_owned())
                 });
             }
         }

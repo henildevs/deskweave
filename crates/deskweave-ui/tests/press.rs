@@ -8,7 +8,7 @@ mod measure;
 use deskweave_ui::state::{COLOURS, Known, Open, View, view};
 use deskweave_ui::words::{ICON, ICON_BROKE, JUST_CONNECTED, NO_PANEL};
 use deskweave_ui::{
-    App, Course, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
+    Act, App, Course, Do, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
 };
 use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
@@ -111,6 +111,18 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("open-1", &[]),
     ("open-2", &[("It is open there", "Walk nothing")]),
     ("open-3", &[("Back", "Walk back")]),
+    ("open-left", &[("Show MacBook again", "Walk again mac")]),
+    (
+        "open-left-4",
+        &[
+            ("Show MacBook again", "Walk again 0"),
+            ("Show MacBook again", "Walk again 1"),
+            ("Show MacBook again", "Walk again 2"),
+            ("Show MacBook again", "Walk again 3"),
+            ("It is open there", "Walk nothing"),
+            ("Back", "Walk back"),
+        ],
+    ),
     ("open-old", &[("Start again", "Resume ")]),
     ("open-updated", &[]),
     ("open-off", &[("Turn on again", "Resume ")]),
@@ -448,6 +460,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("map-arrived", &[]),
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
+    ("forgot-us", &[("OK", "Sight read 7 mac")]),
+    ("forgot-us-last", &[("OK", "Sight read 7 mac")]),
     (
         "screen",
         &[
@@ -652,33 +666,53 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("working", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("half", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("over-there", &[ALL, SEND, FOLDER, OPEN, FORGET]),
-    ("sending", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("counting", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("saving", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("empty-files", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("sending", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("counting", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("saving", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("empty-files", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
     ("left-out", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     (
         "folder-not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[ALL, ("Send again", "Rest mac"), SEND, FOLDER, OPEN, FORGET],
     ),
     ("drag", &[]),
     ("drag-to-nobody", &[]),
     ("drag-side", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("no-folders", &[ALL, SEND, OPEN, FORGET_PHONE]),
-    ("coming", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("coming", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
     (
         "not-sent",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[
+            ALL,
+            ("Send the rest", "Rest mac"),
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
     ),
     (
         "not-sure",
-        &[ALL, ("Send the rest", "Rest "), SEND, FOLDER, OPEN, FORGET],
+        &[ALL, ("Send again", "Rest mac"), SEND, FOLDER, OPEN, FORGET],
     ),
-    ("away", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("away", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("may-come", &[ALL, OPEN, FORGET]),
+    ("not-got", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     (
-        "may-come",
-        &[ALL, SEND, FOLDER, OPEN, FORGET, ("Stop", "Stop ")],
+        "map-files-wait",
+        &[("Stop", "Stop 7"), ("Stop", "Stop 7"), ("Stop", "Stop 7")],
     ),
+    (
+        "map-not-finished",
+        &[
+            ("Send the rest", "Rest mac"),
+            ("Send again", "Rest imac"),
+            ("Send again", "Rest media"),
+        ],
+    ),
+    ("map-stopped", &[]),
+    ("map-rest-may-come", &[]),
+    ("phone-not-finished", &[]),
     (
         "arrived",
         &[
@@ -734,6 +768,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "mac-asks",
+        &[ALL, ("Try again", "Choice "), SEND, FOLDER, OPEN, FORGET],
+    ),
+    (
         "nothing-on",
         &[ALL, ("Set it up", "Guide mac"), OPEN, FORGET],
     ),
@@ -773,6 +811,9 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
     ("settings", SETTINGS),
+    ("login-line", WITH_A_LINE),
+    ("login-line-copied", WITH_COPIED),
+    ("login-step", &[("OK", "None ")]),
     ("ready-about", SETTINGS),
     ("ready-nobody", SETTINGS),
     ("waits-at-edge", SETTINGS),
@@ -790,6 +831,24 @@ const STOP: (&str, &str) = ("Stop", "Sight stop 7 mac");
 const SETTINGS: &[(&str, &str)] = &[
     ALL,
     ("Change", "Folder "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
+const WITH_A_LINE: &[(&str, &str)] = &[
+    ALL,
+    ("Change", "Folder "),
+    ("Copy the line", "CopyLine "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
+const WITH_COPIED: &[(&str, &str)] = &[
+    ALL,
+    ("Change", "Folder "),
+    ("Copied", "CopyLine "),
     ("Turn off", "Pause "),
     ("Quit", "Quit "),
     ("Done", "Map "),
@@ -829,7 +888,9 @@ fn every_button_says_what_it_does() {
             found.sort_by(|a, b| a.0.cmp(&b.0));
             let mut expected: Vec<_> = expected.iter().collect();
             expected.sort_by_key(|b| b.0);
-            if c.scrolls() && !c.asks() {
+            // On a small screen of the map there is no button.
+            let is_small = name.starts_with("map-") && size.0 < 700;
+            if is_small || c.scrolls() && !c.asks() {
                 let mut left: Vec<_> = found.iter().map(|f| &*f.0).collect();
                 let mut is_there = |word| {
                     left.iter()
@@ -909,6 +970,8 @@ fn every_switch_and_icon_says_what_it_does() {
             | "waits-at-edge"
             | "ready-asks"
             | "driven-settings"
+            | "login-line"
+            | "login-line-copied"
             | "no-panel" => ["AtLogin ", "Icon ", "Arrivals "]
                 .into_iter()
                 .map(String::from)
@@ -996,6 +1059,121 @@ fn who_sees_this_screen_stays_in_view() {
                 "{}: it is not drawn",
                 c.what
             );
+        }
+    }
+}
+
+/// What takes the place of a button in the line on top is not pressed by the second click of a double click.
+#[test]
+fn a_second_click_presses_nothing_that_comes_next() {
+    type Then = fn(&mut Known);
+    let next: Then = |known| {
+        let note = known.gone.as_mut().unwrap();
+        note.press.of = "read 8 think".into();
+    };
+    let text: Then = |known| known.gone.as_mut().unwrap().text = "Another.".into();
+    let kind: Then = |known| known.gone.as_mut().unwrap().press.act = Act::Undo;
+    let off: Then = |known| known.paused = true;
+    let on: Then = |known| known.paused = false;
+    let message: Then = |known| {
+        let mut message = known.gone.take().unwrap();
+        (message.press.act, message.press.of) = (Act::None, "".into());
+        known.bar = Some(message);
+    };
+    let off_after: Then = |known| (known.bar, known.paused) = (None, true);
+    let nothing: Then = |_| ();
+    for (page, before, first, then, second) in [
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            next,
+            "Sight read 8 think",
+        ),
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            text,
+            "Sight read 7 mac",
+        ),
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            kind,
+            "Undo read 7 mac",
+        ),
+        ("forgot-us", nothing, "Sight read 7 mac", off, "Resume "),
+        ("forgot-us", off, "Resume ", on, "Sight read 7 mac"),
+        (
+            "forgot-us-last",
+            nothing,
+            "Sight read 7 mac",
+            next,
+            "Sight read 8 think",
+        ),
+        (
+            "forgot-us-last",
+            nothing,
+            "Sight read 7 mac",
+            off,
+            "Resume ",
+        ),
+        ("forgot-us-last", off, "Resume ", on, "Sight read 7 mac"),
+        ("forgot-us-last", message, "None ", off_after, "Resume "),
+    ] {
+        for pause in [0, 5, 100, 300] {
+            let (mut known, at) = made_up::situation(page).unwrap();
+            before(&mut known);
+            let c = open_this(page, &known, &at, Theme::Light, HIGH);
+            let button = |label: &str| {
+                let all = c.buttons();
+                let (_, at) = all.iter().find(|(text, _)| text == label).expect(label);
+                at.middle()
+            };
+            let label = |heard: &str| {
+                if heard == "Resume " {
+                    "Turn on again"
+                } else {
+                    "OK"
+                }
+            };
+            assert_eq!(c.press(button(label(first))), [first], "{page}");
+            then(&mut known);
+            show(&c.app, view(&known, &at));
+            // The wait begins with the next look at the clock, and only then the time goes on.
+            mock_elapsed_time(Duration::ZERO);
+            mock_elapsed_time(Duration::from_millis(pause));
+            assert!(
+                c.press(button(label(second))).is_empty(),
+                "{page}, {pause} ms: {second}"
+            );
+            mock_elapsed_time(Duration::from_millis(600));
+            assert_eq!(c.press(button(label(second))), [second], "{page}");
+        }
+    }
+}
+
+/// However often the line on top changes, "Stop" is heard at once: that of who looks, and that of files.
+#[test]
+fn stop_is_heard_while_the_line_on_top_changes() {
+    let (with_note, _) = made_up::situation("forgot-us").unwrap();
+    for page in ["screen-seen", "screen-seen-pair", "sending"] {
+        let (mut known, at) = made_up::situation(page).unwrap();
+        known.gone = with_note.gone.clone();
+        let c = open_this(page, &known, &at, Theme::Light, HIGH);
+        for turn in 0..10 {
+            known.no_network = !known.no_network;
+            show(&c.app, view(&known, &at));
+            mock_elapsed_time(Duration::ZERO);
+            mock_elapsed_time(Duration::from_millis(300));
+            let stops = c.buttons().into_iter().filter(|b| b.0 == "Stop");
+            let stops: Vec<_> = stops.map(|(_, at)| at.middle()).collect();
+            assert!(!stops.is_empty(), "{page}");
+            for at in stops {
+                assert_eq!(c.press(at).len(), 1, "{page}, change {turn}");
+            }
         }
     }
 }
@@ -2392,4 +2570,43 @@ fn how_much_is_sent_is_drawn() {
     // The first is 48 MB of 53.8.
     let should = 0.25 * 53.8 / 48.0 * (file.right - file.x);
     assert!((filled - should).abs() < 6.0, "{filled} of {should}");
+}
+
+/// Slint reaches the clipboard only through a field. Nobody sees it, the keyboard stays on the button, and afterwards
+/// nothing goes on waking the app.
+#[test]
+fn the_line_goes_to_the_clipboard_as_it_is() {
+    let c = open("login-line", Theme::Light, HIGH);
+    let without = c.draw();
+    let buttons = c.buttons();
+    let button = buttons.iter().find(|b| b.0 == "Copy the line");
+    let button = &button.expect("the button").1;
+    let is_reached = (0..40).any(|_| {
+        c.key(Key::Tab);
+        let ring = c.draw().where_it_differs(&without);
+        ring.x < button.x && ring.right > button.right && near(ring.middle().y, button.middle().y)
+    });
+    assert!(is_reached, "Tab does not come to {button:?}");
+    let before = c.draw();
+    for line in [
+        "exec test -e 'a b' && c",
+        "spawn-at-startup \"sh\" \"-c\" \"x\"",
+    ] {
+        let app = c.app.as_weak();
+        c.app.global::<Do>().on_act(move |act, _| {
+            assert_eq!(act, Act::CopyLine);
+            app.unwrap().invoke_copy(line.into());
+        });
+        c.key(Key::Return);
+        assert_eq!(c.draw().differs(&before), 0, "the ring stays");
+        let there = i_slint_core::platform::Clipboard::DefaultClipboard;
+        let there = i_slint_core::with_global_context(
+            || panic!("the test has a platform"),
+            |it| it.platform().clipboard_text(there),
+        );
+        assert_eq!(there.ok().flatten().as_deref(), Some(line));
+    }
+    mock_elapsed_time(Duration::from_secs(3));
+    let next = i_slint_core::timers::TimerList::next_timeout();
+    assert!(next.is_none(), "something goes on waking the app");
 }

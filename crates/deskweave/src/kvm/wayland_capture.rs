@@ -881,7 +881,10 @@ impl WaylandCapture {
                     self.release();
                     Some(Captured::Home)
                 }
-                Ok(Told::Home) => self.repair(Seen::Home).or(Some(Captured::Home)),
+                Ok(Told::Home) => {
+                    debug!("kvm: the desktop has the input back");
+                    self.repair(Seen::Home).or(Some(Captured::Home))
+                }
                 Ok(Told::Begin(edge)) => self.begin(edge),
                 // Soon after something was injected it can be from there, also when the other computer has just
                 // left with a key held. Later it is a hand, which gets the input back with its first key.

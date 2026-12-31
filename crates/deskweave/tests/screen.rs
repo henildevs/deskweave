@@ -15,10 +15,11 @@ use common::peer::RawLinkPeer;
 use common::put_program::put_program;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, wait_until};
-use deskweave::packet::{TYPE_SCREEN_LOOK, now_secs};
+use deskweave::packet::{Packet, TYPE_SCREEN_LOOK, now_secs};
 use serde_json::{Value, json};
 
 const ID: &str = "abcdefabcdefabcdefabcdefabcdefab";
+const OTHER: &str = "bcdefabcdefabcdefabcdefabcdefabc";
 const RIGHTS: &[&str] = &["screen-look", "screen-show"];
 
 /// A daemon with an app next to it that notes each start.
@@ -223,7 +224,7 @@ fn always_is_forgotten_with_what_it_rests_on() {
 #[test]
 fn always_begins_when_the_app_is_there() {
     let daemon = with(true);
-    let peer = RawLinkPeer::connect_and_pair(&daemon, ID, "Laptop");
+    let mut peer = RawLinkPeer::connect_and_pair(&daemon, ID, "Laptop");
     asks(&peer, 1);
     let first = app(&daemon);
     answers(&daemon, ID, 1, "always");
@@ -252,6 +253,14 @@ fn always_begins_when_the_app_is_there() {
     is_gone();
     let look_for = || daemon.find_device(ID).expect("listed")["lastLookFor"].as_u64();
     assert!(look_for().is_some_and(|seconds| seconds < 60));
+    let notes = || {
+        daemon
+            .ipc_call("devices", json!({}))
+            .result
+            .expect("a list")["gone"]
+            .clone()
+    };
+    assert_eq!(notes(), json!([]));
 
     let before = starts(&daemon);
     asks(&peer, 2);
@@ -271,6 +280,59 @@ fn always_begins_when_the_app_is_there() {
     is_gone();
     asks(&peer, 3);
     hears(&peer, "no stopped");
+
+    // It ends the pair, and that stays until somebody here has read it. The name is that of the sign.
+    peer.name = "Studio".to_owned();
+    peer.connect_again(&daemon);
+    assert_eq!(daemon.find_device(ID).expect("listed")["name"], "Studio");
+    peer.send(&Packet::pair_reject());
+    wait_until("the note", || notes()[0]["lastLookFor"].is_u64());
+    assert_eq!(notes()[0]["name"], "Laptop");
+    let at = notes()[0]["lastLook"].as_u64().expect("a time");
+    let file = daemon.trusted_path(ID).with_extension("gone");
+    wait_until("it is saved", || file.exists());
+    for (number, stays) in [(at + 1, true), (at, false), (at, false)] {
+        let read = json!({ "do": "read", "id": ID, "number": number });
+        assert_eq!(screen(&daemon, read).expect("read").get("warning"), None);
+        assert_eq!((file.exists(), notes() == json!([])), (stays, !stays));
+    }
+}
+
+/// Every open app hears of it, and "OK" is answered when the file is gone, or cannot go.
+#[test]
+fn a_note_that_was_read_is_gone_for_every_app() {
+    let tmp = DaemonGuard::new_temp();
+    let folder = tmp.path().join("data/trusted");
+    fs::create_dir_all(&folder).expect("mkdir");
+    for (id, at) in [(ID, 5), (OTHER, 6)] {
+        let note = json!({ "name": "Laptop", "lastLook": at }).to_string();
+        fs::write(folder.join(format!("{id}.gone")), note).expect("write");
+    }
+    let daemon = DaemonGuard::start_in(tmp, DaemonOptions::default());
+    let notes = || {
+        let all = daemon.ipc_call("devices", json!({})).result;
+        all.expect("a list")["gone"]
+            .as_array()
+            .expect("notes")
+            .len()
+    };
+    assert_eq!(notes(), 2);
+    let file = daemon.trusted_path(ID).with_extension("gone");
+    fs::remove_file(&file).expect("remove");
+    fs::create_dir(&file).expect("mkdir");
+    let mut other_app = app(&daemon);
+    for (id, at, stays) in [(ID, 5, true), (OTHER, 6, false)] {
+        other_app.lines();
+        let read = json!({ "do": "read", "id": id, "number": at });
+        let answer = screen(&daemon, read).expect("read");
+        assert_eq!(answer.get("warning").is_some(), stays, "{answer}");
+        other_app.hears("devices");
+        assert_eq!(
+            daemon.trusted_path(id).with_extension("gone").exists(),
+            stays
+        );
+    }
+    assert_eq!(notes(), 0);
 }
 
 /// The service waits for the program, and its end is the end of the look.
