@@ -686,12 +686,7 @@ impl Desk {
             let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
-        let is_loading = answers::transfer(&self.all).is_some();
-        if is_loading && self.loads.is_none() {
-            later(SHOWS, |_| ());
-            self.ask_calm();
-        }
-        self.loads = is_loading.then(|| self.loads.unwrap_or_else(Instant::now));
+        self.loading();
         self.sending();
         // What waits a moment longer is said.
         if answers::list(&self.all["files"]["transfers"]).any(early::may_begin) {
@@ -742,6 +737,16 @@ impl Desk {
         if self.known().devices.iter().all(|d| d.copied.is_empty()) {
             self.hide();
         }
+    }
+
+    /// Files are on their way, or not any more.
+    fn loading(&mut self) {
+        let is_loading = answers::transfer(&self.all).is_some();
+        if is_loading && self.loads.is_none() {
+            later(SHOWS, |_| ());
+            self.ask_calm();
+        }
+        self.loads = is_loading.then(|| self.loads.unwrap_or_else(Instant::now));
     }
 
     /// The picture that the open device has copied last. Nobody sees it on another page, or while the app is minimized.

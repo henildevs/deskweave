@@ -496,24 +496,8 @@ fn over(known: &Known, step: Step) -> Scene {
     scene
 }
 
-fn page(known: &Known, open: &Open) -> View {
-    if let Open::Pair(step) = open {
-        return View {
-            page: Page::Pair,
-            scene: over(known, *step),
-            ..View::default()
-        };
-    }
-    let opened = open.device().and_then(|id| known.device(id));
-    let me = matches!(open, Open::Settings | Open::Keys);
-    let mut view = View {
-        page: if opened.is_some() || me {
-            Page::Side
-        } else {
-            Page::Map
-        },
-        ..View::default()
-    };
+/// This computer on the map.
+fn here(known: &Known, opened: Option<&Device>, me: bool) -> Screen {
     let driver = known.driver();
     let ours = known.our_problem().map(|(_, problem)| problem);
     // Where the pointer is, the page of that device says it.
@@ -528,13 +512,13 @@ fn page(known: &Known, open: &Open) -> View {
         (Some(it), ..) => w::used_by(&it.name),
         // Nothing stands before the way back but the reason why there is none.
         (.., Some(_)) if is_locked => w::short(w::LOCKED).into(),
-        (.., Some(edge)) => w::come_back(edge).into(),
+        (.., Some(edge)) => w::come_back(edge),
         (_, Some(problem), _) => w::short(&problem.title).into(),
         _ if shown.is_some() => String::new(),
         _ => this_one(known).into(),
     };
     let has_room = !line.is_empty() && known.devices.iter().all(|d| d.place != Place::Below);
-    view.devices.push(Screen {
+    Screen {
         more: shown
             .filter(|_| has_room)
             .map(|it| it.how.as_str().into())
@@ -557,7 +541,28 @@ fn page(known: &Known, open: &Open) -> View {
         open: me,
         pointer: (known.pointer.is_empty() || known.paused) && way.is_none(),
         ..known.inside("")
-    });
+    }
+}
+
+fn page(known: &Known, open: &Open) -> View {
+    if let Open::Pair(step) = open {
+        return View {
+            page: Page::Pair,
+            scene: over(known, *step),
+            ..View::default()
+        };
+    }
+    let opened = open.device().and_then(|id| known.device(id));
+    let me = matches!(open, Open::Settings | Open::Keys);
+    let mut view = View {
+        page: if opened.is_some() || me {
+            Page::Side
+        } else {
+            Page::Map
+        },
+        ..View::default()
+    };
+    view.devices.push(here(known, opened, me));
     for device in &known.devices {
         let screen = screen(known, device, opened.is_some_and(|o| o.id == device.id));
         if screen.place == Place::Nowhere {
