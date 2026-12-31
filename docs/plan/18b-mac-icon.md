@@ -49,8 +49,26 @@ shared); on Apple silicon 7.3 MB at rest and 9.1 MB after one opening. Nothing s
 | The icon without its menu, or another kind of program | saves 0.1 to 0.3 MB (R1) |
 | Without `NSApplication`, only the bare loop | saves 0.2 MB, and then **a click opens no menu** (R4) |
 | A setting for the memory allocator, `MallocNanoZone=0` | saves 0.1 to 0.5 MB for one line, so we take it (R1) |
+| One more, `MallocSpaceEfficient=1` (30 December) | saves 1.0 to 3.0 MB at rest and 1.3 to 4.0 MB after the menu was open, so we take it, too (R12) |
+| Filling the menu only when it is opened | saves 0.3 MB, but then it may change while it is open (R12) |
 | A control for the Control Center (WidgetKit) | only read: must be written in Swift as an extension, people have to add it by hand, and it has no menu |
 | The app itself, always open | needs 16 MB (plan 06) and has a Dock icon |
+
+**Why Apple silicon needs more (R12).** What the icon asks for is the same everywhere, 2.4 MB. But a page of memory has 16 KiB there and 4 KiB on Intel, and
+on macOS 26 more than half of what macOS set aside for the icon stayed empty. With the setting less does. Own memory of the icon in the finished app, middle of
+12 rounds (macOS 26 on Intel: 20), in MiB:
+
+| | At rest, before | now | After the menu was open 4 times, before | now |
+|---|---|---|---|---|
+| macOS 15, Intel | 5.8 | 4.6 | 7.2 | 5.3 |
+| macOS 26, Intel | 5.8 | 4.5 | 8.4 | 5.9 |
+| macOS 15, Apple silicon | 8.7 | 7.7 | 9.8 | 8.5 |
+| macOS 26, Apple silicon | 10.2 | 7.2 | 12.7 | 8.8 |
+
+Processor time, in turns with the icon without the setting: the same within the noise at the start and for a changing icon. At rest on macOS 26 with Intel it
+is usually about 0.2 ms more in 30 s (29 of 36 rounds); four rounds had 6 to 34 ms more. Opening the menu again takes +1 ms (-2 to +4) with Apple silicon and +4 ms (-1 to +9) with Intel, of about 60.
+
+Apple's manual does not name the setting, as with `MallocNanoZone`. If macOS drops it one day, only the saving is gone.
 
 ### Why it gets a bundle of its own
 
@@ -251,6 +269,7 @@ Everything on GitHub's Macs, in branches of a fork that are deleted again, on 25
 | R8 51764340783 | **the way that is decided**, complete: "Weave Icon" | 15.8 Apple silicon, 26.7 Intel |
 | R9 51765139327 | the driving test with the open menu, six times, and twice with the menu of another program | 15.8 Intel |
 | R11 51777812410, 51779262518, 51781070618 | **what is built**, out of a finished image: looks, memory, full screen, a hidden bar, no room, not allowed; all Mac jobs of CI on both systems; planted mistakes | 15.8 and 26.7, Intel |
+| R12 52811013476, 52872084636, 52909828287 | 30 and 31 December: what the icon's memory consists of, and the finished app with the new setting and without, in turns, one icon at a time | 15.8 and 26.7, Intel and Apple silicon |
 | R10 51765321444 | each entry of the menu, a hundred openings, started as another user in somebody's session | 15.8 and 26.7, Intel |
 
 **Not tried:** a real tinted bar (GitHub's Macs draw it opaque, whatever the desktop picture is), a notch, macOS 13, 14 and 27, two displays, VoiceOver, a real
