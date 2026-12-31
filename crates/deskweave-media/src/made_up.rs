@@ -41,7 +41,7 @@ const ENDED: u64 = 1024 * 1024;
 /// For so long the desktop of `asks` asks.
 const ASKS: Duration = Duration::from_millis(1500);
 
-/// Opened before the fence is up.
+/// On macOS opened before the fence is up.
 static TO: LazyLock<Option<File>> = LazyLock::new(|| {
     std::env::var_os("MADE_UP_VIEW").map(|file| File::create(file).expect("a file"))
 });
@@ -67,6 +67,7 @@ fn to() -> Option<File> {
 }
 
 pub fn main() {
+    #[cfg(target_os = "macos")]
     LazyLock::force(&TO);
     run(|_, _| Ready::later(open), view);
 }
