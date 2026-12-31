@@ -315,7 +315,7 @@ def look(answer, rectangle, sign, stop, lock, hide=None):
     # after the first one it could begin again, also on a slow machine.
     for _ in range(3):
         both.look(None)
-        wait("picture", lambda: both.b.stage() == "on")
+        check("the picture is there", both.shows(area), (both.a.stage(), both.b.stage(), both.pink()))
         both.b.screen(do="close", id=both.at_view, number=both.b.screen()["now"]["number"])
     wait("rest", lambda: both.a.screen()["now"] is None and both.b.screen()["now"] is None)
     both.b.screen(do="ask", id=both.at_view, scale=1.0, words=words())
