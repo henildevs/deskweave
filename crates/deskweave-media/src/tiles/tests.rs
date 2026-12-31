@@ -409,6 +409,25 @@ fn all_that_scrolled_is_found_and_nothing_else_is_copied() {
 }
 
 #[test]
+fn nothing_is_copied_from_beyond_the_screen() {
+    let mut both = Both::new();
+    // The text ends in the lowest tiles. When it has gone up, they are as empty as the last row was.
+    let mut screen = Screen::new(
+        640,
+        832,
+        |x, y| if y < 800 { text(x, y) } else { plain(x, y) },
+    );
+    both.show(&screen, &[], 0);
+    let whole = screen.whole();
+    screen.scroll(whole[0], 37, plain);
+    both.show(&screen, &whole, 0);
+    // And down, with nothing but the first row again above it.
+    let first = screen.pixels();
+    screen.scroll(whole[0], -37, |x, _| first[x]);
+    both.show(&screen, &whole, 0);
+}
+
+#[test]
 fn what_cannot_be_copied_goes_whole_and_exactly() {
     type Look = fn(usize, usize, usize) -> u32;
     let looks: [(&str, Look); 5] = [
