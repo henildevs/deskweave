@@ -520,6 +520,9 @@ fn page(known: &Known, open: &Open) -> View {
     }
     view.drag.clone_from(&known.drag);
     view.bar = known.bar();
+    if let Some(text) = w::in_the_bar(&view.bar.text) {
+        (view.bar.text, view.bar.ours) = (text.into(), true);
+    }
     view.right = match (open, opened) {
         (Open::Settings, _) => settings(known),
         (Open::Keys, _) => keys(known),
@@ -994,7 +997,7 @@ fn one(known: &Known, device: &Device) -> Part {
             of: "control on".into(),
             ..press(w::TURN_ON, Act::Choice)
         };
-        part.said.problem = problem(w::EMERGENCY, w::EMERGENCY_WHY, button);
+        part.said.problem = problem(w::EMERGENCY, &w::keys(w::EMERGENCY_WHY), button);
     }
     part.presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
     part.lines = rows(known, device, place);
@@ -1232,7 +1235,7 @@ fn keys(known: &Known) -> Part {
     let mut lines: Vec<Line> = w::KEY_LIST
         .iter()
         .filter(|_| known.controls)
-        .map(|&(name, text)| line(name, text, LineKind::Text))
+        .map(|&(name, text)| line(name, w::keys(text), LineKind::Text))
         .collect();
     lines.push(line(w::ADDRESS, &known.address, LineKind::Text));
     lines.push(line(w::VERSION, env!("CARGO_PKG_VERSION"), LineKind::Text));
@@ -1477,6 +1480,7 @@ mod tests {
             (&*said.title, &*said.press.of),
             (w::EMERGENCY, "control on")
         );
+        assert!(said.text.contains("+\u{200b}Esc"), "{}", said.text);
     }
 
     #[test]
@@ -1769,6 +1773,9 @@ mod tests {
         let all = keys(&known);
         known.controls = false;
         assert_eq!(all - keys(&known), w::KEY_LIST.len());
+        known.controls = true;
+        let lines = view(&known, &Open::Keys).right.lines;
+        assert!(lines.iter().any(|line| line.text.contains("+\u{200b}Esc")));
     }
 
     #[test]
