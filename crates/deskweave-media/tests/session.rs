@@ -1313,9 +1313,11 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
         let (right, bottom) = (left + 640.0 * share, top + 400.0 * share);
         assert!(colours(right - tile, bottom - tile, tile, tile).len() > 2);
         for (x, y, width, height) in [
-            (all.0, top, left - all.0 - 2.0, 64.0),
-            (left, all.1 + bar, 64.0, top - all.1 - bar - 2.0),
+            (all.0, top, left - all.0, 64.0),
+            (left, all.1 + bar, 64.0, top - all.1 - bar),
         ] {
+            // Without the fine line that macOS draws around each view.
+            let (x, y, width, height) = (x + 4.0, y + 4.0, width - 8.0, height - 8.0);
             if width > 2.0 && height > 2.0 {
                 assert_eq!(colours(x, y, width, height).len(), 1, "beside it");
             }
