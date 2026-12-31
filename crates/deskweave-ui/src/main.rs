@@ -616,7 +616,7 @@ impl Desk {
             .collect();
         let failed = answers::failed(&self.all);
         let old_came = answers::came(&self.all);
-        let [screen, files] = ["screen", "files"].map(|key| self.all[key].clone());
+        let screen = self.all["screen"].clone();
         for (command, answer) in answers {
             let is_old = asked < self.since
                 && ["devices", "kvm", "notifications"].contains(&command)
@@ -661,7 +661,7 @@ impl Desk {
         });
         self.sending();
         // What waits a moment longer is said.
-        if self.all["files"] != files && answers::is_moving(&self.all) {
+        if answers::list(&self.all["files"]["transfers"]).any(early::may_begin) {
             later(early::AT_ONCE, |_| ());
         }
         if let Some(failed) = failed.filter(|_| self.all["files"].is_object()) {

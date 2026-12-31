@@ -64,9 +64,13 @@ fn files<'a>(all: &'a Value, way: &'a str, id: &'a str) -> impl Iterator<Item = 
 
 /// It waits, and is not just about to begin.
 fn waits(t: &Value) -> bool {
+    t["state"] == "waiting" && !may_begin(t)
+}
+/// It has been there for less than a moment, and its device is here.
+pub(super) fn may_begin(t: &Value) -> bool {
     let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
     let since = now.saturating_sub(t["at"].as_u64().unwrap_or(0));
-    t["state"] == "waiting" && (t["why"] == "away" || u128::from(since) >= AT_ONCE.as_millis())
+    t["state"] == "waiting" && t["why"] != "away" && since < AT_ONCE.as_millis() as u64
 }
 
 impl Desk {
@@ -93,7 +97,8 @@ impl Desk {
             .collect();
         for t in jobs.into_iter().rev() {
             let [files, done] = ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
-            count += files.saturating_sub(done);
+            let left = files.saturating_sub(done);
+            count += left;
             numbers.push(t["id"].to_string());
             let number = Some(&t["id"]);
             if let Some(sent) = self
@@ -107,12 +112,17 @@ impl Desk {
                     .first()
                     .map(|file| file_name(&file.0))
                     .unwrap_or_default();
-                early.files.extend(named(rest, &t["folders"]));
+                let all = named(&sent.files, &t["folders"]);
+                early.files.extend(all.into_iter().skip(done as usize));
             } else {
                 // Of one that this app did not begin, only the sums are known.
-                folders += answers::list(&t["folders"])
-                    .count()
-                    .max(usize::from(t["bytes"].is_null())) as u64;
+                // The last of several can be anything.
+                if files == 1 || left > 1 {
+                    let is_counted = !t["bytes"].is_null();
+                    folders += answers::list(&t["folders"])
+                        .count()
+                        .max(usize::from(!is_counted)) as u64;
+                }
                 name = answers::text(&t["name"]);
                 early
                     .files
@@ -404,6 +414,36 @@ mod tests {
         job["at"] = json!(now - 2000);
         hear(&mut desk, &[&job]);
         assert_eq!(says(&desk, "b"), ["1 file waiting", "", "files", "Stop"]);
+        // Nobody else would say that the moment is over.
+        job["at"] = json!(now);
+        on_the_clock(desk);
+        let draws = || ask(|desk| desk.draws);
+        with(|desk| hear(desk, &[&job]));
+        let before = draws();
+        after(2);
+        assert!(draws() > before);
+        job["state"] = json!("running");
+        with(|desk| hear(desk, &[&job]));
+        let before = draws();
+        after(2);
+        assert_eq!(draws(), before, "what moves needs no clock");
+    }
+
+    /// The sizes of folders are told in their order, also of those that are there already.
+    #[test]
+    fn what_waits_is_listed_with_its_size() {
+        let mut desk = two();
+        ours(&mut desk, 7, "b", &["first", "second", "c"]);
+        (desk.sent[0].files[0].1, desk.sent[0].files[1].1) = (None, None);
+        let mut job = with_why(job(7, "out", "b", "waiting", [1, 3]), "away");
+        job["folders"] = json!([1000, 2000]);
+        hear(&mut desk, &[&job]);
+        let files = desk.known().early.remove(0).files;
+        assert_eq!(
+            files,
+            [("second".into(), Some(2000)), ("c".into(), Some(5))]
+        );
+        assert_eq!(says(&desk, "b")[0], "2 waiting");
     }
 
     #[test]
