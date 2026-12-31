@@ -2,7 +2,7 @@
 //! Made-up devices, and each situation of the window with them: for the example and the tests.
 pub mod walk;
 
-use deskweave_ui::state::*;
+use deskweave_ui::{Shape, frame, state::*};
 
 pub fn known() -> Known {
     use Switch::{Off, On};
@@ -404,7 +404,40 @@ pub const NAMES: &[&str] = &[
     "screen-last-asks",
     "screen-last-old",
     "screen-last-away",
+    "bar-windows",
+    "bar-windows-device",
+    "bar-windows-connect",
+    "bar-windows-question",
+    "bar-three",
+    "bar-three-connect",
 ];
+
+/// The page that is shown there. The others only have other buttons for the app itself.
+#[allow(dead_code)] // the example does not ask
+pub fn page(name: &'static str) -> &'static str {
+    bar(name).map_or(name, |(page, _)| page)
+}
+
+fn bar(name: &str) -> Option<(&str, Shape)> {
+    let (shape, page) = match name.strip_prefix("bar-windows") {
+        Some(page) => (frame::WINDOWS, page),
+        None => (frame::THREE, name.strip_prefix("bar-three")?),
+    };
+    let page = match page {
+        "-device" => "device",
+        "-connect" => "code-types",
+        "-question" => "screen-question",
+        _ => "map-5",
+    };
+    Some((page, shape))
+}
+
+/// Call it before the app is shown.
+pub fn put_bar(app: &deskweave_ui::App, name: &str) {
+    if let Some((_, shape)) = bar(name) {
+        frame::put(app, shape);
+    }
+}
 
 pub fn situation(name: &str) -> Option<(Known, Open)> {
     situation_with(name, "MacBook")
@@ -413,6 +446,7 @@ pub fn situation(name: &str) -> Option<(Known, Open)> {
 /// `it`: the name in the sentences that the program makes itself.
 pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
     use deskweave_ui::words as w;
+    let name = bar(name).map_or(name, |(page, _)| page);
     if let Some(page) = walk::page(name, it).or_else(|| walk::desk(name, it)) {
         return Some(page);
     }

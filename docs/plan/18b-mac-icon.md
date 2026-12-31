@@ -216,7 +216,7 @@ Before, this row did not exist on a Mac.
 | Own memory of the app, at twice the scale | 33,792 KiB | 26,866 to 30,914 | 17,408 KiB |
 | Size of the service | 2,310,144 bytes | 2,287,248 | 2,658,304 bytes |
 | Size of the icon | 376,832 bytes | 355,568 | 360,448 bytes |
-| Size of the app | 5,029,888 bytes | 4,962,352 | 5,505,024 bytes |
+| Size of the app | 5,046,272 bytes | 5,029,200 | 5,529,600 bytes |
 
 - **Why more memory:** see R12 above. The app is likely to have old pictures of itself, too, which macOS keeps there (`docs/plan/06-window.md`, "Tried, not taken").
 - **Why the service by its own memory:** all its memory together is about 10 MB there, and three quarters of that are parts of macOS that all programs share.

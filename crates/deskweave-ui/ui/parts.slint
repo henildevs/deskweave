@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What the screens are put together from.
-import { Look, Tip, Drag, Course, Ink, Press, Act, Line, LineKind, File, Problem, Place, Shades, Switch, Tone, Do, Say } from "tokens.slint";
+import { Frame, Look, Tip, Drag, Course, Ink, Press, Act, Line, LineKind, File, Problem, Place, Shades, Switch, Tone, Do, Say } from "tokens.slint";
 
 // Every text. The description is for the tests: the colour, and whether something is missing.
 export component Words inherits Text {
@@ -58,6 +58,9 @@ export global Icons {
     out property <string> plus: "M12 5v14M5 12h14";
     out property <string> settings: "M4 7h9M19 7h1M4 17h1M11 17h9M13.4 7a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0M5.4 17a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0";
     out property <string> close: "M7 7l10 10M17 7L7 17";
+    out property <string> minimize: "M7 12.5h10";
+    out property <string> maximize: "M7.5 7.5h9v9h-9z";
+    out property <string> restore: "M7.5 9.5h7v7h-7zM9.5 9.5v-2h7v7h-2";
     out property <string> back: "M14.5 6L8.5 12l6 6";
     out property <string> pen: "M5 19l1-4L16 5l3 3L9 18zM14 7l3 3";
     out property <string> send: "M12 16V5M7.5 9L12 4.5L16.5 9M5 16v2.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V16";
@@ -180,7 +183,7 @@ export component Pressable inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 Do.downs += 1;
                 root.began = root.press;
-                root.turn = Do.wait || (Do.rest && !root.quick) ? -1 : Do.turns;
+                root.turn = Do.waits(root.quick) ? -1 : Do.turns;
             }
         }
         clicked => { if (root.turn == Do.turns && root.began == root.press) { root.clicked(); } }
@@ -196,7 +199,7 @@ export component Pressable inherits Rectangle {
         focus-gained => { self.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
-                if (!event.repeat && !Do.wait && !(Do.rest && !root.quick) && (Do.calm || !root.over)) {
+                if (!event.repeat && !Do.waits(root.quick) && (Do.calm || !root.over)) {
                     root.clicked();
                     if (root.once) { Do.downs += 1; }
                     // The field for the clipboard had the keyboard.
@@ -223,15 +226,70 @@ export component IconButton inherits Pressable {
     in property <string> hint;
     changed hover => { Tip.over(root.hover, root.hint, root.absolute-position, root.height); }
     in property <string> icon;
+    in property <length> size: 18px;
+    in property <float> thick: 1.7;
     in property <Ink> ink: Look.plain;
     in property <Act> act;
+    // Windows warns with it.
+    in property <bool> red;
     width: 32px;
     height: 32px;
     ring: ink.main;
     ring-gap: 0px;
-    background: self.hover ? ink.hover : transparent;
+    background: !self.hover ? transparent : red ? #c42b1c : ink.hover;
     clicked => { Do.act(root.act, ""); }
-    Icon { icon: root.icon; ink: root.hover ? root.ink.text : root.ink.second; }
+    Icon { icon: root.icon; size: root.size; thick: root.thick; ink: !root.hover ? root.ink.second : root.red ? white : root.ink.text; }
+}
+
+// The buttons of the app itself. It lies over the page and takes nothing from it.
+export component Captions inherits Rectangle {
+    in property <Ink> ink;
+    // How far the last one is from the edge, if they do not stand in the corner.
+    in property <length> edge;
+    // They need a ground of their own, because anything may lie under them.
+    in property <bool> on-picture;
+    in property <color> ground;
+    property <length> less: Frame.shape.corner ? 0px : 1px;
+    property <length> top: Frame.shape.corner ? 0px : on-picture ? 9px : 12px;
+    property <length> right: root.width - (Frame.shape.corner ? 0px : root.edge);
+    Rectangle {
+        x: root.right - Frame.wide + less;
+        y: root.top + less;
+        width: Frame.wide - 2 * less;
+        height: 32px - 2 * less;
+        border-radius: Frame.shape.corner ? 0px : 15px;
+        border-bottom-left-radius: Frame.shape.corner ? 8px : 15px;
+        background: !root.on-picture ? transparent : Frame.shape.corner ? root.ground.with-alpha(60%) : root.ground;
+    }
+    HorizontalLayout {
+        x: root.right - Frame.wide;
+        y: root.top;
+        width: Frame.wide;
+        height: root.on-picture ? 32px : Frame.shape.high;
+        spacing: Frame.shape.gap;
+        // Written once, because each copy of a button makes the program larger.
+        for act in Frame.shape.minimizes ? [Act.minimize, Act.maximize, Act.close] : Frame.shape.maximizes ? [Act.maximize, Act.close] : [Act.close]: own := IconButton {
+            quick: true;
+            width: Frame.shape.wide;
+            height: parent.height;
+            size: Frame.shape.icon;
+            thick: Frame.shape.thick;
+            border-radius: Frame.shape.corner ? 0px : 9px;
+            ink: root.ink;
+            act: act;
+            red: act == Act.close && Frame.shape.corner;
+            icon: act == Act.close ? Icons.close : act == Act.minimize ? Icons.minimize : Frame.maximized ? Icons.restore : Icons.maximize;
+            hint: act == Act.close ? Say.close : act == Act.minimize ? Say.minimize : Frame.maximized ? Say.restore : Say.maximize;
+        }
+    }
+}
+
+// The free part of the line on top. It moves the app, and a double click makes it as large as the screen.
+export component MoveLine inherits WindowMoveArea {
+    y: 0;
+    height: Frame.shape.line;
+    // A click on a button beside it, or on one that has gone since, does not count: Slint begins again with each element.
+    TouchArea { enabled: Frame.shape.maximizes; double-clicked => { Do.act(Act.maximize, ""); } }
 }
 
 export component Button inherits Pressable {
@@ -695,7 +753,7 @@ export component QuestionView inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <[Press]> presses;
-    TouchArea { WindowMoveArea { height: 56px; y: 0; } }
+    TouchArea { MoveLine { } }
     background: Look.behind;
     card := Rectangle {
         width: Math.min(400px, root.width - 36px);

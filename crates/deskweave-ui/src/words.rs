@@ -24,6 +24,9 @@ pub const YES: &str = "Yes";
 pub const SETTINGS: &str = "Settings";
 pub const EDIT: &str = "Name and colour";
 pub const CLOSE: &str = "Close";
+pub const MINIMIZE: &str = "Minimize";
+pub const MAXIMIZE: &str = "Maximize";
+pub const RESTORE: &str = "Restore";
 pub const UNDO: &str = "Undo";
 /// In the order of `state::PLACES`.
 pub const PLACES: &[&str] = &["on the left", "on the right", "above", "below", "nowhere"];

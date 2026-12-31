@@ -986,6 +986,81 @@ fn drag_files(home: &Path, id: &str) {
     assert_eq!(look(move |d| sent(d, 1)), before + 1);
 }
 
+/// The three buttons of the app itself. No program here moves windows, so this test answers as one would.
+fn puts_it_away(window: &str, screen: &str) {
+    use x11rb::protocol::{Event, xproto::*};
+    use x11rb::{connection::Connection, wrapper::ConnectionExt as _};
+    let (x, nr) = x11rb::connect(None).expect("the display");
+    let root = x.setup().roots[nr].root;
+    let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+    x.change_window_attributes(root, &hears).expect("asked");
+    x.sync().expect("done");
+    let atom = |name: &str| {
+        let atom = x.intern_atom(false, name.as_bytes()).expect("asked");
+        atom.reply().expect("an answer").atom
+    };
+    let me: u32 = window.parse().expect("a number");
+    until("the page can be pressed", |d| {
+        let app = d.app.upgrade().expect("a window");
+        !app.global::<deskweave_ui::Do>().invoke_waits(true)
+    });
+    // Presses it with the mouse, and gives back what the app asks for then.
+    let press = |which: usize, asks: &str| {
+        let at = look(move |d| {
+            let app = d.app.upgrade().expect("a window");
+            let find = i_slint_backend_testing::ElementHandle::find_by_element_id;
+            let own = find(&app, "Captions::own").nth(which).expect("a button");
+            let (at, size) = (own.absolute_position(), own.size());
+            let middle = [at.x + size.width / 2.0, at.y + size.height / 2.0];
+            middle.map(|n| ((n * app.window().scale_factor()) as u32).to_string())
+        });
+        xdotool(&[
+            "mousemove",
+            "--window",
+            window,
+            &at[0],
+            &at[1],
+            "click",
+            "1",
+        ]);
+        let asks = atom(asks);
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < end, "the app does not ask for it");
+            match x.poll_for_event().expect("connected") {
+                Some(Event::ClientMessage(it)) if it.window == me && it.type_ == asks => {
+                    return it.data.as_data32();
+                }
+                Some(_) => {}
+                None => sleep(Duration::from_millis(5)),
+            }
+        }
+    };
+    let (state, all) = (atom("_NET_WM_STATE"), AtomEnum::ATOM);
+    let both = ["VERT", "HORZ"].map(|way| atom(&format!("_NET_WM_STATE_MAXIMIZED_{way}")));
+    let size = x.get_geometry(me).expect("asked").reply().expect("a size");
+    let small = (u32::from(size.width), u32::from(size.height));
+    for (is, now, (width, height)) in [(true, &both[..], (1700, 1000)), (false, &[], small)] {
+        let asked = press(1, "_NET_WM_STATE");
+        assert_eq!(asked[0], u32::from(is), "1 is to add, 0 to take away");
+        assert!(both.iter().all(|way| asked[1..3].contains(way)));
+        x.change_property32(PropMode::REPLACE, me, state, all, now)
+            .expect("asked");
+        let size = ConfigureWindowAux::new().width(width).height(height);
+        x.configure_window(me, &size).expect("asked");
+        x.sync().expect("done");
+        until("the button knows it", move |d| {
+            let app = d.app.upgrade().expect("a window");
+            app.global::<deskweave_ui::Frame>().get_maximized() == is
+        });
+    }
+    assert_eq!(press(0, "WM_CHANGE_STATE")[0], 3, "3 is an icon");
+    until("it is remembered", |d| d.minimized);
+    xdotool(&["windowfocus", window]);
+    until("somebody looks at it again", |d| !d.minimized);
+    xdotool(&["windowfocus", screen]);
+}
+
 /// The one who asks, opened again.
 #[test]
 #[ignore = "started by two_computers"]
@@ -1007,6 +1082,7 @@ fn one_again() {
         in_window(|desk| desk.copied = Some(("text".into(), Instant::now())));
         xdotool(&["windowfocus", &screen]);
         until("the text is hidden", |d| d.copied.is_none());
+        puts_it_away(&window, &screen);
 
         // A second start ends by itself.
         let again = |role| {
@@ -1624,6 +1700,8 @@ fn at_home(window: &mut Command, home: &Path, display: &str) {
     (window.env_remove("WAYLAND_DISPLAY"))
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
+        // With all buttons of the app itself, wherever the test runs.
+        .env("XDG_CURRENT_DESKTOP", "another")
         .env("DISPLAY", display)
         .env("HOME", home)
         .env("XDG_RUNTIME_DIR", home.join("run"))
