@@ -1283,7 +1283,8 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
         return;
     }
     let _alone = DESKTOP.lock().await;
-    let small = "still@640x400";
+    // With half the scale, so that it opens with twice the size, below its bar.
+    let small = "typing@640x400x60";
     let mut show = End::begin(Role::Show, small, None, None, 1.0, json!({})).await;
     let mut view = End::begin(Role::View, small, None, None, 1.0, json!(blocks())).await;
     let port = view.port;
@@ -1319,11 +1320,21 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
             // Without the fine line that macOS draws around each view.
             let (x, y, width, height) = (x + 4.0, y + 4.0, width - 8.0, height - 8.0);
             if width > 2.0 && height > 2.0 {
-                assert_eq!(colours(x, y, width, height).len(), 1, "beside it");
+                let beside = colours(x, y, width, height);
+                let is_ground = |one: &[u8; 3]| {
+                    let both = one.iter().zip([0xdf, 0xe3, 0xe4]);
+                    both.into_iter().all(|(is, should)| is.abs_diff(should) < 4)
+                };
+                assert!(beside.len() == 1 && is_ground(&beside[0]), "{beside:?}");
             }
         }
+        (first, second)
     };
     let coral = |bar: &[[u8; 3]]| matches!(bar, [[blue, green, red]] if red > green && green > blue && red - blue > 60);
+    // The title of macOS and our bar.
+    let above = was.3 - 800.0;
+    assert!((70.0..90.0).contains(&above), "{was:?}");
+    is_right(was, above);
     desktop::click(was.0 + 58.0, was.1 + 15.0);
     let begin = Instant::now();
     while desktop::in_front() != Some((its, screen)) {
@@ -1335,11 +1346,14 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
     let bar = colours(screen.0 + screen.2 / 2.0, screen.1 + 4.0, 60.0, 42.0);
     assert!(coral(&bar), "the bar: {bar:?}");
     tokio::time::sleep(4 * SECOND).await;
-    is_right(screen, 0.0);
+    let seen = is_right(screen, 0.0);
+    tokio::time::sleep(SECOND).await;
+    assert_ne!(is_right(screen, 0.0), seen, "it goes on");
     desktop::escape();
     tokio::time::sleep(SECOND).await;
     let bar = colours(was.0 + 3.0, was.1 + 40.0, 12.0, 16.0);
     assert!(coral(&bar), "the bar again: {bar:?}");
+    is_right(was, above);
     show.tell(&ToMedia::Stop).await;
     view.ends().await;
 }

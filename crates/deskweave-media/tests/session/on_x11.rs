@@ -694,7 +694,8 @@ async fn a_small_screen_fills_a_large_one() {
     let desk = Desk::new();
     let _both = seen_on(&desk, "typing@856x535", straight).await;
     let is = |look: &Look, size, tile: usize| {
-        (look.width, look.height) == size && (tile - 2..=tile).contains(&look.tile())
+        // Up to 2 dots at each edge: made larger and sharp, the tile and the one beside it reach into each other.
+        (look.width, look.height) == size && (tile - 4..=tile).contains(&look.tile())
     };
     let own = |look: &Look| is(look, (856, 535 + 48), 64);
     desk.shows("its own size", 5 * SECOND, own).await;
