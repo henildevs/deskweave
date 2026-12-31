@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use deskweave_core::screen_line::{FromMedia, MAX_LINE, TIME_TO_LEAVE, ToMedia};
+use deskweave_core::screen_line::{ANSWERS, FromMedia, MAX_LINE, TIME_TO_LEAVE, ToMedia};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -20,10 +20,6 @@ use crate::end::End;
 const LEAVES: Duration = Duration::from_millis(500);
 /// And so long the word may take that says the end in its place. Nobody may read the line any more.
 const LAST_WORD: Duration = Duration::from_millis(100);
-/// So long the desktop has to answer, once it has the token of an earlier yes, also when the look is over meanwhile. From
-/// then until its answer, which may bring a new one, that token is worth nothing: if the session ended before, the desktop would
-/// ask again the next time. It takes about 10 ms, and up to 0.2 s on a computer that is far too busy.
-pub const ANSWERS: Duration = Duration::from_millis(400);
 // The token of the answer has to be on the line before we leave, and we leave before the service kills us.
 const _: () = assert!(ANSWERS.as_millis() < LEAVES.as_millis());
 const _: () = assert!(LEAVES.as_millis() + LAST_WORD.as_millis() < TIME_TO_LEAVE.as_millis());

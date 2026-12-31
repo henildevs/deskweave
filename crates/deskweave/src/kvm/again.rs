@@ -539,19 +539,26 @@ impl KvmManager {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::Arc;
 
+    use deskweave_core::screen_line::ANSWERS;
     use serde_json::Value as Json;
-    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-    use tokio::sync::oneshot;
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::sync::{Semaphore, oneshot};
 
     use super::super::Allowed;
     use super::super::capture::{Capture, Captured, tests::Recorder};
-    use super::super::edge_portal::tests::{ms, try_all};
+    use super::super::edge_portal::tests::{ms, try_all, until};
     use super::super::late::Reader as _;
     use super::super::receiver::InjectOp;
+    use super::super::remote_desktop::owed;
     use super::super::remote_desktop::tests::{World, serve};
+    use super::super::service;
     use super::super::tests::{PEER, Rig};
-    use crate::task::wait_deadline;
+    use crate::devices::KvmEvent;
+    use crate::packet::Packet;
+    use crate::saving::{self, Turn};
+    use crate::task::{spawn, wait_deadline};
     use serde_json::json;
 
     use super::*;
@@ -1169,8 +1176,7 @@ mod tests {
             let (_event_tx, event_rx) = unbounded_channel();
             let (stop_tx, stop_rx) = oneshot::channel();
             let pointer = Rc::default();
-            let run =
-                super::super::service::run(home.rig.mgr, event_rx, home.ctl, stop_rx, pointer);
+            let run = service::run(home.rig.mgr, event_rx, home.ctl, stop_rx, pointer);
             let user = async {
                 let (reply, _status) = oneshot::channel();
                 assert!(ctl_tx.send(KvmCtl::Status(reply)).is_ok());
@@ -1186,6 +1192,120 @@ mod tests {
                 *ready.borrow(),
                 Some(vec![OTHER.to_owned(), PEER.to_owned()])
             );
+        });
+    }
+
+    /// The service ends, and `user` does something meanwhile. What is saved stays as long as what comes back.
+    async fn ends(
+        home: Home,
+        user: impl AsyncFnOnce(UnboundedSender<KvmEvent>),
+    ) -> tempfile::TempDir {
+        let (event_tx, event_rx) = unbounded_channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
+        drop(stop_tx);
+        let run = service::run(home.rig.mgr, event_rx, home.ctl, stop_rx, Rc::default());
+        let user = async {
+            // What comes together with the end may still be heard.
+            sleep(ms(10)).await;
+            user(event_tx).await;
+        };
+        let both = async { tokio::join!(run, user) };
+        timeout(ms(20_000), both).await.expect("it ends");
+        home._dir
+    }
+
+    #[test]
+    fn the_end_waits_for_the_desktop_when_all_is_closed() {
+        for is_taken_away in [false, true] {
+            let each = move || {
+                try_all(async {
+                    let mut home = Home::new(|_| ()).await;
+                    home.enter(1).await;
+                    home.is_let_in(1).await;
+                    let (desktop, world) = (home.rig.mgr.desktop().unwrap(), home.world.clone());
+                    (world.borrow_mut().waits, world.borrow_mut().gives) = (true, Some("newest"));
+                    let again = Rc::clone(&desktop);
+                    spawn(async move { again.open(true).await.is_ok() });
+                    until("it is asked", || home.asked("Start") == 2).await;
+                    if is_taken_away {
+                        home.apply(false, false).await;
+                    }
+
+                    let room = Arc::new(Semaphore::new(1));
+                    let _dir = ends(home, async |event_tx| {
+                        until("nobody controls it", || world.borrow().no_input).await;
+                        let Json::Object(body) = enter(2) else {
+                            panic!("object")
+                        };
+                        let comes = KvmEvent::IncomingPacket {
+                            device_id: PEER.to_owned(),
+                            packet: Packet::new(ENTER, body),
+                            at: Instant::now(),
+                            room: Some(Arc::clone(&room).try_acquire_owned().expect("room")),
+                        };
+                        assert!(event_tx.send(comes).is_ok());
+                        sleep(ms(20)).await;
+                        assert_eq!(
+                            (owed(), room.available_permits()),
+                            (1, 0),
+                            "nobody heard it"
+                        );
+                        world.borrow_mut().waits = false;
+                    })
+                    .await;
+                    let _ = saving::all_until(Turn::First).await;
+                    let saved = desktop.token.read().map(|(saved, _)| saved);
+                    assert_eq!(saved.is_none(), is_taken_away);
+                    assert_ne!(saved.as_deref(), Some("new"), "that one is used up");
+                });
+            };
+            std::thread::spawn(each).join().expect("this case");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_the_service_has_not_heard_of_is_forgotten_with_the_right() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            let (desktop, world) = (home.rig.mgr.desktop().unwrap(), home.world.clone());
+            world.borrow_mut().waits = true;
+            let again = Rc::clone(&desktop);
+            spawn(async move { again.open(true).await.is_ok() });
+            until("it is asked", || home.asked("Start") == 2).await;
+            home.apply(false, false).await;
+            let _ = saving::all_until(Turn::First).await;
+            assert!(desktop.token.read().is_none());
+            world.borrow_mut().waits = false;
+            until("the answer is saved", || {
+                owed() == 0 && desktop.token.read().is_some()
+            })
+            .await;
+            let _dir = ends(home, async |_| ()).await;
+            let _ = saving::all_until(Turn::First).await;
+            assert!(desktop.token.read().is_none());
+        });
+    }
+
+    #[test]
+    fn nothing_is_asked_after_the_end_and_nobody_waits_for_who_wanted_to() {
+        try_all(async {
+            let mut home = Home::new(|_| ()).await;
+            let (desktop, world) = (home.rig.mgr.desktop().unwrap(), home.world.clone());
+            let before = home.asked("CreateSession");
+            let slow = saving::slow(&desktop.token.ours.with_extension("slow"));
+            let again = Rc::clone(&desktop);
+            spawn(async move { again.open(true).await.is_ok() });
+            // Until then it tried more than once.
+            until("a session", || home.asked("CreateSession") == before + 1).await;
+            let begun = Instant::now();
+            let _dir = ends(home, async |_| ()).await;
+            assert!(begun.elapsed() < ANSWERS, "{:?}", begun.elapsed());
+            drop(slow);
+            sleep(ms(50)).await;
+            let world = world.borrow();
+            let asked = world.asked.iter().filter(|a| *a == "SelectDevices");
+            assert_eq!(asked.count(), 1, "the first time");
+            assert!(desktop.token.is_saved());
         });
     }
 
