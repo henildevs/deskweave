@@ -94,10 +94,43 @@ pub fn sending(part: f32) -> Sending {
     ];
     Sending {
         to: "mac".into(),
+        number: "7".into(),
         files: files.map(|(name, size)| (name.into(), Some(size))).into(),
         part,
         how: deskweave_ui::words::left(((1.0 - part) * 11.0).ceil() as u64),
         ..Sending::default()
+    }
+}
+
+/// Files of a device that do not move: the lines below its name, why, how many of them are listed, and a button.
+fn early(of: &str, lines: [&str; 2], why: &str, listed: usize, button: &str) -> Early {
+    use deskweave_ui::words as w;
+    let act = match button {
+        "" => Act::None,
+        w::STOP => Act::Stop,
+        _ => Act::Rest,
+    };
+    let (title, text) = w::why(why).unwrap_or(("", why));
+    let why = [title, text].join(if title.is_empty() { "" } else { ". " });
+    Early {
+        of: of.into(),
+        lines: lines.map(String::from),
+        is_over: [w::NOT_FINISHED, w::STOPPED].contains(&lines[0]),
+        why,
+        files: sending(0.0)
+            .files
+            .into_iter()
+            .rev()
+            .take(listed)
+            .rev()
+            .collect(),
+        press: Press {
+            text: button.into(),
+            act,
+            of: if act == Act::Stop { "7" } else { of }.into(),
+            ..Press::default()
+        },
+        ..Early::default()
     }
 }
 
@@ -162,10 +195,15 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
     }
 }
 
+fn gone(known: &mut Known, device: usize) {
+    (known.devices[device].here, known.devices[device].last) = (false, "2 minutes ago".into());
+}
+
 /// A folder and a file behind it. `size`: it is counted.
 fn sending_a_folder(size: Option<u64>, how: &str) -> Sending {
     Sending {
         to: "mac".into(),
+        number: "7".into(),
         files: vec![
             ("Holiday photos".into(), size),
             ("Invoice March.pdf".into(), Some(1_200_000)),
@@ -304,6 +342,12 @@ pub const NAMES: &[&str] = &[
     "not-sure",
     "away",
     "may-come",
+    "not-got",
+    "map-files-wait",
+    "map-not-finished",
+    "map-stopped",
+    "map-rest-may-come",
+    "phone-not-finished",
     "counting",
     "saving",
     "empty-files",
@@ -328,6 +372,9 @@ pub const NAMES: &[&str] = &[
     "paused",
     "paused-device",
     "settings",
+    "login-line",
+    "login-line-copied",
+    "login-step",
     "no-panel",
     "keys",
     "edit",
@@ -600,33 +647,87 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             mac()
         }
         "not-sent" => {
-            known.rest = vec![Sending {
-                how: w::not_sent(3),
-                ..sending(0.0)
-            }];
+            let lines = [w::NOT_FINISHED, &w::so_far(1, 4, true)];
+            known.early = vec![early("mac", lines, "breaks_off", 3, w::SEND_REST)];
             mac()
         }
         "not-sure" => {
-            let [title, body] = w::why("unanswered").map_or([""; 2], |why| [why.0, why.1]);
-            known.bar = line_on_top(format!("{title}. {body}"), "", Act::None);
-            known.rest = vec![Sending {
-                how: w::may_be_missing(3),
-                ..sending(0.0)
-            }];
+            let lines = [w::NOT_FINISHED, w::in_doubt(0, 3, false)];
+            known.early = vec![early("mac", lines, "unanswered", 3, w::SEND_AGAIN)];
             mac()
         }
         "away" => {
-            known.sending = Some(Sending {
-                done: 1,
-                how: w::IS_AWAY.into(),
-                ..sending(0.4)
-            });
+            gone(&mut known, 0);
+            let lines = [w::DISCONNECTED, &w::waiting("", 2, 0)];
+            known.early = vec![early("mac", lines, w::GOES_ON, 2, w::STOP)];
             mac()
         }
         "may-come" => {
-            let text = format!("{} {}", w::not_all_from(it, None), w::MAY_COME);
-            known.bar = line_on_top(text, w::STOP, Act::Stop);
+            gone(&mut known, 0);
+            let lines = [w::DISCONNECTED, &w::so_far(1, 3, true)];
+            known.early = vec![early("mac", lines, w::MAY_COME, 0, "")];
             mac()
+        }
+        "not-got" => {
+            let lines = [w::NOT_FINISHED, &w::so_far(1, 3, true)];
+            known.early = vec![early("mac", lines, "disk_full", 0, "")];
+            mac()
+        }
+        "map-files-wait" => {
+            gone(&mut known, 0);
+            let folder = w::waiting("Holiday photos from the lake", 1, 1);
+            let lines = [w::DISCONNECTED, &w::waiting("", 2, 0)];
+            known.early = vec![
+                early("mac", lines, w::GOES_ON, 2, w::STOP),
+                Early {
+                    is_folder: true,
+                    ..early("imac", ["", &folder], "", 1, w::STOP)
+                },
+                early(
+                    "kitchen",
+                    [w::DISCONNECTED, &w::waiting("", 1, 0)],
+                    "",
+                    1,
+                    w::STOP,
+                ),
+            ];
+            Open::Map
+        }
+        "map-not-finished" => {
+            let lines = [w::NOT_FINISHED, &w::so_far(1, 3, true)];
+            let nothing = [w::NOT_FINISHED, &w::so_far(0, 1, true)];
+            let doubt = [w::NOT_FINISHED, w::in_doubt(1, 3, false)];
+            known.early = vec![
+                early("mac", lines, "breaks_off", 2, w::SEND_REST),
+                Early {
+                    is_folder: true,
+                    ..early("imac", nothing, "stopped_there", 1, w::SEND_AGAIN)
+                },
+                early("media", doubt, "unanswered", 2, w::SEND_AGAIN),
+            ];
+            Open::Map
+        }
+        "map-stopped" => {
+            let lines = [w::STOPPED, &w::so_far(1, 3, true)];
+            let doubt = [w::STOPPED, w::in_doubt(1, 3, true)];
+            known.early = vec![
+                early("mac", lines, "", 2, ""),
+                early("media", doubt, "", 2, ""),
+            ];
+            Open::Map
+        }
+        "map-rest-may-come" => {
+            gone(&mut known, 0);
+            known.early = vec![
+                early("mac", [w::DISCONNECTED, &w::so_far(1, 3, true)], "", 0, ""),
+                early("imac", ["", &w::may_come(2)], "", 0, ""),
+            ];
+            Open::Map
+        }
+        "phone-not-finished" => {
+            let lines = [w::NOT_FINISHED, &w::so_far(1, 3, false)];
+            known.early = vec![early("phone", lines, "broken_off", 2, w::SEND_REST)];
+            Open::Map
         }
         "counting" => {
             known.sending = Some(sending_a_folder(None, w::IS_COUNTING));
@@ -653,8 +754,11 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             mac()
         }
         "folder-not-sent" => {
-            known.bar = line_on_top(w::STOPPED.into(), "", Act::None);
-            known.rest = vec![sending_a_folder(None, &w::not_sent(2))];
+            let lines = [w::NOT_FINISHED, &w::so_far(0, 2, true)];
+            known.early = vec![Early {
+                files: sending_a_folder(None, "").files,
+                ..early("mac", lines, "stopped_there", 0, w::SEND_AGAIN)
+            }];
             mac()
         }
         "drag" | "drag-side" => {
@@ -764,6 +868,18 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             if name == "paused" { Open::Map } else { mac() }
         }
         "settings" => Open::Settings,
+        "login-line" | "login-line-copied" => {
+            known.login_line = Some(LoginLine {
+                desktop: "Hyprland",
+                line: Some("exec-once = deskweaved".into()),
+                copied: name == "login-line-copied",
+            });
+            Open::Settings
+        }
+        "login-step" => {
+            known.bar = line_on_top(w::ONE_MORE_STEP.into(), w::OK, Act::None);
+            Open::Map
+        }
         "no-panel" => {
             known.no_panel = true;
             Open::Settings

@@ -50,6 +50,8 @@ export component PartView inherits VerticalLayout {
         }
     }
     if part.sight.title != "": SightView { sight: root.part.sight; ink: root.ink; }
+    // What has just come, for a moment. Or why the files below do not move.
+    if part.arrived.length > 0: Lines { lines: root.part.arrived; ink: root.ink; }
     if part.files.length > 0: VerticalLayout {
         spacing: 5px;
         for file in root.part.files: FileView { file: file; ink: root.ink; }
@@ -57,11 +59,9 @@ export component PartView inherits VerticalLayout {
             padding-top: 5px;
             spacing: 16px;
             Words { horizontal-stretch: 1; text: root.part.running != "" ? root.part.running : Now.left; ink: root.ink.second; vertical-alignment: center; }
-            Button { tall: 34px; pad: 14px; once: true; press: root.part.stop; ink: root.ink; }
+            Button { tall: 34px; pad: 14px; once: true; visible: root.part.stop.text != ""; press: root.part.stop; ink: root.ink; }
         }
     }
-    // For a moment, where they were on their way.
-    if part.arrived.length > 0: Lines { lines: root.part.arrived; ink: root.ink; }
     if part.problem.title != "": ProblemView { problem: root.part.problem; ink: root.ink; }
     if part.send.text != "": VerticalLayout {
         spacing: 8px;

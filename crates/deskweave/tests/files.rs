@@ -1006,6 +1006,10 @@ fn who_goes_on_after_a_failure_has_no_others_missing() {
         (&first["filesDone"], &first["files"]),
         (&json!(1), &json!(4))
     );
+    assert_eq!(
+        first["at"], rest["at"],
+        "that tells the app that both are one"
+    );
     wait_until("only what is complete", || {
         computer.names() == ["a", "c", "d"]
     });
@@ -1042,6 +1046,7 @@ fn the_same_files_once_more_after_a_failure_are_a_new_job() {
     let all = computer.wait_for("done");
     assert_eq!((&all["filesDone"], &all["files"]), (&json!(6), &json!(6)));
     assert_eq!(failed(), 2);
+    assert_ne!(all["at"], computer.transfers()[1]["at"]);
 }
 
 /// After a file that failed, those that wait go on in a batch of their own.
@@ -1062,6 +1067,10 @@ fn files_behind_a_failed_one_still_arrive() {
     let transfers = computer.transfers();
     let states: Vec<_> = transfers.iter().map(|t| t["state"].as_str()).collect();
     assert_eq!(states, ["done", "failed", "done"].map(Some)); // the text ended first
+    assert_eq!(
+        done["at"], transfers[1]["at"],
+        "that tells the app that both are one"
+    );
     wait_until("only what is complete", || computer.names() == ["b", "c"]);
 }
 
@@ -5570,8 +5579,8 @@ fn a_folder_that_is_stopped_while_it_is_saved_may_be_there() {
     computer.cancel(id);
     let stopped = computer.transfer(id);
     assert_eq!(
-        (&stopped["state"], &stopped["unsure"]),
-        (&json!("cancelled"), &json!(true))
+        [&stopped["state"], &stopped["unsure"], &stopped["why"]],
+        [&json!("cancelled"), &json!(true), &json!("unanswered")]
     );
 }
 
