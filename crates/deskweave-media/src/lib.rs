@@ -101,12 +101,14 @@ pub fn run(prepare: show::Prepare, view: fn(View)) {
             if let Err(end) = process::fence(!is_all_open) {
                 return mouth.say_end(end);
             }
-            let open = move |ends, says| {
+            let renews = token.is_some();
+            let open = move |ends, says, gone| {
                 let source = open(show::Begin {
                     always,
                     token,
                     ends,
                     says,
+                    gone,
                 })?;
                 if !is_all_open {
                     process::fence(false)?;
@@ -114,7 +116,7 @@ pub fn run(prepare: show::Prepare, view: fn(View)) {
                 Ok(source)
             };
             return beside_main(move || {
-                block_on(show::session(socket, mine, orders, mouth, open));
+                block_on(show::session(socket, mine, orders, mouth, renews, open));
             });
         }
         ToMedia::Peer { .. } | ToMedia::Stop => return mouth.say_end(End::Broken),

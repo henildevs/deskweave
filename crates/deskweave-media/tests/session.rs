@@ -171,8 +171,10 @@ impl End {
         let (says, mut hears) = split(started.line);
         let first = match role {
             Role::Show => ToMedia::Show {
-                always: moves == "asks",
-                token: (moves == "asks").then(|| "old".to_owned()),
+                always: ["asks", "renews"].contains(&moves),
+                token: ["asks", "renews"]
+                    .contains(&moves)
+                    .then(|| "old".to_owned()),
                 socket: started.socket,
             },
             Role::View => ToMedia::View {
@@ -457,6 +459,41 @@ async fn the_desktop_asks_before_the_first_picture() {
         },
     )
     .await;
+}
+
+/// What the desktop gives for the next time arrives also when the look ends before, whoever ends it, and with nothing after it
+/// but the end.
+#[tokio::test]
+async fn a_token_arrives_after_the_end() {
+    let folder = tempfile::tempdir().expect("a folder");
+    for role in [Role::Show, Role::View] {
+        let (mut show, mut view) = both("renews", &folder).await;
+        let port = view.port;
+        introduce(&mut show, &mut view, port).await;
+        assert!(show.hear().await == FromMedia::Connected);
+        // Whoever leaves before that has nobody to say it to. Then only the services tell each other.
+        assert!(view.hear().await == FromMedia::Connected);
+        assert!(show.hear().await == FromMedia::Desktop { asks: true });
+        let (one, why) = match role {
+            Role::Show => (&mut show, "stopped"),
+            Role::View => (&mut view, "closed"),
+        };
+        one.tell(&ToMedia::Stop).await;
+        for word in [
+            FromMedia::Desktop { asks: false },
+            FromMedia::Token {
+                token: "old+".to_owned(),
+            },
+            FromMedia::Ended {
+                why: why.to_owned(),
+            },
+        ] {
+            let heard = show.hear().await;
+            assert!(heard == word, "{why}: {heard:?} and not {word:?}");
+        }
+        show.is_gone_within(SECOND).await;
+        view.is_gone_within(SECOND).await;
+    }
 }
 
 #[tokio::test]
@@ -868,6 +905,7 @@ fn capture(ends: show::Ends) -> Result<Box<dyn show::Source>, deskweave_media::E
         token: None,
         ends,
         says: Box::new(|_| {}),
+        gone: Box::pin(std::future::pending()),
     })
 }
 

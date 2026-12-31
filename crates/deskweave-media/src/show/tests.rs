@@ -69,15 +69,16 @@ async fn seen_by<F: Future<Output = ()>>(
     let (order, orders) = unbounded_channel();
     order.send(Ok(to_view)).expect("it listens");
     let mouth = Box::leak(Box::new(Mouth::to(line)));
-    let open = move |ends, says| {
+    let open = move |ends, says, gone| {
         open(Begin {
             always: false,
             token: None,
             ends,
             says,
+            gone,
         })
     };
-    let session = session(socket, mine, orders, mouth, open);
+    let session = session(socket, mine, orders, mouth, false, open);
     let mut attack = pin!(async {
         let (way, stream) = answer(theirs, &other, to_show, seen)
             .await
@@ -252,7 +253,9 @@ async fn a_stop_before_the_first_word_of_the_view_is_told() {
     order.send(Ok(peer)).expect("it listens");
     let line = tempfile::tempfile().expect("a file");
     let mouth = Box::leak(Box::new(Mouth::to(line)));
-    let session = session(socket, mine, orders, mouth, |_, _| Err(End::Broken));
+    let session = session(socket, mine, orders, mouth, false, |_, _, _| {
+        Err(End::Broken)
+    });
     let view = async {
         let incoming = endpoint.accept().await.expect("a call");
         let connection = incoming.await.expect("the right key");

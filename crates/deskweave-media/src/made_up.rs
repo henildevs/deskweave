@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! A made-up screen for tests: `MADE_UP=typing`, `scrolling`, `film`, `stops`, `mouse` or `still` chooses what moves on it. With
-//! `asks` its desktop asks first, with `late` it takes long to begin, and with `stuck` the second picture never comes. With `hanging` the view stops at the first
+//! `asks` its desktop asks first, with `renews` it does so only for a moment, with `late` it takes long to begin, and with `stuck` the second picture never comes. With `hanging` the view stops at the first
 //! picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was sent, and the file has a
 //! line for each: its number, how old it was in ms, and with a film how many places were not exact. Whoever is seen writes a line
 //! for each picture
@@ -40,6 +40,8 @@ const DARK: Duration = Duration::from_secs(2);
 const ENDED: u64 = 1024 * 1024;
 /// For so long the desktop of `asks` asks.
 const ASKS: Duration = Duration::from_millis(1500);
+/// And that of `renews`, which knows the token.
+const RENEWS: Duration = Duration::from_millis(200);
 /// For so long `late` does not begin.
 const LATE: Duration = Duration::from_secs(5);
 
@@ -81,9 +83,10 @@ pub fn main() {
 }
 
 fn open(begin: Begin) -> Result<Box<dyn Source>, End> {
-    if std::env::var("MADE_UP").as_deref() == Ok("asks") {
+    let moves = std::env::var("MADE_UP").unwrap_or_default();
+    if ["asks", "renews"].contains(&&*moves) {
         (begin.says)(FromMedia::Desktop { asks: true });
-        sleep(ASKS);
+        sleep(if moves == "asks" { ASKS } else { RENEWS });
         (begin.says)(FromMedia::Desktop { asks: false });
         if begin.always {
             let token = begin.token.unwrap_or_default() + "+";

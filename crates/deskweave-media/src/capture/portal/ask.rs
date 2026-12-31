@@ -12,7 +12,7 @@ use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use deskweave_core::portal::{
 };
 use tokio::io::AsyncReadExt as _;
 use tokio::net::unix::OwnedWriteHalf;
+use tokio::time::{Instant, sleep_until};
 use zbus::Message;
 use zbus::message::Flags;
 use zbus::zvariant::{self, OwnedObjectPath, Value};
@@ -32,6 +33,7 @@ use super::Logical;
 use super::displays::Displays;
 use super::words::{self, LONGEST_TOKEN, Word};
 use crate::capture::{Ask, End, NotOpen, Told};
+use crate::line::ANSWERS;
 use crate::process;
 
 /// The word that begins this process.
@@ -50,6 +52,7 @@ const GNOME_BESIDE: u32 = 51;
 const CLOSE: Duration = Duration::from_millis(500);
 /// The desktop ends the pictures first, and says up to 0.3 s later why.
 pub const SAYS_WHY: Duration = Duration::from_millis(700);
+const OVER: &str = "nobody looks any more";
 /// GNOME tells there that the displays have changed.
 const LAYOUT: &str = "org.gnome.Mutter.DisplayConfig";
 /// So long it has to say whether it is locked.
@@ -107,15 +110,19 @@ async fn work(mut wish: Ask, says: &File, to: &mut OwnedWriteHalf, gone: impl Fu
     let mut gone = pin!(gone);
     // Before the pictures, so that no display goes unseen.
     let mut displays = Displays::here();
-    let begun = async {
+    let bus = async {
         let bus = dbus::connect(&dbus::bus_path()?).await?;
         // The bus and the displays are open, and there is nothing else to open.
         process::fence(false).map_err(|_| "no fence")?;
-        begin(bus, &mut wish).await
+        Ok(bus)
     };
-    let begun = tokio::select! {
-        begun = begun => begun,
+    let bus = tokio::select! {
         () = &mut gone => return,
+        bus = bus => bus,
+    };
+    let begun = match bus {
+        Ok(bus) => begin(bus, &mut wish, gone.as_mut()).await,
+        Err(why) => Err(why),
     };
     let (session, file) = match begun {
         Ok(all) => all,
@@ -235,11 +242,11 @@ async fn is_beside(bus: &mut dbus::Connection) -> bool {
     })
 }
 
-/// All that the desktop has to say yes to. Also gives the way to PipeWire, and the number of the pictures there.
-async fn begin(mut bus: dbus::Connection, wish: &mut Ask) -> Result<(Session, OwnedFd), NotOpen> {
-    let portal = find_portal(&mut bus).await?;
+/// All that has to be there before the desktop asks: the portal, its version, the pointers that it can give, and the session.
+async fn made(bus: &mut dbus::Connection) -> Result<(String, u32, u32, OwnedObjectPath), NotOpen> {
+    let portal = find_portal(bus).await?;
     for own in [GNOME, KDE] {
-        watch_name(&mut bus, own).await?;
+        watch_name(bus, own).await?;
     }
     for (of, what) in [
         (SHIELD, "ActiveChanged"),
@@ -248,16 +255,30 @@ async fn begin(mut bus: dbus::Connection, wish: &mut Ask) -> Result<(Session, Ow
     ] {
         let rule = format!("type='signal',interface='{of}',member='{what}'");
         let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
-        ask(&mut bus, &watch, CALL).await?;
+        ask(bus, &watch, CALL).await?;
     }
-    must_be_open(&mut bus).await?;
-    let version = portal_number(&mut bus, &portal, CAST, "version").await?;
-    let pointers = portal_number(&mut bus, &portal, CAST, "AvailableCursorModes").await?;
+    must_be_open(bus).await?;
+    let version = portal_number(bus, &portal, CAST, "version").await?;
+    let pointers = portal_number(bus, &portal, CAST, "AvailableCursorModes").await?;
     // The first request, and the portal keeps what it finds out about this connection. No picture is here yet.
     process::can_be_seen(true);
-    let path = create_session(&mut bus, &portal, CAST, "screen").await;
+    let path = create_session(bus, &portal, CAST, "screen").await;
     process::can_be_seen(false);
-    let path = path.map_err(text)?;
+    Ok((portal, version, pointers, path.map_err(text)?))
+}
+
+/// All that the desktop has to say yes to. Also gives the way to PipeWire, and the number of the pictures there. If `gone` is
+/// over before that, it is an error.
+async fn begin(
+    mut bus: dbus::Connection,
+    wish: &mut Ask,
+    mut gone: Pin<&mut impl Future<Output = ()>>,
+) -> Result<(Session, OwnedFd), NotOpen> {
+    let (portal, version, pointers, path) = tokio::select! {
+        biased;
+        () = &mut gone => return Err(OVER.into()),
+        made = made(&mut bus) => made?,
+    };
     let wanted = if is_beside(&mut bus).await {
         [BESIDE, EMBEDDED]
     } else {
@@ -272,16 +293,19 @@ async fn begin(mut bus: dbus::Connection, wish: &mut Ask) -> Result<(Session, Ow
         ("cursor_mode", pointer.unwrap_or(HIDDEN).into()),
     ]);
     let remembers = wish.always && version >= REMEMBERS;
+    let mut limit = Duration::ZERO;
     if remembers {
         options.insert("persist_mode", 2_u32.into()); // until the person takes it back
         if let Some(token) = wish.token.as_deref().filter(|token| is_token(token)) {
             options.insert("restore_token", token.into());
+            limit = ANSWERS;
         }
     }
     let select = call(&portal, PATH, CAST, "SelectSources", &(&path, &options));
     if let Err(e) = ask(&mut bus, &select, CALL).await {
         // One that the portal cannot read at all. Then it asks the person. The name of the refused request is still in use.
         options.remove("restore_token").ok_or(e)?;
+        limit = Duration::ZERO;
         request = "again";
         options.insert("handle_token", request.into());
         let select = call(&portal, PATH, CAST, "SelectSources", &(&path, options));
@@ -292,13 +316,17 @@ async fn begin(mut bus: dbus::Connection, wish: &mut Ask) -> Result<(Session, Ow
 
     // Nobody can know before whether the desktop asks this time.
     (wish.tell)(Told::Asks(true));
-    let started = start(&mut bus, &portal, &path).await;
+    let started = start(&mut bus, &portal, &path, gone, limit).await;
     (wish.tell)(Told::Asks(false));
-    let mut started = started?;
+    let (mut started, over) = started?;
     if wish.always {
         let token = take::<String>(&mut started, "restore_token");
         let token = token.filter(|token| remembers && is_token(token));
         (wish.tell)(Told::Token(token.unwrap_or_default()));
+    }
+    if let Some(why) = over {
+        close(&mut bus, &portal, &path).await;
+        return Err(why);
     }
     let shown = shown_in(&mut started).ok_or("the desktop gave no display")?;
     let options = &(&path, Options::new());
@@ -352,7 +380,7 @@ fn reason_in(message: &Message, portal: &str, session: &str) -> Option<End> {
 /// The stream or the session has ended. A stop by the person is only taken for the reason if there is no better one: it
 /// takes the permission away.
 async fn reason(bus: &mut dbus::Connection, portal: &str, session: &str, mut end: End) -> End {
-    let until = tokio::time::Instant::now() + SAYS_WHY;
+    let until = Instant::now() + SAYS_WHY;
     while let Ok(Ok(message)) = tokio::time::timeout_at(until, read(bus)).await {
         match reason_in(&message, portal, session) {
             Some(End::Stopped) => end = End::Stopped,
@@ -363,27 +391,47 @@ async fn reason(bus: &mut dbus::Connection, portal: &str, session: &str, mut end
     end
 }
 
+/// Its answer, and why nothing may begin all the same. After `gone` or a lock the desktop has only `limit` for it: a question
+/// would still be there, and whoever unlocks it could say yes without a thought.
 async fn start(
     bus: &mut dbus::Connection,
     portal: &str,
     session: &OwnedObjectPath,
-) -> Result<Results, NotOpen> {
+    mut gone: Pin<&mut impl Future<Output = ()>>,
+    limit: Duration,
+) -> Result<(Results, Option<NotOpen>), NotOpen> {
     let options = Options::from([("handle_token", "start".into())]);
     let start = call(portal, PATH, CAST, "Start", &(session, "", options));
     ask(bus, &start, CALL).await?;
+    // Why nothing may begin any more, and until when it is waited for all the same.
+    let mut over: Option<(NotOpen, Instant)> = None;
     loop {
-        let message = read(bus).await?;
-        // The question would still be there after it, and whoever unlocks it could say yes without a thought.
-        if let Some(End::Locked) = reason_in(&message, portal, session) {
-            close(bus, portal, session).await;
-            return Err(NotOpen::Locked);
+        let message = tokio::select! {
+            biased;
+            () = &mut gone, if over.is_none() => {
+                over = Some((OVER.into(), Instant::now() + limit));
+                None
+            }
+            message = read(bus) => Some(message?),
+            () = sleep_until(over.as_ref().map_or_else(Instant::now, |over| over.1)), if over.is_some() => None,
+        };
+        let is_locked = message
+            .as_ref()
+            .and_then(|message| reason_in(message, portal, session));
+        if let (None, Some(End::Locked)) = (&over, is_locked) {
+            over = Some((NotOpen::Locked, Instant::now() + limit));
         }
+        if let Some((why, _)) = over.take_if(|over| over.1 <= Instant::now()) {
+            close(bus, portal, session).await;
+            return Err(why);
+        }
+        let Some(message) = message else { continue };
         if !is_from(&message, portal) {
             continue;
         }
         return match response(&message, "/start") {
             None => continue,
-            Some(Ok(started)) => Ok(started),
+            Some(Ok(started)) => Ok((started, over.map(|(why, _)| why))),
             Some(Err(2)) => Err(text(Refused::BrokenOff).into()),
             // A lock may have taken the question away. That is no word of the person.
             Some(Err(_)) => Err(must_be_open(bus).await.err().unwrap_or(NotOpen::SaidNo)),

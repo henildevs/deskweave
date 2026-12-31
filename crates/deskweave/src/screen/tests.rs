@@ -570,6 +570,48 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    /// What the desktop gives for the next time is saved also when it comes after the end, but never brings back
+    /// what somebody has just taken away.
+    async fn a_token_that_comes_after_the_end_is_saved(t) {
+        let saved = |t: &Table| {
+            let registry = t.registry.borrow();
+            registry.trust.get(LAPTOP).expect("paired").always_sees.clone().map(|token| token.0)
+        };
+        let ways = [("closed", true), ("locked", true), ("stopped", false), ("permission", false), ("off", false)];
+        for (number, (why, stays)) in (1..).zip(ways) {
+            t.is_asked(number).await;
+            if saved(&t).is_none() {
+                t.reads(number).await;
+                drop(t.screen.answer(LAPTOP, number, &Answer::Always).expect("a question"));
+            }
+            let mut program = t.program();
+            program.hears().await;
+            program.names_its_key().await;
+            t.looks(json!({ "do": "key", "number": number, "port": 1740, "key": KEY })).await;
+            program.hears().await;
+            program.says(r#"{"say":"connected"}"#).await;
+            match why {
+                "stopped" | "permission" => drop(t.screen.not_now(LAPTOP, why)),
+                "off" => {
+                    drop(t.registry.borrow_mut().trust.forget_always());
+                    t.screen.end(why, true);
+                }
+                _ => t.screen.end(why, true),
+            }
+            sleep(ms(1)).await;
+            assert_eq!(program.hears().await["do"], "stop");
+            assert_eq!(t.stage(), "ends");
+            let new = format!("new{number}");
+            program.says(&json!({ "say": "token", "token": new }).to_string()).await;
+            program.says(r#"{"say":"ended","why":"stopped"}"#).await;
+            sleep(s(1)).await;
+            assert_eq!(saved(&t), stays.then_some(new), "{why}");
+            sleep(s(61)).await;
+        }
+    }
+}
+
+on_the_clock! {
     async fn a_no_to_the_desktop_is_a_no(t) {
         let sees = |t: &Table| {
             let registry = t.registry.borrow();
