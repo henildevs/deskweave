@@ -5488,6 +5488,72 @@ fn a_device_that_breaks_off_again_and_again_gets_nothing_more() {
     );
 }
 
+/// The device has one file, says so when it is asked, and only a part of the next one leaves.
+#[test]
+fn a_doubt_ends_when_the_file_is_there() {
+    let computer = Computer::sending(&[SHORT_PAUSE]);
+    let other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer)[..2]);
+    let mut first = other.fetch(&other.share_number(0));
+    first.read(LONG_PART);
+    drop(first);
+    let question = other.question(0);
+    assert_eq!(computer.transfer(id)["unsure"], true, "it waits");
+    let mut stream = other.fetch(&question);
+    let Incoming(tls) = &mut stream;
+    tls.conn.complete_io(&mut tls.sock).expect("handshake");
+    tls.conn.send_close_notify();
+    tls.flush().expect("it is here");
+    let is_second =
+        |p: &Packet| (p.body_i64("place"), p.body_i64("numberOfFiles")) == (Some(1), Some(1));
+    wait_until("the second", || other.shares().iter().any(is_second));
+    let second = other.shares().into_iter().find(is_second).expect("it");
+    other.fetch(&second).read(1);
+    let _stream = other.says(&other.question(1), 2);
+    computer.wait_for_failure(id);
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["filesDone"], &failed["unsure"]),
+        (&json!(1), &json!(false))
+    );
+}
+
+#[test]
+fn the_last_of_three_can_be_in_doubt() {
+    let computer = Computer::sending(&[SHORT_PAUSE]);
+    let other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer));
+    for n in 0..2 {
+        assert!(other.fetch(&other.share_number(n)).rest().1);
+    }
+    let mut third = other.fetch(&other.share_number(2));
+    third.0.read_to_end(&mut Vec::new()).expect("the end");
+    drop(third);
+    let _stream = other.says(&other.question(0), 2);
+    computer.wait_for_failure(id);
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["filesDone"], &failed["unsure"]),
+        (&json!(2), &json!(true))
+    );
+}
+
+/// Nobody waits for its answer. So there is no doubt left when the next file goes.
+#[test]
+fn a_phone_leaves_no_doubt_about_the_file_before() {
+    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let phone = computer.phone(0);
+    let id = computer.send(&phone.peer.id, &three_files(&computer)[..2]);
+    assert!(phone.fetch(&phone.share_number(0)).rest().1);
+    phone.fetch(&phone.share_number(1)).read(1);
+    computer.wait_for_failure(id);
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["filesDone"], &failed["unsure"]),
+        (&json!(1), &json!(false))
+    );
+}
+
 /// It is deleted there, but not if the stop comes too late.
 #[test]
 fn a_folder_that_is_stopped_while_it_is_saved_may_be_there() {

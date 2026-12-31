@@ -216,8 +216,8 @@ pub struct Dropped {
     pub folders: u64,
     /// The other side has said that those of ours are saved there.
     pub is_confirmed: bool,
-    /// One more of ours may be there, and nobody has said so.
-    pub is_unsure: bool,
+    /// So many more of ours may be there, and nobody has said so: at most one of each job.
+    pub unsure: u64,
 }
 
 #[cfg(all(not(target_os = "macos"), feature = "icon"))]
@@ -240,7 +240,7 @@ impl Dropped {
                 Out => batch.sent_folders,
             },
             is_confirmed: batch.is_confirmed,
-            is_unsure: batch.is_unanswered,
+            unsure: batch.is_unanswered.into(),
         })
     }
 
@@ -251,7 +251,7 @@ impl Dropped {
         self.bytes_done += next.bytes_done;
         self.folders += next.folders;
         self.is_confirmed &= next.is_confirmed;
-        self.is_unsure |= next.is_unsure;
+        self.unsure += next.unsure;
         self.error = next.error.or(self.error.take());
         self.paths.extend(next.paths);
         let old = self.paths.len().saturating_sub(MAX_LISTED_FILES);
@@ -2335,24 +2335,24 @@ mod tests {
             state.end(id, end, None);
             assert_eq!(said(&mut state), None);
         }
-        // Together they are confirmed only if each one is, and unsure if one of them is.
-        for (one, other) in [(true, true), (true, false), (false, true)] {
+        // Together they are confirmed only if each one is. The doubts are counted.
+        for (one, other) in [(true, true), (true, false), (false, true), (false, false)] {
             let of = |is_confirmed| Dropped {
                 is_confirmed,
-                is_unsure: !is_confirmed,
+                unsure: u64::from(!is_confirmed),
                 ..crate::files_say::tests::dropped(1, 1, Progress::Done)
             };
             let mut both = of(one);
             both.add(of(other), false);
             assert_eq!(both.is_confirmed, one && other);
-            assert_eq!(both.is_unsure, !(one && other));
+            assert_eq!(both.unsure, u64::from(!one) + u64::from(!other));
         }
         let files = What::Files(new_batch(1, None));
         let id = state.add("a", Out, Progress::Running, files);
         state.batch(id).expect("it").is_unanswered = true;
         state.end(id, Progress::Failed, None);
         let it = state.transfers.back().and_then(Dropped::of);
-        assert!(it.expect("files").is_unsure);
+        assert_eq!(it.expect("files").unsure, 1);
     }
 
     #[test]

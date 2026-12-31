@@ -773,6 +773,9 @@ mod tests {
                 }
             }
             assert_eq!(seen(&desk).said.running, line);
+            // It has ended, so that the service goes says nothing new of it.
+            desk.lose(Away::Stopped);
+            assert_eq!(desk.known().rest[0].how, line);
         }
     }
 }
