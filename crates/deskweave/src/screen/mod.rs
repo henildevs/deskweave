@@ -814,7 +814,7 @@ impl Screen {
             (FromMedia::Token { token }, Some(s)) if s.own == own && s.may_renew() => {
                 // Without it the desktop asks once more. The answer to write it to is gone since long.
                 let token = token.clone();
-                return drop((self.registry.borrow_mut().trust).set_token(&s.device, token));
+                return (self.registry.borrow_mut().trust).set_token(&s.device, token);
             }
             // Its own word holds nobody else up.
             (FromMedia::Ended { why }, Some(s)) if s.own == own && s.shows && why == "locked" => {

@@ -336,8 +336,12 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
         app.unpausing.set(false);
     } else {
         app.unpausing.set(true);
-        let saving = save_section(&app.config_dir, &store(), "paused");
-        saving.await.or_else(|e| not_saved(true, &e).map(drop))?;
+        // What turning it off took away is on the disk before that is on again there.
+        let _ = saving::all_until(Turn::Later).await;
+        if app.unpausing.get() {
+            let saving = save_section(&app.config_dir, &store(), "paused");
+            saving.await.or_else(|e| not_saved(true, &e).map(drop))?;
+        }
         if !app.unpausing.get() {
             // Somebody paused it again while the disk was slow.
             return Ok(None);

@@ -266,7 +266,7 @@ impl TrustStore {
         let mut asked = self.asked.remove(device_id).unwrap_or_default();
         asked.extend(ids.iter().map(|id| (*id).to_owned()));
         self.asked.insert(device_id.to_owned(), asked);
-        Some(self.write(device, Turn::First))
+        Some(self.write(device))
     }
 
     /// The end of [`Self::ask`]. What was taken away meanwhile stays away.
@@ -291,7 +291,7 @@ impl TrustStore {
             allow.extend(now);
         } else if let Some(device) = self.devices.get(device_id) {
             // Another save may have written it after all.
-            drop(self.write(device, Turn::First));
+            drop(self.write(device));
         }
     }
 
@@ -309,7 +309,7 @@ impl TrustStore {
             asked.retain(stays);
         }
         let device = self.devices.get(device_id)?;
-        Some(self.write(device, Turn::First))
+        Some(self.write(device))
     }
 
     /// Whether this device sees the screen here without a question. `None`: that is so already, or it is not paired.
@@ -321,26 +321,31 @@ impl TrustStore {
         }
         device.always_sees = on.then(Token::default);
         let device = self.devices.get(device_id)?;
-        Some(self.write(device, Turn::First))
+        Some(self.write(device))
     }
 
-    /// What the desktop gave for the next time. It lives as long as "always". `None`: there is nothing to write.
+    /// What the desktop gave for the next time. It lives as long as "always".
     #[cfg(feature = "screen")]
-    pub fn set_token(&mut self, device_id: &str, token: String) -> Option<Saving> {
-        let device = self.devices.get_mut(device_id)?;
-        let old = device.always_sees.as_mut().filter(|old| old.0 != token)?;
+    pub fn set_token(&mut self, device_id: &str, token: String) {
+        let device = self.devices.get_mut(device_id);
+        let old = device.and_then(|device| device.always_sees.as_mut());
+        let Some(old) = old.filter(|old| old.0 != token) else {
+            return;
+        };
         old.0 = token;
-        let device = self.devices.get(device_id)?;
-        Some(self.write(device, Turn::First))
+        if let Some(device) = self.devices.get(device_id) {
+            drop(self.note(device));
+        }
     }
 
     /// While everything is off, or the administrator has locked it: then somebody has to answer again after that.
     #[cfg(feature = "screen")]
     pub fn forget_always(&mut self) -> Vec<Saving> {
-        let ids: Vec<String> = self.devices.keys().cloned().collect();
-        ids.iter()
-            .filter_map(|id| self.set_always(id, false))
-            .collect()
+        let devices = self.devices.values_mut();
+        let had = devices.filter_map(|d| d.always_sees.take().map(|_| d.device_id.clone()));
+        let had: Vec<String> = had.collect();
+        let had = had.iter().filter_map(|id| self.devices.get(id));
+        had.map(|device| self.note(device)).collect()
     }
 
     /// It was here until now. Only in memory: a device that leaves must not wait for the disk.
@@ -354,7 +359,7 @@ impl TrustStore {
     pub fn save_seen(&mut self) {
         let is_new = |d: &&TrustedDevice| d.last_seen >= Some(self.loaded_at);
         for device in self.devices.values().filter(is_new) {
-            self.note(device);
+            drop(self.note(device));
         }
     }
 
@@ -369,42 +374,45 @@ impl TrustStore {
             return;
         }
         if let Some(device) = self.devices.get(device_id) {
-            self.note(device);
+            drop(self.note(device));
         }
     }
 
-    /// Writes what nobody here has done. A file that somebody took away to end the trust must not come back for that.
-    fn note(&self, device: &TrustedDevice) {
+    /// Writes what nobody here has done to this device. A file that somebody took away to end the trust must not come back for that.
+    fn note(&self, device: &TrustedDevice) -> Saving {
         let path = self.device_path(&device.device_id);
         // This takes the place of what somebody here did and still waits for the disk, such as a new pair.
         let is_theirs = saving::waits(&path) == Some(Turn::First);
         let bytes = self.encoded(device);
-        drop(saving::save(&path.clone(), Turn::Later, move || {
-            if is_theirs || path.exists() {
+        saving::save(&path.clone(), Turn::Later, move || {
+            // Who cannot look into the folder does not know whether it is there.
+            path.parent().map_or(Ok(()), fsutil::ensure_private_dir)?;
+            if is_theirs || path.try_exists()? {
                 fsutil::write_private(&path, &bytes?)?;
             }
             Ok(())
-        }));
+        })
     }
 
     /// Counts at once, and until the next start also if it cannot be saved.
     pub fn keep(&mut self, dev: TrustedDevice) -> Saving {
-        let saving = self.write(&dev, Turn::First);
+        let saving = self.write(&dev);
         self.devices.insert(dev.device_id.clone(), dev);
         saving
     }
 
-    /// Like [`Self::keep`], for what nobody waits for.
+    /// What a paired device tells of itself. It counts at once.
     pub fn remember(&mut self, dev: TrustedDevice) {
-        drop(self.write(&dev, Turn::Later));
+        drop(self.note(&dev));
         self.devices.insert(dev.device_id.clone(), dev);
     }
 
-    /// Every write has all that is known, so the newest one can stand for those before it.
-    fn write(&self, dev: &TrustedDevice, turn: Turn) -> Saving {
+    /// Writes what somebody here has done. Every write has all that is known, so the newest one can stand for those before
+    /// it.
+    fn write(&self, dev: &TrustedDevice) -> Saving {
         let path = self.device_path(&dev.device_id);
         let bytes = self.encoded(dev);
-        saving::save(&path.clone(), turn, move || {
+        saving::save(&path.clone(), Turn::First, move || {
             fsutil::write_private(&path, &bytes?)
         })
     }
@@ -821,13 +829,108 @@ pub(crate) mod tests {
             "without a token of the desktop"
         );
         for token in ["abc", ""] {
-            let saving = store.set_token(&id, token.to_owned()).expect("it is new");
-            saving.wait().expect("save");
+            store.set_token(&id, token.to_owned());
+            saving::all_until(Turn::Later).wait().expect("all");
             assert_eq!(saved().as_deref(), Some(token));
         }
         let saving = store.set_always(&id, false).expect("it is new");
         saving.wait().expect("save");
         assert_eq!(saved(), None);
+    }
+
+    /// Whatever comes from another computer or from the desktop, and what is turned off for all at once.
+    #[test]
+    fn a_file_that_was_taken_away_stays_away() {
+        type Change = fn(&mut TrustStore, &str);
+        let rename: Change = |store, id| {
+            let mut device = store.get(id).expect("paired").clone();
+            device.device_name.push('x');
+            store.remember(device);
+        };
+        let changes = [
+            rename,
+            #[cfg(feature = "screen")]
+            |store, id| {
+                let token = &store.get(id).expect("paired").always_sees;
+                let token = format!("{}x", token.as_ref().expect("always").0);
+                store.set_token(id, token);
+            },
+            #[cfg(feature = "screen")]
+            |store, id| {
+                let device = store.devices.get_mut(id).expect("paired");
+                device.always_sees = Some(Token::default());
+                assert_eq!(store.forget_always().len(), 1, "somebody waits for it");
+                assert_eq!(store.get(id).expect("paired").always_sees, None);
+            },
+        ];
+        for change in changes {
+            for is_slow in [false, true] {
+                let tmp = tempfile::tempdir().expect("tempdir");
+                let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+                let mut store = TrustStore::load(tmp.path()).expect("load");
+                let file = tmp.path().join("trusted").join(format!("{id}.json"));
+                let slow = || is_slow.then(|| saving::slow(&tmp.path().join("slow")));
+                let ends = |disk: Option<saving::Slow>| {
+                    drop(disk);
+                    saving::all_until(Turn::Later).wait().expect("all");
+                };
+                let is_saved = |store: &TrustStore| {
+                    let saved = fs::read(&file).expect("read");
+                    saved
+                        == store
+                            .encoded(store.get(&id).expect("paired"))
+                            .expect("JSON")
+                };
+                let mut laptop = device(&id, &[]);
+                laptop.cert_pem = cert_pem;
+                laptop.always_sees = Some(Token::default());
+
+                // A new pair, and right after that the change.
+                let disk = slow();
+                drop(store.keep(laptop.clone()));
+                change(&mut store, &id);
+                ends(disk);
+                assert!(is_saved(&store), "slow: {is_slow}");
+
+                let disk = slow();
+                change(&mut store, &id);
+                change(&mut store, &id);
+                ends(disk);
+                assert!(is_saved(&store), "slow: {is_slow}");
+
+                // Taken away before the change, and with a slow disk also between two.
+                let disk = slow();
+                if is_slow {
+                    change(&mut store, &id);
+                }
+                fs::remove_file(&file).expect("remove");
+                change(&mut store, &id);
+                ends(disk);
+                assert!(!file.exists(), "slow: {is_slow}");
+
+                // Somebody here gives it a right.
+                let disk = slow();
+                let asked = store.ask(&id, &["a"]).expect("paired");
+                change(&mut store, &id);
+                ends(disk);
+                asked.wait().expect("saved");
+                assert!(is_saved(&store), "slow: {is_slow}");
+
+                // Nobody can look into the folder. Then it is repaired, or nobody says that it is saved.
+                #[cfg(unix)]
+                {
+                    let folder = tmp.path().join("trusted");
+                    fs::set_permissions(&folder, fs::Permissions::from_mode(0o600)).expect("mode");
+                    change(&mut store, &id);
+                    ends(None);
+                    assert!(is_saved(&store), "slow: {is_slow}");
+                    fs::remove_dir_all(&folder).expect("remove");
+                    fs::write(&folder, "").expect("a file in its place");
+                    let saving = store.note(store.get(&id).expect("paired"));
+                    assert!(saving.wait().is_err());
+                }
+            }
+        }
     }
 
     #[cfg(feature = "screen")]

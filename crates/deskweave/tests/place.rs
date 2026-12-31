@@ -619,3 +619,16 @@ fn who_loses_its_place_to_another_one_hears_it_too() {
         }
     }
 }
+
+#[test]
+fn a_word_about_the_place_brings_no_file_back() {
+    let mut d = start();
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    place(&d, ID, "right");
+    wait_until("it is saved", || follows(&d, ID) == false);
+    fs::remove_file(d.trusted_path(ID)).expect("remove");
+    peer.send(&says("right", false));
+    is_read(&d, &peer);
+    assert_eq!(d.stop().code(), Some(0));
+    assert!(!d.trusted_path(ID).exists());
+}

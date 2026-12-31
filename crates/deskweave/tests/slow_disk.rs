@@ -166,6 +166,37 @@ fn a_right_comes_when_it_is_saved_and_goes_at_once() {
     assert_eq!(d.saved_choice(ID), json!([]));
 }
 
+#[cfg(feature = "screen")]
+#[test]
+fn off_is_answered_when_nobody_sees_the_screen_without_a_question_any_more() {
+    let tmp = DaemonGuard::new_temp();
+    write_trusted(&tmp.path().join("data"), ID, "laptop", None);
+    let file = tmp.path().join("data/trusted").join(format!("{ID}.json"));
+    let text = fs::read_to_string(&file).expect("read");
+    let mut always: Value = serde_json::from_str(&text).expect("JSON");
+    always["alwaysSees"] = json!("");
+    fs::write(&file, always.to_string()).expect("write");
+    let mut d = DaemonGuard::start_in(tmp, slow());
+    assert_eq!(saved(&d, ID)["alwaysSees"], "");
+    call(&d, "pause", json!({ "on": true }));
+    assert_eq!(saved(&d, ID)["alwaysSees"], Value::Null);
+
+    // On again right after that does not come before it: this could be the end.
+    call(&d, "pause", json!({ "on": false }));
+    assert_eq!(d.stop().code(), Some(0));
+    fs::write(&file, always.to_string()).expect("write");
+    let d = d.again(slow());
+    std::thread::scope(|scope| {
+        let off = scope.spawn(|| call(&d, "pause", json!({ "on": true })));
+        wait_until("it is off", || {
+            call(&d, "devices", json!({}))["paused"] == true
+        });
+        call(&d, "pause", json!({ "on": false }));
+        assert_eq!(saved(&d, ID)["alwaysSees"], Value::Null);
+        off.join().expect("answered");
+    });
+}
+
 /// What still waits for the disk must not bring it back.
 #[test]
 fn an_ended_pairing_stays_away() {
