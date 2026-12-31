@@ -69,6 +69,8 @@ const WORTH_A_SEARCH: usize = 8;
 /// How many columns of tiles are searched, and how many rows of pixels have to agree.
 const SEARCHED_COLUMNS: usize = 8;
 const ROWS_AGREE: u16 = 8;
+/// A column is not searched if at most one of so many of its tiles is left without a place to copy it from.
+const LEFT: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -383,46 +385,51 @@ impl Coder {
                 }
             }
         }
-        let mut different = Vec::new();
-        for (index, _) in marked.iter().enumerate().filter(|(_, mark)| **mark) {
-            if forced[index] || !self.has(&frame, size.tile(index), 0) {
-                different.push(index);
-            }
+        let looked: Vec<_> = (0..size.tiles())
+            .filter(|index| marked[*index] && !forced[*index])
+            .collect();
+        for (index, same) in looked.iter().zip(self.like(&frame, &looked, 0)) {
+            marked[*index] = !same;
         }
+        let different: Vec<_> = (0..size.tiles()).filter(|index| marked[*index]).collect();
         if different.is_empty() {
             return Offer::Nothing;
         }
         // What waited is not at the view, so nothing can be copied from it.
-        let moves = if new_size || waits || different.len() < WORTH_A_SEARCH {
-            Vec::new()
+        let moved = if new_size || waits || different.len() < WORTH_A_SEARCH {
+            vec![None; size.tiles()]
         } else {
-            self.moves(&frame, &different)
+            self.moved(&frame, &different)
         };
         self.taken = Some(now);
-        let soft = if moves.is_empty() {
+        let soft = if moved.iter().all(Option::is_none) {
             Vec::new()
         } else {
             self.soft.clone()
         };
         for index in different {
-            let tile = size.tile(index);
-            let by = moves.iter().find(|by| self.has(&frame, tile, **by));
+            let by = moved[index];
             if let Some(by) = by {
                 // What is copied is as sharp as what it is copied from: one tile, or parts of two.
-                let top = (i32::from(tile.y) + i32::from(*by)) as usize;
+                let tile = size.tile(index);
+                let top = (i32::from(tile.y) + i32::from(by)) as usize;
                 let rows = [top, top + usize::from(tile.height) - 1];
                 let from = rows.map(|y| soft[y / TILE * size.across() + index % size.across()]);
                 self.soft[index] = from.into_iter().flatten().min();
             }
-            let what = by.map_or(What::Pixels, |by| What::Copy(*by));
+            let what = by.map_or(What::Pixels, What::Copy);
             self.tiles.push((index, what));
         }
         let width = usize::from(size.width);
-        for (index, _) in &self.tiles {
-            let tile = size.tile(*index);
-            for y in tile.rows() {
-                let start = (y * width + usize::from(tile.x)) * 4;
-                let row = frame.row(tile.columns(), y);
+        let beside = |a: &(usize, What), b: &(usize, What)| {
+            b.0 == a.0 + 1 && !b.0.is_multiple_of(size.across())
+        };
+        for tiles in self.tiles.chunk_by(beside) {
+            let (first, last) = (size.tile(tiles[0].0), size.tile(tiles[tiles.len() - 1].0));
+            let columns = first.columns().start..last.columns().end;
+            for y in first.rows() {
+                let start = (y * width + columns.start) * 4;
+                let row = frame.row(columns.clone(), y);
                 self.there[start..start + row.len()].copy_from_slice(row);
             }
         }
@@ -432,23 +439,37 @@ impl Coder {
         Offer::Begun
     }
 
-    /// Whether the tile of the frame looks like what the view has `by` rows further down.
-    fn has(&self, frame: &Frame<'_>, tile: Rect, by: i16) -> bool {
-        let (width, height) = (frame.size.width, frame.size.height);
-        let top = i32::from(tile.y) + i32::from(by);
-        if top < 0 || top + i32::from(tile.height) > i32::from(height) {
-            return false;
-        }
-        tile.rows().zip(top as usize..).all(|(y, old)| {
-            let start = (old * usize::from(width) + usize::from(tile.x)) * 4;
-            let row = frame.row(tile.columns(), y);
-            alike(row, &self.there[start..start + row.len()])
-        })
+    /// The dots that the view has.
+    fn there(&self, columns: Range<usize>, y: usize) -> &[u8] {
+        let start = y * self.size.map_or(0, |size| size.width.into());
+        &self.there[(start + columns.start) * 4..(start + columns.end) * 4]
     }
 
-    /// How far something seems to have scrolled: for some columns of tiles, the distance that most rows of pixels agree on.
-    /// Only a guess, so each tile is compared before it is copied.
-    fn moves(&self, frame: &Frame<'_>, different: &[usize]) -> Vec<i16> {
+    /// Which of the tiles look like what the view has `by` rows further down. They come in the order of their numbers.
+    fn like(&self, frame: &Frame<'_>, tiles: &[usize], by: i16) -> Vec<bool> {
+        let (size, height) = (frame.size, usize::from(frame.size.height));
+        let mut like = vec![true; tiles.len()];
+        let mut rest = &mut like[..];
+        for tiles in tiles.chunk_by(|a, b| a / size.across() == b / size.across()) {
+            let (like, others) = rest.split_at_mut(tiles.len());
+            rest = others;
+            // Row by row through tiles that are side by side, as they lie in the memory: much faster than tile by tile.
+            for y in size.tile(tiles[0]).rows() {
+                let old = y.checked_add_signed(by.into()).filter(|old| *old < height);
+                for (tile, like) in tiles.iter().zip(&mut *like).filter(|(_, like)| **like) {
+                    let columns = size.tile(*tile).columns();
+                    *like = old.is_some_and(|old| {
+                        alike(frame.row(columns.clone(), y), self.there(columns, old))
+                    });
+                }
+            }
+        }
+        like
+    }
+
+    /// For each tile how far down lies what it can be copied from. For some columns of tiles, it is the distance that most rows
+    /// of pixels agree on. That is only a guess, so each tile is compared before it is copied.
+    fn moved(&self, frame: &Frame<'_>, different: &[usize]) -> Vec<Option<i16>> {
         let size = frame.size;
         let across = size.across();
         let mut columns: Vec<Option<(usize, usize)>> = vec![None; across];
@@ -463,32 +484,39 @@ impl Coder {
             .filter_map(|(x, rows)| rows.map(|(first, last)| (x, first, last)))
             .filter(|(_, first, last)| last > first)
             .collect();
-        let mut moves = Vec::new();
+        let mut moved = vec![None; size.tiles()];
+        let mut left = different.to_vec();
         for (x, first, last) in columns
             .iter()
             .step_by(columns.len().div_ceil(SEARCHED_COLUMNS).max(1))
         {
+            // Most of what scrolls is wider than one column, and the search is the dear part.
+            let here = |tiles: &[usize]| tiles.iter().filter(|index| *index % across == *x).count();
+            if here(&left) * LEFT <= here(different) {
+                continue;
+            }
             let start = x * TILE;
-            let across = start..(start + TILE).min(size.width.into());
+            let columns = start..(start + TILE).min(size.width.into());
             let rows = first * TILE..((last + 1) * TILE).min(size.height.into());
-            if let Some(by) = self.guess(frame, across, rows)
-                && !moves.contains(&by)
-            {
-                moves.push(by);
+            if let Some(by) = self.guess(frame, columns, rows) {
+                for (index, like) in left.iter().zip(self.like(frame, &left, by)) {
+                    moved[*index] = like.then_some(by);
+                }
+                left.retain(|index| moved[*index].is_none());
             }
         }
-        moves
+        moved
     }
 
     fn guess(&self, frame: &Frame<'_>, columns: Range<usize>, rows: Range<usize>) -> Option<i16> {
         /// Several rows look like this one, so it says nothing.
         const SEVERAL: usize = usize::MAX;
-        let width = usize::from(frame.size.width);
+        #[cfg(test)]
+        tests::SEARCHES.set(tests::SEARCHES.get() + 1);
         let places = (rows.len() * 4).next_power_of_two();
         let mut old_rows: Vec<Option<(u64, usize)>> = vec![None; places];
         for y in rows.clone() {
-            let start = (y * width + columns.start) * 4;
-            let sum = sum(&self.there[start..start + columns.len() * 4]);
+            let sum = sum(self.there(columns.clone(), y));
             let place = &mut old_rows[sum as usize % places];
             *place = match *place {
                 Some((other, _)) if other == sum => Some((sum, SEVERAL)),
@@ -671,12 +699,17 @@ fn enlarge(small: &[u8], tile: Rect, raw: &mut [u8]) {
 /// A number that is the same for rows that look the same, and else nearly always another one.
 fn sum(row: &[u8]) -> u64 {
     let mut sum = 0u64;
-    for pixels in row.chunks(8) {
-        let mut eight = [0; 8];
-        eight[..pixels.len()].copy_from_slice(pixels);
-        let pixels = u64::from_le_bytes(eight) & 0x00ff_ffff_00ff_ffff;
-        sum = (sum ^ pixels).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut add = |pixels: u64| {
+        sum = (sum ^ (pixels & 0x00ff_ffff_00ff_ffff)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         sum ^= sum >> 32;
+    };
+    // Eight bytes at once: a copy of an unknown length for each would take longer than the sum.
+    let (pairs, last) = row.as_chunks::<8>();
+    for pair in pairs {
+        add(u64::from_le_bytes(*pair));
+    }
+    if let Some(pixel) = last.first_chunk::<4>() {
+        add(u32::from_le_bytes(*pixel).into());
     }
     sum
 }
