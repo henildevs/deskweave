@@ -646,7 +646,7 @@ mod tests {
             fit.prepare(&picture(800, 450, 1), room, || start);
             let mut now = picture(800, 450, 2);
             for (n, dot) in now.pixels.iter_mut().enumerate() {
-                *dot = n as u32 % 800 / 4;
+                *dot = (n as u32 % 800 * 4).min(255);
             }
             for ms in [40, 80] {
                 fit.hear(&Drawn {
@@ -666,8 +666,8 @@ mod tests {
             if is_stretched {
                 assert!(quick.pixels == now.pixels);
             } else {
-                for (x, dot) in quick.pixels[1494 * 400..][..1494].iter().enumerate() {
-                    let should = (x as f64 + 0.5) / 1494.0 * 200.0 - 0.5;
+                for (x, dot) in quick.pixels[1494 * 400..][1..100].iter().enumerate() {
+                    let should = ((x as f64 + 1.5) / 1494.0 * 800.0 - 0.5) * 4.0;
                     assert!((f64::from(*dot) - should).abs() <= 1.0, "{x}: {dot}");
                 }
             }
@@ -680,6 +680,32 @@ mod tests {
             rests(&mut fresh, &now, room);
             assert!(fit.shown(&now).pixels == fresh.shown(&now).pixels);
         }
+    }
+
+    /// A film in a part of the screen: only that part is made anew, and it stands where it should.
+    #[test]
+    fn a_part_that_moves_is_as_if_all_of_it_did() {
+        let (room, start) = ((1494, 840), Instant::now());
+        let (mut now, new) = (picture(800, 450, 1), picture(800, 450, 2));
+        let (mut fit, mut fresh) = (Fit::default(), Fit::default());
+        fit.prepare(&now, room, || start);
+        for (old, new) in now.pixels.chunks_mut(800).zip(new.pixels.chunks(800)) {
+            old[100..].copy_from_slice(&new[100..]);
+        }
+        fit.hear(&Drawn {
+            picture: 1,
+            resized: false,
+            changed: vec![crate::tiles::Rect {
+                x: 100,
+                y: 0,
+                width: 700,
+                height: 450,
+            }],
+        });
+        fit.prepare(&now, room, || start).expect("only a part");
+        fresh.prepare(&now, room, || start);
+        assert_eq!(fit.sharp_at(), fresh.sharp_at(), "both are quick");
+        assert!(fit.shown(&now).pixels == fresh.shown(&now).pixels);
     }
 
     /// A page is turned after a long rest: nobody waits until all of it is made larger the slow way.
