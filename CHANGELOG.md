@@ -91,6 +91,7 @@
 
 - In full screen the picture fills the screen, also when the other computer has fewer dots, as with a Mac with a fine screen that
   looks at one with 1920 x 1080. Before, it stood in the middle and was half as wide. In a view that you make larger it grows with it.
+- While you scroll on a computer with a large display, its picture is ready sooner, and that computer works less for it.
 
 **Smaller**
 
