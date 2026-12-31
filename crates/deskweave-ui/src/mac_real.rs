@@ -196,9 +196,13 @@ fn allow(app: &str) {
         kill.args(["-n", "killall", "universalAccessAuthWarn"]);
         kill.output().expect("sudo").status
     };
-    while closes().success() {
-        sleep(Duration::from_millis(500));
-    }
+    at_last("no question of macOS is open", || {
+        let was_open = closes().success();
+        if was_open {
+            sleep(Duration::from_millis(500));
+        }
+        (!was_open).then_some(())
+    });
     let row = format!(
         "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, \
          indirect_object_identifier, flags) \
