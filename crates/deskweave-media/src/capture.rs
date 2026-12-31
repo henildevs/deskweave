@@ -22,7 +22,11 @@ pub mod windows;
 pub mod x11;
 
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd};
+use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::io::{Read as _, Write as _};
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
@@ -199,7 +203,28 @@ impl Screen {
 
     /// Waits until `news` may have something to say, at most so long. `news` is the last call before it.
     pub fn wait(&self, limit: Option<Duration>) {
-        wait(self.as_fd(), limit);
+        self.wait_or(None, limit);
+    }
+
+    /// The same, or until somebody rings.
+    pub fn wait_or(&self, bell: Option<&Bell>, limit: Option<Duration>) {
+        wait(self.as_fd(), bell.map(Bell::as_fd), limit);
+    }
+
+    /// Which one is shown, and how many there are to choose from, both from 1. Not each desktop lets us choose.
+    pub fn screens(&self) -> (u8, u8) {
+        match self {
+            Self::X11(x11) => x11.screens(),
+            _ => (1, 1),
+        }
+    }
+
+    /// Shows this one from now on, or the next one that is still there. `false`: the old one stays.
+    pub fn choose(&mut self, number: u8) -> Result<bool, End> {
+        match self {
+            Self::X11(x11) => x11.choose(number),
+            _ => Ok(false),
+        }
     }
 
     pub fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
@@ -238,16 +263,48 @@ pub use windows::Windows as Screen;
 #[cfg(target_os = "macos")]
 pub use macos::Mac as Screen;
 
-/// Waits until there is something to read, at most so long. Whether there is.
+/// Can be read as soon as another thread has rung.
 #[cfg(target_os = "linux")]
-fn wait(from: BorrowedFd<'_>, limit: Option<Duration>) -> bool {
-    let mut one = libc::pollfd {
-        fd: from.as_raw_fd(),
+pub struct Bell(File);
+
+#[cfg(target_os = "linux")]
+impl Bell {
+    pub fn new() -> std::io::Result<Self> {
+        // SAFETY: it takes no pointer.
+        let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if bell < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: it is new, and nobody else has it.
+        Ok(Self(File::from(unsafe { OwnedFd::from_raw_fd(bell) })))
+    }
+
+    pub fn ring(&self) {
+        // It cannot be full: nobody rings so often.
+        let _ = (&self.0).write(&1_u64.to_ne_bytes());
+    }
+
+    /// Whether anybody has rung since the last time.
+    pub fn silence(&self) -> bool {
+        (&self.0).read(&mut [0; 8]).is_ok()
+    }
+
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// Waits until one of them has something to read, at most so long. Whether there is.
+#[cfg(target_os = "linux")]
+fn wait(from: BorrowedFd<'_>, or: Option<BorrowedFd<'_>>, limit: Option<Duration>) -> bool {
+    // What has no number is passed over.
+    let mut both = [from.as_raw_fd(), or.map_or(-1, |or| or.as_raw_fd())].map(|fd| libc::pollfd {
+        fd,
         events: libc::POLLIN,
         revents: 0,
-    };
-    // SAFETY: it is one entry, and `from` stays open until the call is over.
-    unsafe { libc::poll(&raw mut one, 1, whole_ms(limit)) == 1 }
+    });
+    // SAFETY: there are two entries, and both stay open until the call is over.
+    unsafe { libc::poll(both.as_mut_ptr(), 2, whole_ms(limit)) > 0 }
 }
 
 /// Never shorter than `limit`: whoever waits for what is left of a time would else ask again and again at its end. Only what is

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::fs::File;
+use std::io::Read as _;
+
 use super::super::pipewire::PointerNow;
 use super::*;
 use crate::capture::Screen;
@@ -267,14 +270,14 @@ fn a_picture_that_is_fetched_too_late_comes_again() {
                 // So that the test fails and does not wait for ever.
                 shared.lock().end = Some(broken("nobody has woken the desktop"));
             }
-            shared.ring();
+            shared.bell.ring();
         }
     });
     let fetched = portal.grab().map(|_| ());
     assert_eq!(fetched, Ok(()));
     assert!(shared.lock().switch.is_wanted());
     desktop.join().expect("no panic");
-    let rings = (&shared.bell).read(&mut [0; 8]).is_ok();
+    let rings = shared.bell.silence();
     assert!(rings, "who sleeps now has to hear of the pointer");
     assert!(portal.news().expect("news").pointer);
     // Whoever asks for anything looks. Otherwise who comes too late and then sleeps would sleep for ever.

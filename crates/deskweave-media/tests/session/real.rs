@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use x11rb::connection::Connection as _;
-use x11rb::protocol::randr::{ConnectionExt as _, Rotation};
+use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo, Rotation};
 use x11rb::protocol::xproto::*;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -183,6 +183,94 @@ async fn a_logout_is_heard_while_the_view_is_covered() {
     assert_eq!(show.ends().await, "display_gone");
     assert_eq!(view.ends().await, "display_gone");
     assert!(begin.elapsed() < 10 * SECOND, "{:?}", begin.elapsed());
+}
+
+/// One more display of the same desktop, all in one colour. Or it goes away.
+fn display(shown: &Desk, name: &str, place: Option<(i16, u16, u16, u32)>) {
+    let conn = &shown.conn;
+    let atom = conn.intern_atom(false, name.as_bytes()).expect("ask");
+    let name = atom.reply().expect("a name").atom;
+    let Some((x, width, height, colour)) = place else {
+        let gone = conn.randr_delete_monitor(shown.root, name).expect("ask");
+        return gone.check().expect("it was there");
+    };
+    let window = conn.generate_id().expect("id");
+    let aux = CreateWindowAux::new()
+        .background_pixel(colour)
+        .override_redirect(1);
+    let class = WindowClass::INPUT_OUTPUT;
+    conn.create_window(
+        0, window, shown.root, x, 0, width, height, 0, class, 0, &aux,
+    )
+    .expect("a window");
+    conn.map_window(window).expect("map");
+    let all = conn.randr_get_screen_resources(shown.root).expect("ask");
+    // With an output of its own the display is not there twice.
+    let outputs = all.reply().expect("displays").outputs;
+    let monitor = MonitorInfo {
+        name,
+        primary: x == 0,
+        automatic: false,
+        x,
+        y: 0,
+        width,
+        height,
+        width_in_millimeters: 100,
+        height_in_millimeters: 100,
+        outputs: outputs.into_iter().take(usize::from(x == 0)).collect(),
+    };
+    let set = conn.randr_set_monitor(shown.root, monitor).expect("ask");
+    set.check().expect("a display");
+}
+
+#[tokio::test]
+async fn who_looks_goes_from_one_screen_to_the_next() {
+    if !has("x11", "who_looks_goes_from_one_screen_to_the_next") {
+        return;
+    }
+    let (shown, desk) = (Desk::new(), Desk::new());
+    let colours = [0x12_3456, 0x65_4321, 0x34_1256];
+    // As they do not stand in this order, and one has another size.
+    display(&shown, "third", Some((1000, 600, 500, colours[2])));
+    display(&shown, "first", Some((0, 500, 400, colours[0])));
+    display(&shown, "second", Some((500, 500, 400, colours[1])));
+    desk.manage();
+    let mut show = End::begin(Role::Show, "", None, Some(&shown.name), 1.0, json!({})).await;
+    let words = json!(blocks());
+    let mut view = End::begin(Role::View, "", None, Some(&desk.name), 1.0, words).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    let said = [
+        FromMedia::Connected,
+        FromMedia::Screens { of: 3 },
+        FromMedia::Drawing,
+    ];
+    for word in said {
+        assert_eq!(
+            show.hear().await,
+            word,
+            "the service knows it before a picture leaves"
+        );
+    }
+    let limit = 10 * SECOND;
+    let is =
+        |n: usize| move |look: &Look| look.has_no_card() && look.at(200, BAR + 200) == colours[n];
+    desk.shows("the main one", limit, is(0)).await;
+    desk.key(TAB);
+    for n in [1, 2, 0, 1] {
+        // Nothing moves there, so only the wish can bring it.
+        desk.key(ENTER);
+        desk.shows("the next one", 3 * SECOND, is(n)).await;
+        tokio::time::sleep(SECOND / 2).await;
+    }
+    // One that is gone is passed over.
+    display(&shown, "third", None);
+    desk.key(ENTER);
+    desk.shows("the one after it", 3 * SECOND, is(0)).await;
+    // The one that is seen goes: no other one takes its place.
+    display(&shown, "first", None);
+    assert_eq!(show.ends().await, "display_gone");
+    assert_eq!(view.ends().await, "display_gone");
 }
 
 struct Sway {

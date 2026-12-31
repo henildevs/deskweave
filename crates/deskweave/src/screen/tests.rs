@@ -1900,3 +1900,72 @@ async fn a_program_that_talks_without_end_is_ended_too() {
     let ended = timeout(s(60), here.run_until(test)).await;
     ended.expect("it never ends");
 }
+
+on_the_clock! {
+    async fn the_sign_says_how_many_screens_are_seen(t) {
+        let ends = |number| json!({ "do": "end", "number": number, "why": "closed" });
+        let seen = |t: &Table| t.screen.seen_by().map(|it| it.screens);
+        let three = r#"{"say":"screens","of":3}"#;
+        let mut program = t.is_seen(1).await;
+        assert_eq!(seen(&t), Some(None), "one, or it is not known yet");
+        let marks = t.screen.changes.subscribe();
+        program.says(three).await;
+        assert!(marks.has_changed().expect("it runs"), "the icon and the app hear of it");
+        assert_eq!(seen(&t), Some(Some(3)));
+        program.says(r#"{"say":"drawing"}"#).await;
+        t.looks(ends(1)).await;
+        sleep(s(4)).await;
+        assert_eq!((seen(&t), t.stage().as_str()), (Some(Some(3)), "none"), "also when it is over");
+        sleep(s(4)).await;
+        // The end is read before the words of our program.
+        let mut program = t.is_seen(2).await;
+        t.looks(ends(2)).await;
+        program.says(three).await;
+        program.says(r#"{"say":"drawing"}"#).await;
+        sleep(s(4)).await;
+        assert_eq!((seen(&t), t.stage().as_str()), (Some(Some(3)), "none"));
+        sleep(s(4)).await;
+        // The next one has one screen.
+        drop(t.is_seen(3).await);
+        assert_eq!(t.screen.status().now.and_then(|now| now.screens), None);
+    }
+}
+
+on_the_clock! {
+    async fn only_the_program_of_this_look_says_how_many_screens(t) {
+        let screens = |t: &Table| t.screen.status().now.and_then(|now| now.screens);
+        let says = |t: &Table, before| {
+            let own = t.screen.state.borrow().own;
+            t.screen.on_media(own - before, FromMedia::Screens { of: 3 });
+        };
+        let program = t.is_seen(1).await;
+        says(&t, 1);
+        assert_eq!((screens(&t), t.stage().as_str()), (None, "on"), "the program of another one");
+        says(&t, 0);
+        assert_eq!(screens(&t), Some(3));
+        drop(program);
+        t.looks(json!({ "do": "end", "number": 1, "why": "closed" })).await;
+        sleep(s(8)).await;
+        t.is_asked(2).await;
+        t.reads(2).await;
+        assert_eq!(t.stage(), "question");
+        says(&t, 0);
+        assert_eq!(screens(&t), None, "nobody has said yes");
+    }
+}
+
+on_the_clock! {
+    async fn who_looks_does_not_say_how_many_screens(t) {
+        t.screen.ask(LAPTOP, view()).expect("asks");
+        t.shows(json!({ "do": "asking", "number": 1, "version": 9 })).await;
+        t.shows(json!({ "do": "yes", "number": 1, "port": 1741, "key": KEY })).await;
+        let mut program = t.program();
+        program.hears().await;
+        program.names_its_key().await;
+        program.hears().await;
+        program.says(r#"{"say":"connected"}"#).await;
+        assert_eq!(t.stage(), "on");
+        program.says(r#"{"say":"screens","of":3}"#).await;
+        assert_eq!(t.screen.status().now.and_then(|now| now.screens), None);
+    }
+}

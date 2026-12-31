@@ -119,6 +119,8 @@ pub struct Sight {
     pub name: String,
     /// The time on the clock when somebody here said yes. Empty: it is not known.
     pub since: String,
+    /// So many screens here it can choose from.
+    pub screens: u64,
     /// No icon says that this screen is seen, so the app has to stay.
     pub leave_open: bool,
 }
@@ -628,7 +630,11 @@ impl Known {
                 let lines = since
                     .into_iter()
                     .chain(it.leave_open.then(|| w::leave_open(name)));
-                (w::sees(name), lines.collect::<Vec<_>>().join("\n"), w::STOP)
+                (
+                    w::sees(name, it.screens),
+                    lines.collect::<Vec<_>>().join("\n"),
+                    w::STOP,
+                )
             }
             (false, Stage::Asks) => (w::is_asking(name), w::HAS_TO_ANSWER.into(), w::CANCEL),
             (false, Stage::Begins) => (w::looks_at(name), w::A_MOMENT.into(), w::CANCEL),

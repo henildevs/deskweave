@@ -9,13 +9,13 @@ It is in no version yet. How far each step is in `main` stands under [Steps](#st
 ## What a person sees
 
 1. On the page of a computer: "See its screen". If the other computer does not allow it, the page says where to turn it on there.
-2. There: "MacBook wants to see this screen. It sees everything on it, messages and passwords too." with **Once**, **Always**, **No**. No button stands out.
+2. There: "MacBook wants to see your screen. It sees everything on every screen here, messages and passwords too." with **Once**, **Always**, **No**. No button stands out.
    If the app is closed, the service opens it with this question.
 3. A view in the colour of that computer opens. Its bar says "You are looking", with full screen and Close.
-4. The computer that is seen says so the whole time, in the app, on the map and in the menu of the icon: "MacBook sees this screen", with Stop.
+4. The computer that is seen says so the whole time, in the app, on the map and in the menu of the icon: "MacBook sees this screen", or "sees all 3 screens" if it can choose from so many, with Stop.
    The sign stays for at least five seconds.
 5. If there is no picture, a sentence says why. Never a bare black picture.
-6. The page of the other computer says when it last looked: "Last looked today at 10:38", small, below "Sees this screen without asking", or below "This screen" if
+6. The page of the other computer says when it last looked: "Last looked today at 10:38", small, below "Sees your screen without asking", or below "This screen" if
    that row is not there. While it looks: "Looks at it now", with Stop. It is there also when that computer is off, then as
    "Last looked at this screen today at 10:38". It never looked: no line.
 
@@ -36,7 +36,7 @@ It is in no version yet. How far each step is in `main` stands under [Steps](#st
 | What is drawn | Only what looks different from the last time, on a Mac all of it, as its buffers are always new | A mouse that moves all the time took 13 % to 34 % of a core before |
 | Heavy parts of a system (PipeWire, ScreenCaptureKit, Direct3D) | Only in `deskweave-media`, PipeWire loaded at run time | Without PipeWire everything else still works |
 | Several at once | One session on a computer, in one direction. Everybody else hears "busy" | |
-| Which display | The main one, until 11h lets people choose. Where the desktop or macOS lets the person choose, that one | |
+| Which display | The main one first. With several, a button in the bar has a small screen for each and goes on to the next one: so far on X11 (11h). Where the desktop or macOS lets the person choose, that one | No second question and no list: whoever says yes says it for all screens, and the sign says how many they are |
 | Screen switched off, sleep | Looking keeps no screen on. A display that only goes dark does not end the session: it goes on when the display is back. A reads that it is dark where we can know it. On sway and labwc that is only sure for somebody who connects while it is dark: if it goes dark later, we often cannot see that, and the last picture stays | |
 | Phones | No | |
 
@@ -253,7 +253,7 @@ Length (4 bytes), kind (1 byte), content, in network order. Parts come in stream
 | S8 | **A lock, another user, logout or sleep always ends the session** within 1 s. After the unlock A presses again, and "always" answers without a question. Where nothing tells us about a lock (sway, some lockers on X11), the lock screen itself may be seen, but never what is behind it. **At the end that looks** its own service hears of the lock and ends the view: `locked_home`. On Linux the login service tells it (`LockedHint`), at a real lock and not when a screen only gets dark. GNOME and KDE set it. Where the lock screen does not tell the login service, or there is none, only S6 can end it: seen after 30 to 35 s with swaylock and with five lockers on X11 without a compositor. **On X11 with a compositor the look goes on behind such a lock** (tried with i3lock, slock and those of XScreenSaver, Xfce and MATE). Windows and macOS are asked once a second | each desktop, and the list in `scripts/x11-lockers.sh` |
 | S9 | Unpaired, forbidden, turned off, or the link lost or replaced: it ends, and the sentence says which. With the first three "always" and the token of the desktop are forgotten ("turned off": everything off for now). The desktop keeps its own note of the yes, as the portal has no call to take one back; without the token Weave cannot use it, and the desktop asks again. A changed policy counts after a restart, as everywhere | while it runs, and after a restart |
 | S10 | Silence: after 5 to 7 s the picture gets darker and says so, after 10 s it ends. A way that is back after 7 s goes on | cable pulled; a large picture on a slow way must not end it |
-| S11 | The shared display goes away: it ends. Never another one by itself | |
+| S11 | The shared display goes away: it ends. Never another one by itself. Another one comes only when the person who looks presses for it | the shown one of three goes |
 | S12 | Full screen only by a press of the person who looks. Escape always leaves it, and the name of the computer stands there for a moment | |
 | S13 | No picture, title or token in a log. No core dump of `deskweave-media` | |
 | S14 | A fence around both ends, put up by the process itself in two parts. Linux, on every desktop: seccomp for all threads at once. The first part comes before the call and is against other programs and against waiting for connections. The second one comes once everything is open, and is also against opening and changing files and against new connections. No picture and nothing of a picture is read before that. On GNOME and KDE the end that is seen has both before the call, because the line to the desktop lies in another process. Not Landlock: on most kernels it counts only for the thread that asks, and those of PipeWire are there before. macOS: a list of all that is allowed (`crates/deskweave-media/src/fence/macos`), one for each end, put on before anything comes from the network; without it the session ends. The service hands over the line, the socket and the log, no other open file, and four values of its environment. For the view it tells macOS that this program is not a part of Weave; where macOS cannot do that, there is no view. Windows (11g): the service puts it up when it starts them. `view` runs in an AppContainer without any permission: files of the person on a disk with rights (NTFS), connections and ports of its own are refused, but not the socket that it was given. It gets only its two pipes and five values of the environment, and has no windows of others. It cannot read what was copied, but on Windows 11 it can delete it. Both ends are in a job that allows no second program. `show` has no other fence | open a file from inside. macOS: each end tries files, programs, who else runs, TCP, the socket of the service and helpers of macOS, and the view also the mouse and a picture of the screen |
@@ -323,6 +323,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   - **On GNOME a display that goes dark by itself ends the session**, because GNOME locks at that moment. On KDE it does not.
   - On GNOME every change of the displays ends it, another scale too, because the picture could be of something else then. A can press again at once. KDE says nothing about a change: another scale
     counts from the next session on, and a display that gets another size meanwhile, or is turned by 90 degrees, looks squeezed until then, because KDE keeps the first size of the picture. That is for 11e. One that is turned from the beginning we refuse, and say why.
+  - **They show one screen, the one picked in the desktop's own question, and have no button.** Tried on 31 December 2026 (GNOME 46 and 51, KDE Plasma 6.8): with several screens saved, the desktop asks again as soon as one of
+    them is gone, so "Always" would ask a laptop each time that it leaves its desk.
   - Both see a lock within 0.03 s. While GNOME moves its curtain, up to 0.3 s, pictures still come, but only of the curtain. While it is locked nobody can begin, also not with "Always".
 - **macOS goes on filming behind its lock, too, and lets a capture begin there.** So we look at the session before a picture leaves, and twice a second when none comes: some 10 to 20 s after the last change
   macOS says nothing at all. That is no sign that something is broken. When the permission is taken away macOS lets a capture that runs go on as well: we ask it again each time it says that a permission changed.
@@ -347,6 +349,7 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
 ## Switches
 
 - Cargo feature `screen`. **Not in `full` until 11g is done and 11e has met its conditions for losses and for the mouse**, so no release has half of it, and until then the installers do not contain `deskweave-media`. CI builds and tests it from 11a on.
+  **Nor before the question says that all screens are seen** (11h, done): "It sees everything on every screen here". An "Always" from before that would have been for one screen.
 - Two rights for each device, **off as all others**: `screen-look` (it may ask to see this screen) and `screen-show` (this computer may ask to see its screen). The administrator can lock both.
 - "Always" is a mark beside the right, never set by default. It is saved without a new link, because a changed right closes the link, and with it the session just allowed.
 - **The last look** is one time for each computer: when it began, in seconds, as `lastLook` in the file of its rights. It is written once for each look, when it
@@ -387,7 +390,7 @@ its pull request (#261) has the number 11h, but it is not the 11h of this table.
 | **11f** | macOS: the picture, with the permission or the chooser; lock, dark display | S8 |
 | **11f2** | macOS, directly after 11f: the fence, the bundle, the chooser for "Once" in a session, and no capture while nobody looks (S6). **`screen` goes into no package for the Mac before this** | S3 while macOS asks; S14; the permission survives an update |
 | **11g** | Windows: capture, lock, fence. Then, and only when 11e has met its conditions for losses and for the mouse, `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
-| **11h** | Choosing one of several displays, also rotated ones and those left of zero | |
+| **11h** | Choosing one of several displays, also rotated ones and those left of zero. First X11 and all between the two ends, then sway and labwc, Windows, macOS. Not GNOME and KDE | Done on X11: the next screen comes within 1 s though nothing moves on it, one that is gone is passed over, and the sign says "MacBook sees all 3 screens" |
 | **11i** | The graphics card for large moving parts | A film on the whole screen, both have it |
 | **11j** | Using the other computer from here: a plan of its own | |
 

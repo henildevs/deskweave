@@ -307,7 +307,7 @@ fn connect(socket: &PathBuf) -> Connection {
 }
 
 fn is_readable(wayland: &Wayland, within: Duration) -> bool {
-    crate::capture::wait(wayland.as_fd(), Some(within))
+    crate::capture::wait(wayland.as_fd(), None, Some(within))
 }
 
 /// What the other computer sees.

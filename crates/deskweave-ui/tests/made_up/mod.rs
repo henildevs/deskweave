@@ -128,6 +128,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
             stage,
             name: String::new(),
             since: "10:38".into(),
+            screens: if name == "screen-seen-three" { 3 } else { 1 },
             leave_open: ["screen-sign", "screen-leaves"].contains(&name),
         })
     };
@@ -154,7 +155,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
         _ => known.sight = sight(true, Stage::On),
     }
     match name {
-        "screen-seen-map" | "screen-question" => Open::Map,
+        "screen-seen-map" | "screen-seen-three" | "screen-question" => Open::Map,
         "screen-seen-settings" => Open::Settings,
         "screen-seen-pair" => Open::Pair(Step::Open),
         _ => Open::Device("mac".into()),
@@ -338,6 +339,7 @@ pub const NAMES: &[&str] = &[
     "screen-question",
     "screen-seen",
     "screen-seen-map",
+    "screen-seen-three",
     "screen-seen-settings",
     "screen-seen-pair",
     "screen-sign",

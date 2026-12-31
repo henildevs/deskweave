@@ -928,8 +928,10 @@ pub const HAS_TO_ANSWER: &str = "Somebody there has to answer";
 pub fn looks_at(it: &str) -> String {
     format!("You are looking at {}", seen(it))
 }
-pub fn sees(it: &str) -> String {
-    format!("{} sees this screen", seen(it))
+/// `screens`: so many there are here to see.
+pub fn sees(it: &str, screens: u64) -> String {
+    let what = deskweave_core::screen_line::seen_here(screens);
+    format!("{} sees {what}", seen(it))
 }
 pub fn since(time: &str) -> String {
     format!("Since {time}")
@@ -942,18 +944,18 @@ pub const CLOSE_IT: &str = "Close it";
 pub const STAY_OPEN: &str = "Leave it open";
 
 pub fn wants_to_see(it: &str) -> String {
-    format!("{} wants to see this screen", seen(it))
+    format!("{} wants to see your screen", seen(it))
 }
 pub const SEES_ALL: &str = if cfg!(target_os = "macos") {
-    "It sees everything on it, messages and passwords too. Its mouse waits until you have answered. After \
+    "It sees everything on every screen here, messages and passwords too. Its mouse waits until you have answered. After \
      “Always”, macOS asks again about once a month."
 } else {
-    "It sees everything on it, messages and passwords too. Its mouse waits until you have answered."
+    "It sees everything on every screen here, messages and passwords too. Its mouse waits until you have answered."
 };
 pub const ONCE: &str = "Once";
 pub const ALWAYS: &str = "Always";
 
-pub const NEVER_ASKED: &str = "Sees this screen without asking";
+pub const NEVER_ASKED: &str = "Sees your screen without asking";
 pub const ASK_FIRST: &str = "Ask first";
 /// `alone`: no row above says that it is about this screen.
 pub fn looks_now(alone: bool) -> &'static str {

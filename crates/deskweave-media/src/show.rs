@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
-use crate::message::{FromView, Note, Pointer, part_head};
+use crate::message::{FromView, Note, Pointer, Screens, part_head};
 use crate::pace::{GOOD_TIME, Network, Pace};
 use crate::tiles::{Coder, Frame, Offer, Part, Rect};
 use crate::way::{Way, call, read_from_view};
@@ -34,6 +34,9 @@ const SAID_FOR: Duration = Duration::from_secs(2);
 const LATELY: Duration = Duration::from_secs(1);
 /// How often it is looked whether that part has arrived.
 const LOOK: Duration = Duration::from_millis(5);
+
+/// Another screen is shown at most this often. Pictures of another size do not come more often either.
+const CHANGE: Duration = Duration::from_millis(500);
 
 /// A desktop that knows the token has its answer before that, and the view does not flicker.
 const REALLY_ASKS: Duration = Duration::from_secs(1);
@@ -57,9 +60,26 @@ pub trait Source {
     fn pointer(&mut self) -> Result<Vec<Pointer>, End> {
         Ok(Vec::new())
     }
+    /// Which screen is shown, and how many there are to choose from, both from 1. How many stays as it is.
+    fn screens(&self) -> (u8, u8) {
+        (1, 1)
+    }
+    /// Shows this one from now on, or the next one that is still there. `false`: the old one stays.
+    fn choose(&mut self, _number: u8) -> Result<bool, End> {
+        Ok(false)
+    }
+    /// Ends a `wait` with [`New::Wish`].
+    fn bell(&self) -> Option<Bell> {
+        None
+    }
 }
 
+/// For any thread.
+pub type Bell = Box<dyn Fn() + Send>;
+
 pub enum New {
+    /// Somebody has rung.
+    Wish,
     Picture,
     /// Only the pointer.
     Pointer,
@@ -72,6 +92,7 @@ enum Out {
     Part(Part),
     Pointer(Pointer),
     Note(Note),
+    Screens(Screens),
 }
 
 #[derive(Default)]
@@ -144,6 +165,10 @@ struct Now {
     /// Since then the first picture is out whole. That one goes out also if nobody can see the view: whoever asked works on
     /// elsewhere until the other person has answered.
     first: Option<Instant>,
+    /// The screen that the view wants to see now. Only the newest one counts.
+    wish: Option<u8>,
+    /// Of the source, once there is one.
+    bell: Option<Bell>,
 }
 
 impl Shared {
@@ -191,6 +216,13 @@ impl Shared {
             FromView::Drawn(picture) => now.pace.drawn(picture),
             FromView::Seen(is) => {
                 now.seen = is;
+                Ok(())
+            }
+            FromView::Choose(number) => {
+                now.wish = Some(number);
+                if let Some(bell) = &now.bell {
+                    bell();
+                }
                 Ok(())
             }
         }
@@ -276,6 +308,8 @@ async fn pictures(
             pace,
             seen,
             first: None,
+            wish: None,
+            bell: None,
         }),
         changed: Condvar::new(),
     }));
@@ -290,7 +324,13 @@ async fn pictures(
         let says = says(mouth, parts.clone());
         let over = failed.clone();
         let gone = Box::pin(async move { over.closed().await });
-        let end = open(ends, says, gone).and_then(|source| take_pictures(source, shared, &parts));
+        let end = open(ends, says, gone).and_then(|source| {
+            let (_, of) = source.screens();
+            if of > 1 {
+                mouth.say(&FromMedia::Screens { of });
+            }
+            take_pictures(source, shared, &parts)
+        });
         let _ = failed.blocking_send(end.map_or_else(|end| end, |never| match never {}));
     });
     tokio::select! {
@@ -408,10 +448,41 @@ fn take_pictures(
     let mut newest = Instant::now();
     // The last picture that only made something sharp.
     let mut sharpened = 0;
+    // The last picture of which something is out.
+    let mut out_last = 0;
+    let has_many = source.screens().1 > 1;
+    let screens = |source: &dyn Source, picture| {
+        let (shown, of) = source.screens();
+        send(Out::Screens(Screens { picture, shown, of }))
+    };
+    // The view hears which screen it is together with the next picture of it, or at once if none will come.
+    let (mut with_next, mut at_once) = (has_many, false);
+    let mut next_change = Instant::now();
+    shared.lock().bell = source.bell();
     loop {
         if coder.is_free() {
+            if std::mem::take(&mut at_once) {
+                with_next = false;
+                screens(&*source, out_last)?;
+            }
             shared.room(true, &mut *source)?;
             let now = Instant::now();
+            // Not before the last change has its picture, or the reason why there is none.
+            let mut changes_at = None;
+            if has_many && !with_next {
+                let mut all = shared.lock();
+                if now < next_change {
+                    changes_at = all.wish.map(|_| next_change);
+                } else if let Some(number) = all.wish.take() {
+                    drop(all);
+                    next_change = now + CHANGE;
+                    with_next = source.choose(number)?;
+                    at_once = !with_next;
+                    // It was of the screen before.
+                    owed &= at_once;
+                    continue;
+                }
+            }
             let sharpens_at = coder.sharpens_at();
             if let Some(note) = sentence.next(now, sharpens_at.is_some()) {
                 send(Out::Note(note))?;
@@ -419,6 +490,7 @@ fn take_pictures(
             // What is sharp again may not leave either while the desktop is hidden. `wait` ends when that is over.
             let hidden = source.is_hidden()?;
             let until = sharpens_at.or(sentence.ends_at()).filter(|_| !hidden);
+            let until = until.into_iter().chain(changes_at).min();
             let limit = until.map(|at| at.saturating_duration_since(now));
             // Before anything new, so nothing stays less sharp because something else never stops. While that part is under
             // way, it is the turn of the new.
@@ -445,11 +517,12 @@ fn take_pictures(
                     if newest.elapsed() < LATELY && shared.lock().pace.waits_for(sharpened) {
                         thread::sleep(LOOK);
                     } else if let Some(part) = coder.sharpen(Instant::now(), room) {
-                        sharpened = part.picture;
+                        (sharpened, out_last) = (part.picture, part.picture);
                         send_part(part)?;
                     }
                     continue;
                 }
+                Some(New::Wish) => continue,
                 Some(New::Picture) => {}
                 Some(New::Pointer) => {
                     for new in source.pointer()? {
@@ -459,6 +532,7 @@ fn take_pictures(
                 }
                 Some(New::ScreenOff(is)) => {
                     send(off(is))?;
+                    at_once = is && with_next;
                     continue;
                 }
             }
@@ -466,6 +540,8 @@ fn take_pictures(
             match coder.offer(Instant::now(), frame, changed) {
                 Offer::Nothing => {
                     owed = false;
+                    // It looks like the one before.
+                    at_once = with_next;
                     continue;
                 }
                 Offer::Begun => {
@@ -492,6 +568,10 @@ fn take_pictures(
         let Some(part) = coder.part(room) else {
             continue;
         };
+        out_last = part.picture;
+        if std::mem::take(&mut with_next) {
+            screens(&*source, out_last)?;
+        }
         send_part(part)?;
         // While much is under way, the pointer still moves.
         for new in source.pointer()? {
@@ -516,6 +596,7 @@ async fn write(
         let small = match new {
             Out::Pointer(pointer) => pointer.write(),
             Out::Note(note) => note.write(),
+            Out::Screens(screens) => screens.write(),
             Out::Part(part) => {
                 let Ok(stream) = connection.open_uni().await else {
                     return End::Broken;

@@ -506,6 +506,8 @@ fn a_hidden_view_does_not_make_the_way_slow() {
             pace: Pace::new(now, takes(100_000)),
             seen: false,
             first: Some(now),
+            wish: None,
+            bell: None,
         }),
         changed: Condvar::new(),
     };
@@ -546,6 +548,8 @@ fn with_each_word_of_the_view_it_asks_what_the_network_takes_now() {
             pace: Pace::new(now, takes(10_000)),
             seen: true,
             first: None,
+            wish: None,
+            bell: None,
         }),
         changed: Condvar::new(),
     };
@@ -584,6 +588,8 @@ fn the_time_of_the_desktop_does_not_hold_up() {
             pace: Pace::new(begin, takes(10_000)),
             seen: true,
             first: None,
+            wish: None,
+            bell: None,
         }),
         changed: Condvar::new(),
     }));
@@ -610,6 +616,8 @@ async fn what_the_network_takes_comes_from_the_connection() {
             pace: Pace::new(Instant::now(), first),
             seen: true,
             first: None,
+            wish: None,
+            bell: None,
         }),
         changed: Condvar::new(),
     };
@@ -849,6 +857,8 @@ impl Taking {
                 pace: Pace::new(Instant::now(), takes(most)),
                 seen: true,
                 first: None,
+                wish: None,
+                bell: None,
             }),
             changed: Condvar::new(),
         }));
@@ -913,7 +923,7 @@ impl Taking {
             match self.next(5_000).expect("a sentence") {
                 Out::Note(note) => return note,
                 Out::Part(part) => self.drawn(&part),
-                Out::Pointer(_) => {}
+                Out::Pointer(_) | Out::Screens(_) => {}
             }
         }
     }
@@ -1039,4 +1049,205 @@ fn all_gets_sharp_though_the_pointer_never_rests() {
     }
     assert!(parts > 0, "it stays less sharp");
     assert!(begin.elapsed() < Duration::from_secs(5), "it never ends");
+}
+
+/// Screens in one colour each, on which nothing happens. The third is dark, the fourth looks like the first, and the fifth is
+/// gone.
+struct Several {
+    shown: u8,
+    of: u8,
+    bytes: Vec<u8>,
+    is_new: bool,
+    is_dark: bool,
+    side: u16,
+    /// Then the first one gets another size by itself.
+    grows: bool,
+    rung: std::sync::mpsc::Receiver<()>,
+    ring: std::sync::mpsc::Sender<()>,
+}
+
+impl Several {
+    fn new(of: u8) -> Self {
+        let (ring, rung) = std::sync::mpsc::channel();
+        Self {
+            shown: 1,
+            of,
+            bytes: Vec::new(),
+            is_new: true,
+            is_dark: false,
+            side: 64,
+            grows: false,
+            rung,
+            ring,
+        }
+    }
+}
+
+impl Source for Several {
+    fn wait(&mut self, limit: Option<Duration>) -> Result<Option<New>, End> {
+        if self.is_dark != (self.shown == 3) {
+            self.is_dark = !self.is_dark;
+            return Ok(Some(New::ScreenOff(self.is_dark)));
+        }
+        if self.is_new && !self.is_dark {
+            return Ok(Some(New::Picture));
+        }
+        if std::mem::take(&mut self.grows) {
+            return Ok(Some(New::Picture));
+        }
+        let limit = limit.unwrap_or(Duration::from_secs(60));
+        Ok(self.rung.recv_timeout(limit).ok().map(|()| New::Wish))
+    }
+
+    fn grab(&mut self) -> Result<(Frame<'_>, &[Rect]), End> {
+        self.side += if self.is_new { 0 } else { 64 };
+        self.is_new = false;
+        // The one of the first is not that of the picture before.
+        let (side, row) = (self.side, usize::from(self.side) * 4);
+        self.bytes = vec![if self.shown == 4 { 1 } else { self.shown }; row * usize::from(side)];
+        let all = &[Rect {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        }];
+        let frame = Frame::new(side, side, 120, row, &self.bytes);
+        Ok((frame.expect("it fits"), all))
+    }
+
+    fn screens(&self) -> (u8, u8) {
+        (self.shown, self.of)
+    }
+
+    fn choose(&mut self, number: u8) -> Result<bool, End> {
+        if number == self.shown || number == 5 {
+            return Ok(false);
+        }
+        (self.shown, self.is_new) = (number, true);
+        Ok(true)
+    }
+
+    fn bell(&self) -> Option<Bell> {
+        let ring = self.ring.clone();
+        Some(Box::new(move || {
+            let _ = ring.send(());
+        }))
+    }
+}
+
+impl Taking {
+    /// The next one, with nothing but answers of the view before it.
+    fn screens(&mut self, ms: u64) -> (u32, u8, u8) {
+        match self.next(ms) {
+            Some(Out::Screens(Screens { picture, shown, of })) => (picture, shown, of),
+            Some(_) => panic!("something else"),
+            None => panic!("nothing"),
+        }
+    }
+
+    fn picture(&mut self) -> u32 {
+        match self.next(5_000) {
+            Some(Out::Part(part)) => {
+                self.drawn(&part);
+                part.picture
+            }
+            _ => panic!("no picture"),
+        }
+    }
+}
+
+#[test]
+fn a_chosen_screen_comes_with_its_number_and_each_wish_has_an_answer() {
+    let mut taking = Taking::new(Several::new(5));
+    // It is known before the first picture is.
+    assert_eq!((taking.screens(5_000), taking.picture()), ((1, 1, 5), 1));
+    assert!(taking.next(300).is_none(), "nobody has asked");
+    // Nothing moves on the screens: the wish itself wakes it.
+    taking.hear(FromView::Choose(2));
+    assert_eq!((taking.screens(400), taking.picture()), ((2, 2, 5), 2));
+    // The same, and one that is gone.
+    for number in [2, 5] {
+        let begin = Instant::now();
+        taking.hear(FromView::Choose(number));
+        assert_eq!(taking.screens(5_000), (2, 2, 5), "the old one stays");
+        assert!(begin.elapsed() > CHANGE / 2, "not more often than that");
+    }
+}
+
+#[test]
+fn a_screen_that_is_dark_or_looks_the_same_is_an_answer_too() {
+    let mut taking = Taking::new(Several::new(5));
+    assert_eq!((taking.screens(5_000), taking.picture()), ((1, 1, 5), 1));
+    // Without a picture, as the view has it already.
+    taking.hear(FromView::Choose(4));
+    assert_eq!(taking.screens(5_000), (1, 4, 5));
+    taking.hear(FromView::Choose(3));
+    let Some(Out::Note(Note::ScreenOff)) = taking.next(5_000) else {
+        panic!("not dark");
+    };
+    assert_eq!(taking.screens(5_000), (1, 3, 5));
+    // From there it goes on.
+    taking.hear(FromView::Choose(2));
+    let Some(Out::Note(Note::ScreenOn)) = taking.next(5_000) else {
+        panic!("still dark");
+    };
+    assert_eq!((taking.screens(5_000), taking.picture()), ((2, 2, 5), 2));
+}
+
+#[test]
+fn only_the_last_wish_counts_and_the_first_one_may_come_early() {
+    let mut taking = Taking::new(Several::new(5));
+    // Before anything has left.
+    taking.hear(FromView::Choose(4));
+    taking.hear(FromView::Choose(2));
+    assert_eq!((taking.screens(5_000), taking.picture()), ((1, 1, 5), 1));
+    assert_eq!((taking.screens(5_000), taking.picture()), ((2, 2, 5), 2));
+    let begin = Instant::now();
+    for number in [1, 2, 1, 4, 5, 1] {
+        taking.hear(FromView::Choose(number));
+    }
+    assert_eq!((taking.screens(5_000), taking.picture()), ((3, 1, 5), 3));
+    let took = begin.elapsed();
+    assert!(took > CHANGE * 3 / 4 && took < CHANGE * 2, "{took:?}");
+    assert!(taking.next(800).is_none(), "one wish, one answer");
+}
+
+/// The next change waits until the view has the picture of the last one, and does not come before its number.
+#[test]
+fn no_screen_is_chosen_while_a_picture_is_on_its_way() {
+    let mut taking = Taking::new(Several::new(5));
+    assert_eq!(taking.screens(5_000), (1, 1, 5));
+    let Some(Out::Part(first)) = taking.next(5_000) else {
+        panic!("no picture");
+    };
+    taking.hear(FromView::Choose(2));
+    assert_eq!(
+        (taking.screens(5_000), taking.next(5_000).is_some()),
+        ((2, 2, 5), true)
+    );
+    taking.hear(FromView::Choose(1));
+    assert!(taking.next(900).is_none(), "two are waiting for the view");
+    taking.drawn(&first);
+    assert_eq!(taking.screens(5_000), (3, 1, 5));
+}
+
+#[test]
+fn with_one_screen_nothing_is_said_of_it() {
+    let mut taking = Taking::new(Several::new(1));
+    assert_eq!(taking.picture(), 1);
+    taking.hear(FromView::Choose(1));
+    taking.hear(FromView::Choose(2));
+    assert!(taking.next(800).is_none());
+}
+
+/// A picture of another size waits for its turn. That the wish fails takes nothing from it.
+#[test]
+fn a_wish_that_fails_loses_no_picture() {
+    let mut several = Several::new(5);
+    several.grows = true;
+    let mut taking = Taking::new(several);
+    assert_eq!((taking.screens(5_000), taking.picture()), ((1, 1, 5), 1));
+    assert!(taking.next(200).is_none(), "too early for another size");
+    taking.hear(FromView::Choose(5));
+    assert_eq!((taking.screens(5_000), taking.picture()), ((1, 1, 5), 2));
 }

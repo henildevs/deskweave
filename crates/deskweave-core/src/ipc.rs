@@ -109,6 +109,9 @@ pub struct ScreenNow {
     pub name: Option<String>,
     /// Since when, on the clock here, such as "10:38". Not if the time zone cannot be read.
     pub since: Option<String>,
+    /// `shows`: so many screens here it can choose from, if that is more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screens: Option<u8>,
     /// Only the app says that somebody looks, so it has to stay.
     pub leave_open: bool,
 }

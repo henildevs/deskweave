@@ -282,7 +282,7 @@ fn look(display: &str) -> Result<X11, String> {
 }
 
 fn is_readable(x11: &X11, within: Duration) -> bool {
-    crate::capture::wait(x11.as_fd(), Some(within))
+    crate::capture::wait(x11.as_fd(), None, Some(within))
 }
 
 /// Waits as the program will: for the descriptor, and never by asking again and again.
@@ -700,6 +700,109 @@ fn only_the_main_display_is_shown() {
         x11.layout = true;
         x11.news().expect("it is there again");
     });
+}
+
+fn area(x: i16, y: i16, width: u16, height: u16) -> Rectangle {
+    Rectangle {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn screens_have_an_order_and_the_same_one_counts_once() {
+    let monitor = |(name, at): (Atom, Rectangle)| randr::MonitorInfo {
+        name,
+        x: at.x,
+        y: at.y,
+        width: at.width,
+        height: at.height,
+        ..randr::MonitorInfo::default()
+    };
+    let order = |main: Atom, all: &[(Atom, Rectangle)]| {
+        in_order(&all.iter().copied().map(monitor).collect::<Vec<_>>(), main)
+    };
+    let one = [
+        (1, area(300, 50, 340, 400)),
+        (2, area(0, 200, 300, 480)),
+        (3, area(0, 0, 300, 200)),
+        (4, area(-100, 900, 50, 50)),
+    ];
+    assert_eq!(order(1, &one), [4, 3, 2, 1]);
+    // Two of them show the same, and the main one stays. Another size is another picture.
+    let same = [
+        (7, area(0, 0, 640, 480)),
+        (5, area(0, 0, 640, 480)),
+        (6, area(0, 0, 640, 400)),
+        (8, area(640, 0, 9000, 480)),
+    ];
+    assert_eq!(order(5, &same), [6, 5], "what is too large is not offered");
+    assert_eq!(order(7, &same), [6, 7]);
+    let many: Vec<_> = (1..=12).map(|n| (n, area(n as i16, 0, 10, 10))).collect();
+    assert_eq!(order(3, &many), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(order(12, &many), [1, 2, 3, 4, 5, 6, 7, 8, 12]);
+}
+
+#[test]
+fn another_screen_is_shown_until_it_is_gone() {
+    if !is_on("another screen") {
+        return;
+    }
+    let desk = Desk::new(&[]);
+    let outputs = desk
+        .conn
+        .randr_get_screen_resources(desk.root)
+        .expect("ask");
+    let output = outputs.reply().expect("displays").outputs[0];
+    desk.monitor("right", false, area(400, 0, 240, 300), vec![]);
+    desk.monitor("left", true, area(0, 0, 200, 480), vec![output]);
+    desk.monitor("middle", false, area(200, 0, 200, 480), vec![]);
+    desk.fill(desk.root, RED, 210, 10, 5, 5);
+    let mut x11 = desk.look();
+    assert_eq!(x11.screens(), (1, 3));
+    let mut both = Both::new();
+    both.step(&desk, &mut x11);
+    desk.put_pointer(210, 20);
+    assert_eq!(x11.pointer().expect("pointer").place, None);
+    let choose = |x11: &mut X11, number| x11.choose(number).expect("the display is there");
+    for (number, shown, start) in [(2, 2, 200), (3, 3, 400), (1, 1, 0), (2, 2, 200)] {
+        assert!(choose(&mut x11, number));
+        assert_eq!((x11.screens(), x11.area.x), ((shown, 3), start));
+        // A picture and the pointer are there to be fetched, and nobody has to wait for them.
+        let news = x11.news().expect("news");
+        assert!(news.picture && news.pointer);
+        both.step(&desk, &mut x11);
+        let place = (number == 2).then_some((10, 20));
+        assert_eq!(x11.pointer().expect("pointer").place, place);
+    }
+    for number in [2, 0, 4, 255] {
+        assert!(!choose(&mut x11, number), "{number}");
+    }
+    assert_eq!(x11.news().expect("news"), NOTHING);
+    desk.no_monitor("right");
+    assert!(choose(&mut x11, 3), "the one after it");
+    assert_eq!(x11.screens(), (1, 3), "how many stays as it is");
+    desk.no_monitor("middle");
+    assert!(!choose(&mut x11, 2), "there is no other one");
+    both.step(&desk, &mut x11);
+    // It is back, and too large for a picture.
+    desk.monitor("middle", false, area(200, 0, 9000, 480), vec![]);
+    assert!(!choose(&mut x11, 2));
+    // The news of the chosen one are read, and not those of the main one.
+    desk.monitor("right", false, area(400, 0, 240, 300), vec![]);
+    assert!(choose(&mut x11, 3));
+    desk.no_monitor("right");
+    desk.fill(desk.root, RED, 0, 0, 5, 5);
+    let end = Instant::now() + ms(5000);
+    let over = loop {
+        match x11.news() {
+            Err(over) => break over,
+            Ok(_) => assert!(Instant::now() < end && is_readable(&x11, ms(5000))),
+        }
+    };
+    assert_eq!(over, End::Gone);
 }
 
 #[test]
