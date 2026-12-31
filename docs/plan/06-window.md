@@ -344,7 +344,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
   end. If a transfer belongs to another device than the open one, it is a row above the map that leads there. Nothing
   hides it.
 - **Files and folders can be dropped** on a device: 07d, part 2.
-- After a stop or a failure: what was not sent, and "Send the rest", for transfers of this window as long as it is
+- After a failure, not after a stop: what was not sent, and "Send the rest", for transfers of this window as long as it is
   open.
 - **What came in:** the last transfers with "Show in folder". "Open" exists only for regular files whose ending is in
   a short list: pictures, PDF, plain text, sound, video. Everything else can only be shown in its folder. Links are
