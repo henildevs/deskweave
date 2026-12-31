@@ -235,11 +235,14 @@ def hidden(both, hide):
     # Both all the time: the service closes a line after 30 s without a word.
     stages = lambda: [both.a.stage(), both.b.stage()]
     wait("the view", lambda: stages()[1] == "on")
+    # An app stands over all of it: after 10 s at the latest a drawing is without an answer. Then it is away, and back under the app.
+    hide("covered")
+    check("a covered view goes on", not comes(lambda: stages()[1] != "on", 12), stages())
     hide("workspace")
-    time.sleep(12)
+    time.sleep(3)
     hide(None)
     # That is longer than the 30 s and what it takes to notice.
-    check("whoever comes back in time goes on", not comes(lambda: stages()[1] != "on", 25), stages())
+    check("and when it was away for a moment, too", not comes(lambda: stages()[1] != "on", 36), stages())
     hide("minimised")
     since = time.monotonic()
     check("a view that nobody can see ends", comes(lambda: stages()[1] == "hidden", 40), stages())
@@ -249,7 +252,7 @@ def hidden(both, hide):
 
 def look(answer, rectangle, sign, stop, lock, hide=None):
     """`answer(both, True)` says yes to the desktop. `sign()`: whether its sign is there, and `stop()` uses it.
-    Without `lock` the desktop cannot be locked here. `hide("workspace")`, `hide("minimised")` and `hide(None)` move the view."""
+    Without `lock` the desktop cannot be locked here. `hide("workspace")`, `hide("minimised")` and `hide(None)` move the view, and `hide("covered")` puts another app over it."""
     both = Pair()
     # A large screen is shown smaller, but here never as small as half of it.
     area = 80 * 50 // 4

@@ -127,11 +127,12 @@ impl Answers {
         self.count && now >= self.last + REST
     }
 
-    /// When to look again. While it does not answer only the desktop wakes us.
+    /// When to look again. After ten minutes without an answer only the desktop wakes us. Who was away and is back is hidden until
+    /// the next drawing, and with something over it only one of our own comes.
     pub fn next(&self, is_hidden: bool) -> Option<Instant> {
         let answer = self.alone_at().unwrap_or(self.last + REST);
         let away = self.away.map(|looked| looked + AWAY);
-        away.or((!is_hidden).then_some(answer))
+        away.or((!is_hidden || self.doubt.is_none()).then_some(answer))
             .filter(|_| self.count)
     }
 }
@@ -299,6 +300,26 @@ mod tests {
     }
 
     #[test]
+    fn back_under_another_app_it_goes_on_alone() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut answers = Answers::new(start);
+        answers.count = true;
+        answers.is_on_display(true, start);
+        answers.ask(start);
+        answers.look(at(3));
+        assert!(answers.is_alone());
+        answers.may_draw(at(3));
+        answers.is_on_display(false, at(4));
+        answers.is_on_display(true, at(700));
+        answers.ask(at(700));
+        // The other end believes that nobody sees it, until it draws.
+        assert_eq!(answers.next(true), Some(at(703)));
+        answers.look(at(703));
+        assert!(answers.is_alone() && !answers.is_hidden(at(703)));
+    }
+
+    #[test]
     fn at_rest_it_wakes_seldom() {
         let did = runs(6000, |t| t == 0, &[], None);
         assert_eq!(did.said, []);
@@ -314,9 +335,11 @@ mod tests {
     #[test]
     fn where_the_system_says_it_nobody_guesses() {
         let start = Instant::now();
-        let answers = Answers::new(start);
+        let mut answers = Answers::new(start);
         answers.ask(start);
         let late = start + 10 * REST;
+        answers.look(late);
+        assert!(!answers.is_alone());
         assert!(!answers.is_hidden(late) && !answers.is_due(late));
         assert_eq!(answers.next(false), None);
     }
