@@ -380,9 +380,6 @@ pub fn view(known: &Known, open: &Open) -> View {
     {
         view.turn += &format!(" {:?} {}", press.act, press.of);
     }
-    // Whoever presses "OK" twice does not press what stands there next.
-    let bar = &view.bar;
-    view.row = format!("{:?} {} {}", bar.press.act, bar.press.of, bar.text);
     for press in view.scene.presses.iter().filter(|_| !view.scene.waits) {
         view.row += &press.of;
     }

@@ -1260,7 +1260,7 @@ pub(crate) mod tests {
             drop(store.remove(id));
         }
         assert_eq!(notes(&store), [json!(first)], "the second one never looked");
-        // Its first picture is heard of now. Only the one that ended the pair last can have one.
+        // Its first picture is heard of now.
         store.looked(first, 6, Some("Late"), None);
         store.looked(second, 7, None, Some(1));
         store.looked(second, 7, Some("Late"), None);

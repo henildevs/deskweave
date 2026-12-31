@@ -977,11 +977,8 @@ mod tests {
 
         all["devices"]["gone"] = json!([note("b", "nobody", Value::Null)]);
         let shown = known(&all, NOW).gone.expect("the next note").text;
-        let name = w::forgot_us(&format!("{} nobody", w::COMPUTER));
-        assert!(
-            shown.starts_with(&name) && shown.contains("this screen today at "),
-            "{shown}"
-        );
+        let says = w::forgot_us_after(&format!("{} nobody", w::COMPUTER), "today at ");
+        assert!(shown.starts_with(says.trim_end_matches('.')), "{shown}");
         for none in [Value::Null, json!([])] {
             all["devices"]["gone"] = none;
             assert!(known(&all, NOW).gone.is_none() && !is_noted(&all, "b"));

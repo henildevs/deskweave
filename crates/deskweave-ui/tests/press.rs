@@ -8,7 +8,7 @@ mod measure;
 use deskweave_ui::state::{COLOURS, Known, Open, View, view};
 use deskweave_ui::words::{ICON, ICON_BROKE, JUST_CONNECTED, NO_PANEL};
 use deskweave_ui::{
-    App, Course, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
+    Act, App, Course, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
 };
 use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
@@ -1010,6 +1010,8 @@ fn a_second_click_presses_nothing_that_comes_next() {
         let note = known.gone.as_mut().unwrap();
         note.press.of = "read 8 think".into();
     };
+    let text: Then = |known| known.gone.as_mut().unwrap().text = "Another.".into();
+    let kind: Then = |known| known.gone.as_mut().unwrap().press.act = Act::Undo;
     let off: Then = |known| known.paused = true;
     let on: Then = |known| known.paused = false;
     let nothing: Then = |_| ();
@@ -1020,6 +1022,20 @@ fn a_second_click_presses_nothing_that_comes_next() {
             "Sight read 7 mac",
             next,
             "Sight read 8 think",
+        ),
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            text,
+            "Sight read 7 mac",
+        ),
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            kind,
+            "Undo read 7 mac",
         ),
         ("forgot-us", nothing, "Sight read 7 mac", off, "Resume "),
         ("forgot-us", off, "Resume ", on, "Sight read 7 mac"),
@@ -1039,7 +1055,7 @@ fn a_second_click_presses_nothing_that_comes_next() {
         ),
         ("forgot-us-last", off, "Resume ", on, "Sight read 7 mac"),
     ] {
-        for pause in [5, 100, 300] {
+        for pause in [0, 5, 100, 300] {
             let (mut known, at) = made_up::situation(page).unwrap();
             before(&mut known);
             let c = open_this(page, &known, &at, Theme::Light, HIGH);
@@ -1058,6 +1074,8 @@ fn a_second_click_presses_nothing_that_comes_next() {
             assert_eq!(c.press(button(label(first))), [first], "{page}");
             then(&mut known);
             show(&c.app, view(&known, &at));
+            // The wait begins with the next look at the clock, and only then the time goes on.
+            mock_elapsed_time(Duration::ZERO);
             mock_elapsed_time(Duration::from_millis(pause));
             assert!(
                 c.press(button(label(second))).is_empty(),
@@ -1065,6 +1083,29 @@ fn a_second_click_presses_nothing_that_comes_next() {
             );
             mock_elapsed_time(Duration::from_millis(600));
             assert_eq!(c.press(button(label(second))), [second], "{page}");
+        }
+    }
+}
+
+/// However often the line on top changes, "Stop" is heard at once: that of who looks, and that of files.
+#[test]
+fn stop_is_heard_while_the_line_on_top_changes() {
+    let (with_note, _) = made_up::situation("forgot-us").unwrap();
+    for page in ["screen-seen", "screen-seen-pair", "sending"] {
+        let (mut known, at) = made_up::situation(page).unwrap();
+        known.gone = with_note.gone.clone();
+        let c = open_this(page, &known, &at, Theme::Light, HIGH);
+        for turn in 0..10 {
+            known.no_network = !known.no_network;
+            show(&c.app, view(&known, &at));
+            mock_elapsed_time(Duration::ZERO);
+            mock_elapsed_time(Duration::from_millis(300));
+            let stops = c.buttons().into_iter().filter(|b| b.0 == "Stop");
+            let stops: Vec<_> = stops.map(|(_, at)| at.middle()).collect();
+            assert!(!stops.is_empty(), "{page}");
+            for at in stops {
+                assert_eq!(c.press(at).len(), 1, "{page}, change {turn}");
+            }
         }
     }
 }

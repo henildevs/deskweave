@@ -161,6 +161,8 @@ export component Pressable inherits Rectangle {
     in property <bool> over;
     // It stays the same while the buttons of the page become others.
     in property <bool> quick;
+    // What it stands in has just changed: the second press of two was meant for the button before.
+    in property <bool> waits;
     in property <bool> enabled: true;
     out property <bool> pressed: touch.pressed;
     out property <bool> hover: touch.has-hover;
@@ -180,7 +182,7 @@ export component Pressable inherits Rectangle {
             if (event.kind == PointerEventKind.down) {
                 Do.downs += 1;
                 root.began = root.press;
-                root.turn = Do.wait || (Do.rest && !root.quick) ? -1 : Do.turns;
+                root.turn = Do.wait || root.waits || (Do.rest && !root.quick) ? -1 : Do.turns;
             }
         }
         clicked => { if (root.turn == Do.turns && root.began == root.press) { root.clicked(); } }
@@ -196,7 +198,7 @@ export component Pressable inherits Rectangle {
         focus-gained => { self.ensure-visible(ScrollBehavior.instant); }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {
-                if (!event.repeat && !Do.wait && !(Do.rest && !root.quick) && (Do.calm || !root.over)) {
+                if (!event.repeat && !Do.wait && !root.waits && !(Do.rest && !root.quick) && (Do.calm || !root.over)) {
                     root.clicked();
                     if (root.once) { Do.downs += 1; }
                 }
@@ -683,7 +685,7 @@ export component SightView inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Button { once: true; press: root.sight.press; ink: { main: root.on, on-main: root.ink.text, text: root.on }; }
+            Button { once: true; quick: true; press: root.sight.press; ink: { main: root.on, on-main: root.ink.text, text: root.on }; }
         }
     }
 }

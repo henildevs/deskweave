@@ -1499,6 +1499,8 @@ mod tests {
             (desk.open, desk.hidden) = (Open::Map, hidden);
             desk.hears("devices", json!({ "devices": [] }));
             assert_eq!(desk.bar.is_some(), says);
+            // The pair may have ended here, outside the app.
+            assert!(!desk.bar.is_some_and(|bar| bar.text.contains("removed")));
         }
         // A note says it until somebody has read it, also with its page open.
         for open in [Open::Map, Open::Edit("b".into())] {
@@ -1507,7 +1509,8 @@ mod tests {
             let note = json!({ "id": "b", "name": "laptop", "lastLook": 5, "lastLookFor": null });
             desk.hears("devices", json!({ "devices": [], "gone": [note] }));
             assert!(desk.bar.is_none() && desk.open == Open::Map);
-            assert!(desk.known().gone.is_some());
+            let note = desk.known().gone.expect("a note");
+            assert!(note.text.contains("removed this computer"));
             desk.act(Act::Sight, "read 5 b");
             let args = json!({ "do": "read", "id": "b", "number": 5 });
             assert_eq!(desk.tried.last(), Some(&("screen", args)));
