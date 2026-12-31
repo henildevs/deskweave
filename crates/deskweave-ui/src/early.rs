@@ -365,6 +365,9 @@ mod tests {
             ["Disconnected", "3 files waiting", "no connection", "Stop"]
         );
         assert_eq!(says(&desk, "c")[2], "moves", "one does not hide the other");
+        hear(&mut desk, &[&job(6, "in", "c", "running", [0, 2]), &first]);
+        assert_eq!(says(&desk, "c")[2], "moves", "nor what comes in");
+        hear(&mut desk, &[&second, &other, &first]);
         desk.open = Open::Device("b".into());
         let part = seen(&desk);
         assert_eq!(
@@ -486,13 +489,14 @@ mod tests {
         ours(&mut desk, 7, "b", &["a", "b", "c"]);
         ours(&mut desk, 8, "c", &["d"]);
         let failed = |id, to, files| with_why(job(id, "out", to, "failed", files), "stayed_away");
-        let (first, other) = (failed(7, "b", [1, 3]), failed(8, "c", [0, 1]));
+        let (mut first, other) = (failed(7, "b", [1, 3]), failed(8, "c", [0, 1]));
+        first["confirmed"] = json!(false);
         connected(&mut desk, 0, false);
         hear(&mut desk, &[&other, &first]);
         assert!(desk.bar.is_none(), "it stands where it belongs");
         assert_eq!(
             says(&desk, "b"),
-            ["Disconnected", "1 of 3 arrived", "no connection", ""]
+            ["Disconnected", "1 of 3 sent", "no connection", ""]
         );
         // In the row below there is room for one line. Its page has the button.
         assert_eq!(
@@ -502,7 +506,7 @@ mod tests {
         connected(&mut desk, 0, true);
         assert_eq!(
             says(&desk, "b"),
-            ["Not finished", "1 of 3 arrived", "cross", "Send the rest"]
+            ["Not finished", "1 of 3 sent", "cross", "Send the rest"]
         );
         // The second try gets one further. All of it is still one.
         desk.act(Act::Rest, "b");
@@ -512,8 +516,12 @@ mod tests {
             [("send", json!({ "id": "b", "paths": ["/x/b", "/x/c"] }))]
         );
         answer(&mut desk, Ok(json!({ "transfer": 9 })));
+        // Nobody has said of the first that it is there. One is in doubt now, so it is not only "the rest".
         let mut second = failed(9, "b", [1, 2]);
-        second["confirmed"] = json!(false);
+        second["unsure"] = json!(true);
+        hear(&mut desk, &[&second, &other, &first]);
+        assert_eq!(says(&desk, "b")[3], "Send again");
+        desk.sent.last_mut().expect("one").unsure = false;
         hear(&mut desk, &[&second, &other, &first]);
         assert_eq!(says(&desk, "b")[1], "2 of 3 sent");
         assert_eq!(says(&desk, "c")[2], "cross", "it is about another one");
@@ -535,8 +543,8 @@ mod tests {
             ([0, 1], true, "It may be there"),
         ] {
             let mut desk = two();
-            ours(&mut desk, 6, "b", &["x", "y"]);
             ours(&mut desk, 7, "b", &["a", "b", "c"][..files[1] as usize]);
+            ours(&mut desk, 6, "b", &["x", "y"]);
             DESK.set(Some(desk));
             let mut stopped = job(7, "out", "b", "cancelled", files);
             stopped["unsure"] = json!(unsure);

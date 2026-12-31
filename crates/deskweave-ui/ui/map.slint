@@ -11,9 +11,8 @@ component Glass inherits Rectangle {
     // From here to the next one beside it, and to the one below: the ribbon goes on across the gap.
     in property <length> across;
     in property <length> down;
-    // On a smaller screen it is only on the page. Once that is open the button is there, too, and one is enough.
-    property <bool> has-press: device.press.text != "" && !device.open && root.height >= 46px && root.width >= (device.press.act == Act.stop ? 70px : 106px);
-    property <length> tall: root.height < 90px ? 22px : 27px;
+    // What the button below the icon needs.
+    in property <length> button;
     property <bool> phone: device.runs == Course.phone;
     property <float> wide: phone ? 150 : 265;
     property <float> high: phone ? 300 : 163;
@@ -61,22 +60,11 @@ component Glass inherits Rectangle {
     }
     if root.device.gone || root.device.sign != "": Icon {
         size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
-        y: (root.height - self.height - (root.has-press ? root.tall + 4px : 0px)) / 2;
+        y: (root.height - self.height - root.button) / 2;
         thick: 2;
         icon: root.device.sign == "" ? Icons.no-connection
             : Icons.of(root.device.sign) + (!root.device.ended ? "" : root.device.sign == "folder" ? "M9.9 11.400l4.200 4.200M14.100 11.400l-4.200 4.200" : "M9.700 12l4.600 4.600M14.300 12l-4.600 4.600");
         ink: root.device.sign == "" ? Look.plain.second : white;
-    }
-    if root.has-press: Button {
-        y: root.height - self.height - root.frame - (root.height < 90px ? 4px : 8px);
-        width: self.preferred-width;
-        tall: root.tall;
-        pad: root.height < 90px ? 9px : 12px;
-        letters: root.height < 90px ? 12px : 13px;
-        border-radius: 7px;
-        once: true;
-        press: root.device.press;
-        ink: root.device.sign == "" ? Look.plain : { text: #1e2022, main: white, button: #f4f4f2 };
     }
     if root.device.moving: Rectangle {
         property <bool> small: root.width < 60px;
@@ -175,7 +163,9 @@ component Standing inherits Rectangle {
     // What is free between it and the margin of the window.
     in property <length> free;
     property <length> screen: root.width * 0.625;
-    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; }
+    // On a smaller screen it is only on the page. Once that is open the button is there, too, and one is enough.
+    out property <bool> has-press: device.press.text != "" && !device.open && !held && root.screen >= 46px && root.width >= (device.press.act == Act.stop ? 70px : 106px);
+    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; button: !root.has-press ? 0px : root.screen < 90px ? 26px : 31px; }
     // Only for what has to be seen from afar: where files go, and where the keyboard is.
     if (aimed || focused) && !held: ring := Rectangle {
         x: -5px;
@@ -409,7 +399,19 @@ export component Map inherits Rectangle {
         device: device;
         pull(first, x, y) => { root.grab(first, device, self.x + x, self.y + y); }
         let-go(aimed) => { root.drop(aimed); }
-        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: root.free; narrow: root.narrow; gap: root.gap; across: root.screen + root.gap; down: root.tall + root.gap-y; }
+        standing := Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: root.free; narrow: root.narrow; gap: root.gap; across: root.screen + root.gap; down: root.tall + root.gap-y; }
+        if standing.has-press && Do.held != device.id: Button {
+            property <bool> small: root.screen * 0.625 < 90px;
+            y: root.screen * 0.625 - self.height - (small ? 7px : 11px);
+            width: self.preferred-width;
+            tall: small ? 22px : 27px;
+            pad: small ? 9px : 12px;
+            letters: small ? 12px : 13px;
+            border-radius: 7px;
+            once: true;
+            press: device.press;
+            ink: device.sign == "" ? Look.plain : { text: #1e2022, main: white, button: #f4f4f2 };
+        }
     }
 
     // Nobody else is here yet.
