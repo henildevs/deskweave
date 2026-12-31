@@ -7,6 +7,8 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn sandbox_init(rules: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
@@ -114,38 +116,33 @@ pub fn leave_the_dock() -> io::Result<()> {
 }
 
 /// Drops the line and says how often we had it. A program has one number for each line, so this is that of AppKit, too, which
-/// goes on using it. So nothing else may ever get it: it becomes a line of our own that nobody writes to.
+/// goes on using it. So nothing else may ever get it: see `hold`.
 fn let_go(line: u32) -> Option<u32> {
     const SEND: u32 = 0;
-    const RECEIVE: u32 = 1;
     let mut many = 0;
     // SAFETY: plain calls with numbers, and `many` lives until they return.
-    let is_ours = unsafe {
+    let is_gone = unsafe {
         mach_port_get_refs(mach_task_self_, line, SEND, &raw mut many) == 0
             && mach_port_mod_refs(mach_task_self_, line, SEND, -many.cast_signed()) == 0
-            && mach_port_allocate_name(mach_task_self_, RECEIVE, line) == 0
     };
-    is_ours.then_some(many)
+    (is_gone && hold(line)).then_some(many)
 }
 
-/// The number of a line that is gone stays ours.
-#[cfg(test)]
-#[test]
-fn nothing_else_gets_the_number() {
-    unsafe extern "C" {
-        fn mach_port_allocate(task: u32, kind: u32, line: *mut u32) -> c_int;
-        fn semaphore_create(task: u32, line: *mut u32, order: c_int, value: c_int) -> c_int;
-    }
-    let mut line = 0;
-    // SAFETY: `line` and `new` live until each call returns, and nobody else has either.
-    unsafe {
-        assert_eq!(semaphore_create(mach_task_self_, &raw mut line, 0, 0), 0);
-        assert!(let_go(line).is_some());
-        for _ in 0..10_000 {
-            let mut new = 0;
-            assert_eq!(mach_port_allocate(mach_task_self_, 1, &raw mut new), 0);
-            assert_ne!(new, line);
-            assert_eq!(mach_port_mod_refs(mach_task_self_, new, 1, -1), 0);
+/// The number of a line that is gone becomes a line of our own that nobody writes to.
+///
+/// macOS cannot swap them in one step. What another thread opens in between gets the same place, but another number. Until
+/// that is closed ours stands for nothing, and we cannot have it. Mostly it is soon; if not, the answer is no.
+fn hold(line: u32) -> bool {
+    const RECEIVE: u32 = 1;
+    const PLACE_IS_TAKEN: c_int = 5;
+    let begin = Instant::now();
+    loop {
+        // SAFETY: a plain call with numbers.
+        match unsafe { mach_port_allocate_name(mach_task_self_, RECEIVE, line) } {
+            PLACE_IS_TAKEN if begin.elapsed() < Duration::from_secs(1) => {
+                thread::sleep(Duration::from_micros(200));
+            }
+            answer => return answer == 0,
         }
     }
 }
@@ -184,4 +181,91 @@ fn quoted(path: &Path) -> io::Result<String> {
     let path = path.to_str().ok_or(io::ErrorKind::InvalidFilename)?;
     let path = path.replace('\\', "\\\\").replace('"', "\\\"");
     Ok(format!("\"{path}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" {
+        fn mach_port_allocate(task: u32, kind: u32, line: *mut u32) -> c_int;
+        fn semaphore_create(task: u32, line: *mut u32, order: c_int, value: c_int) -> c_int;
+    }
+
+    /// A line of our own that we can send to, as that to the Dock.
+    fn line() -> u32 {
+        let mut line = 0;
+        // SAFETY: `line` lives until the call returns.
+        assert_eq!(
+            unsafe { semaphore_create(mach_task_self_, &raw mut line, 0, 0) },
+            0
+        );
+        line
+    }
+
+    /// Something else that is opened.
+    fn opens() -> u32 {
+        let mut new = 0;
+        // SAFETY: `new` lives until the call returns.
+        assert_eq!(
+            unsafe { mach_port_allocate(mach_task_self_, 1, &raw mut new) },
+            0
+        );
+        new
+    }
+
+    fn drops(line: u32, kind: u32) {
+        // SAFETY: a plain call with numbers, for what only this test has.
+        assert_eq!(
+            unsafe { mach_port_mod_refs(mach_task_self_, line, kind, -1) },
+            0
+        );
+    }
+
+    /// The other tests open things all the time, and some keep them. Then the program ends, and here another line is tried.
+    #[test]
+    fn nothing_else_gets_the_number() {
+        let held = (0..20).map(|_| line()).find(|&line| let_go(line).is_some());
+        let held = held.expect("one of them is held");
+        let mut many = 0;
+        // SAFETY: a plain call with numbers, and `many` lives until it returns.
+        let answer = unsafe { mach_port_get_refs(mach_task_self_, held, 1, &raw mut many) };
+        assert_eq!((answer, many), (0, 1), "it is a line of ours");
+        for _ in 0..10_000 {
+            let new = opens();
+            assert_ne!(new, held);
+            drops(new, 1);
+        }
+    }
+
+    #[test]
+    fn a_place_that_is_taken_is_waited_for() {
+        let place = |number: u32| number >> 8;
+        for _ in 0..200 {
+            let line = line();
+            drops(line, 0);
+            let new = opens();
+            if place(new) != place(line) {
+                // Another test was faster.
+                drops(new, 1);
+                continue;
+            }
+            assert_ne!(new, line);
+            // SAFETY: a plain call with numbers.
+            assert_eq!(
+                unsafe { mach_port_allocate_name(mach_task_self_, 1, line) },
+                5
+            );
+            let closes = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(50));
+                drops(new, 1);
+            });
+            let is_held = hold(line);
+            closes.join().expect("it closes");
+            if is_held {
+                return;
+            }
+        }
+        panic!("it was never held");
+    }
 }
