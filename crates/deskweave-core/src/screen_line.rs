@@ -16,6 +16,11 @@ pub const MAX_LINE: usize = 1024 * 1024;
 /// So long the program has after `stop`. Then the service kills it. "Stop" works within a second, whatever the program does, and
 /// also on a slow computer.
 pub const TIME_TO_LEAVE: Duration = Duration::from_millis(700);
+/// So long the desktop has to answer, once it has the token of an earlier yes, also when nobody needs the answer any more. From
+/// then until its answer, which may bring a new one, that token is worth nothing: if the session ended before, the desktop would
+/// ask again the next time. It takes about 10 ms, and up to 0.2 s on a computer that is far too busy. Later than this it asks a
+/// person.
+pub const ANSWERS: Duration = Duration::from_millis(400);
 /// The highest version of the messages between the two ends that this Weave knows.
 pub const VERSION: u32 = 1;
 /// Why it is over, as the program says it, and as one computer tells the other.

@@ -4,15 +4,18 @@
 //! right to do that and a socket, on which libei takes the input. Both are read in [`RemoteDesktop::next`]
 //! only, which can be dropped at any time.
 
+use std::cell::Cell;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
+use deskweave_core::screen_line::ANSWERS;
 use reis::ei::{self, button::ButtonState, keyboard::KeyState};
 use reis::event::{Device, DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use zbus::export::futures_core::Stream;
 use zbus::zvariant::OwnedObjectPath;
 
@@ -45,6 +48,52 @@ pub struct Token {
     pub(super) ours: PathBuf,
     /// Up to 0.1 a library kept it, in a file that a real Lan Mouse uses, too.
     pub(super) old: Option<PathBuf>,
+}
+
+thread_local! {
+    /// How many starts have a saved yes and no answer yet, and when the last of them got it.
+    static ASKED: Cell<(usize, Option<Instant>)> = const { Cell::new((0, None)) };
+    static ENDS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The desktop has a saved yes and has not answered. Until what it answered is saved, that yes is worth nothing.
+pub(super) struct Asked(());
+
+impl Asked {
+    fn new() -> Self {
+        ASKED.set((ASKED.get().0 + 1, Some(Instant::now())));
+        Self(())
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let (asked, last) = ASKED.get();
+        ASKED.set((asked - 1, last));
+    }
+}
+
+/// So many answers may still come by themselves. Later than that a person is asked.
+pub(super) fn owed() -> usize {
+    match ASKED.get() {
+        (asked, Some(last)) if last.elapsed() < ANSWERS => asked,
+        _ => 0,
+    }
+}
+
+/// The service ends: nothing is asked from now on, and this waits for what the desktop owes.
+pub(super) async fn last_answers() {
+    ENDS.set(true);
+    while owed() > 0 {
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Before each question. After [`last_answers`] this does not return: the end of the program ends it.
+pub(super) async fn unless_it_ends() {
+    if ENDS.get() {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl Token {
@@ -102,6 +151,14 @@ impl Token {
     pub(super) async fn for_a_start(&self) -> Option<(String, bool)> {
         let _ = saving::all_until(Turn::First).await;
         self.read()
+    }
+
+    /// For who gives it to the desktop, and keeps the second until the answer is saved.
+    pub(super) async fn hand_over(&self) -> (Option<(String, bool)>, Option<Asked>) {
+        let saved = self.for_a_start().await;
+        unless_it_ends().await;
+        let asked = saved.is_some().then(Asked::new);
+        (saved, asked)
     }
 
     /// And whether it is the old one.
@@ -167,7 +224,6 @@ impl Token {
 const CLOSED: &str = "the desktop ended the session";
 
 pub struct RemoteDesktop {
-    bus: dbus::Connection,
     portal: String,
     session: OwnedObjectPath,
     context: ei::Context,
@@ -179,6 +235,8 @@ pub struct RemoteDesktop {
     begun: u32,
     late: Late,
     is_gnome: bool,
+    /// Last, as all is dropped in this order: see [`Self::close`].
+    bus: dbus::Connection,
 }
 
 /// The clock of the desktop, in microseconds.
@@ -254,7 +312,7 @@ impl RemoteDesktop {
         token: &Token,
         again: bool,
     ) -> Result<(), Reason> {
-        let saved = token.for_a_start().await;
+        let (saved, _asked) = token.hand_over().await;
         if again && saved.is_none() {
             return Err("nobody may control this computer any more".into());
         }
@@ -550,7 +608,7 @@ pub(super) mod tests {
         /// The clock of the last input.
         time: u64,
         /// The other end is closed: the input, and D-Bus.
-        no_input: bool,
+        pub no_input: bool,
         no_bus: bool,
         /// Where the last session was made.
         bus: Option<zbus::Connection>,
@@ -1008,6 +1066,41 @@ pub(super) mod tests {
             assert_eq!(token.for_a_start().await, None);
             token.save("new".into(), false).await;
             assert!(token.is_saved());
+        });
+    }
+
+    #[test]
+    fn the_end_waits_only_for_an_answer_that_comes_by_itself() {
+        try_all(async {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let token = tokens(&dir);
+            let (saved, asked) = token.hand_over().await;
+            assert!(saved.is_none() && asked.is_none() && owed() == 0);
+            token.save("saved".into(), false).await;
+            // Refused, or broken off.
+            drop(token.hand_over().await);
+            assert_eq!(owed(), 0);
+
+            let (saved, first) = token.hand_over().await;
+            assert_eq!((saved, owed()), (Some(("saved".into(), false)), 1));
+            sleep(ms(100)).await;
+            let since = Instant::now();
+            let (_, second) = token.hand_over().await;
+            let late = timeout(ms(50), async {
+                tokio::task::yield_now().await;
+                token.hand_over().await
+            });
+            let (late, ()) = tokio::join!(late, soon(last_answers()));
+            assert!(late.is_err(), "given to the desktop after the end");
+            assert!(since.elapsed() >= ANSWERS, "the last one counts");
+
+            // By now a person is asked.
+            assert!(first.is_some() && second.is_some());
+            tokio::select! {
+                biased;
+                () = last_answers() => {}
+                () = std::future::ready(()) => panic!("it waits for a person"),
+            }
         });
     }
 

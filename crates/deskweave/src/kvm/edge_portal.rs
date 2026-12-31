@@ -34,7 +34,7 @@ use super::again::{End, LOCKED, LOCKS, was_locked};
 use super::crossing::{desktop, entry_point, in_top_corner, outer_edges, position};
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
-use super::remote_desktop::Token;
+use super::remote_desktop::{Token, unless_it_ends};
 use super::wayland_capture::{Input, Told};
 use crate::dbus::{self, BUS_NAME, Problem};
 use crate::features::Reason;
@@ -410,6 +410,7 @@ impl Portal {
                     ("capabilities", 3_u32.into()), // keyboard and pointer
                 ]);
                 let create = call(&portal, PATH, CAPTURE, "CreateSession", &("", options));
+                unless_it_ends().await;
                 match ask(&mut bus, &create, CALL).await {
                     Err(e) if is_kde && is_unknown(&e) => return Ok(None),
                     asked => asked?,
@@ -501,7 +502,7 @@ impl Portal {
         let create = call(portal, PATH, CAPTURE, "CreateSession2", &(options,));
         let created = ask(bus, &create, CALL).await?.body();
         let session = session_in(&mut created.deserialize().map_err(text)?)?;
-        let saved = token.for_a_start().await;
+        let (saved, _asked) = token.hand_over().await;
         let mut options = Options::from([
             ("handle_token", "weave".into()),
             ("capabilities", 3_u32.into()), // keyboard and pointer
@@ -1177,6 +1178,7 @@ pub(super) mod tests {
     use std::cell::RefCell;
     use std::collections::HashSet;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::rc::Rc;
 
     use reis::PendingRequestResult::Request;
@@ -1189,6 +1191,9 @@ pub(super) mod tests {
     use zbus::zvariant::ObjectPath;
 
     use deskweave_core::portal::PORTAL;
+
+    use super::super::remote_desktop::{RemoteDesktop, last_answers, owed, tests as controlled};
+    use crate::saving::{self, Turn};
 
     use super::*;
     use crate::task::spawn;
@@ -1217,6 +1222,8 @@ pub(super) mod tests {
         error: &'static str,
         /// What it says to each request. 0 is yes.
         code: u32,
+        /// It needs so long for that.
+        slow: Duration,
         /// The rights go a moment after the first question, in the pause before the next try.
         forgets: bool,
         /// After so many of them it says yes.
@@ -1645,6 +1652,8 @@ pub(super) mod tests {
                 let interface = "org.freedesktop.portal.Request";
                 let signal = Message::signal(path, interface, "Response").expect("signal");
                 let signal = signal.sender(THEM).expect("sender").build(&(code, results));
+                let slow = self.world.borrow().slow;
+                tokio::time::sleep(slow).await;
                 self.bus.send(&signal.expect("signal")).await.expect("send");
             }
         }
@@ -1840,6 +1849,7 @@ pub(super) mod tests {
             refuses: "",
             error: "org.example.No",
             code: 0,
+            slow: Duration::ZERO,
             zones: vec![(1920, 1080, 0, 0)],
             layout: None,
             barriers: Vec::new(),
@@ -2090,6 +2100,65 @@ pub(super) mod tests {
             let (_desk, portal) = desk(PLASMA, |w| (w.code, w.portal) = (1, 0)).await;
             assert_eq!(portal.err().expect("no").why, Some("portal_refused"));
         });
+    }
+
+    #[test]
+    fn no_capture_is_asked_for_after_the_end() {
+        try_all(async {
+            for version in ["50.1", "51.2", PLASMA] {
+                assert!(desk(version, |_| ()).await.1.is_ok(), "{version}");
+            }
+            last_answers().await;
+            for version in ["50.1", "51.2", PLASMA] {
+                let opens = timeout(ms(500), desk(version, |_| ())).await;
+                assert!(opens.is_err(), "{version}");
+            }
+        });
+    }
+
+    /// The capture and the control are asked for at the same time.
+    #[test]
+    fn the_end_waits_for_each_answer() {
+        for (desktop, control) in [("51.2", 0), (PLASMA, 80)] {
+            let each = move || {
+                try_all(async {
+                    let dir = tempfile::tempdir().expect("temp dir");
+                    let (bus, ours) = (dir.path().join("bus"), dir.path().join("control"));
+                    std::fs::write(&ours, "one").expect("write");
+                    let mut world = controlled::World::new();
+                    world.waits = true;
+                    let world = controlled::serve(&bus, world);
+                    let token = Token { ours, old: None };
+                    let other = RefCell::new(PathBuf::new());
+                    let captures = async {
+                        until("the control is asked for", || owed() == 1).await;
+                        let captures = desk(desktop, |w| {
+                            w.slow = ms(40);
+                            let ours = w.token().ours;
+                            std::fs::write(&ours, "one").expect("write");
+                            *other.borrow_mut() = ours;
+                        });
+                        captures.await
+                    };
+                    let end = async {
+                        until("both are asked", || owed() == 2).await;
+                        spawn(async move {
+                            tokio::time::sleep(ms(control)).await;
+                            world.borrow_mut().waits = false;
+                        });
+                        last_answers().await;
+                        let _ = saving::all_until(Turn::First).await;
+                        for file in [&token.ours, &*other.borrow()] {
+                            let saved = std::fs::read_to_string(file).expect("a file");
+                            assert_eq!(saved, "new", "{desktop}");
+                        }
+                    };
+                    let controls = RemoteDesktop::open(&bus, &token, desktop != PLASMA, true);
+                    let _ = tokio::join!(controls, captures, end);
+                });
+            };
+            std::thread::spawn(each).join().expect(desktop);
+        }
     }
 
     #[test]
