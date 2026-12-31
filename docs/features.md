@@ -590,8 +590,8 @@ asks and answers, and shows the picture if the program `deskweave-media` lies be
 
 | Word and id | What it allows |
 |---|---|
-| `screen-look` | that computer may ask to see **this** screen |
-| `screen-show` | this computer may ask to see **its** screen |
+| `screen-look` | that computer may ask to see **this** computer |
+| `screen-show` | this computer may ask to see **that** one |
 
 - Nobody sees anything because of these words alone. Somebody at the computer that is seen has to answer: "Once", "Always" or "No".
   After "Always" the same computer is not asked about again.
