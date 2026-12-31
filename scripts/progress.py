@@ -562,6 +562,7 @@ def self_test():
     drawn = board([("Size", "5 MB", "below", days(1, 1, 3))], here, "dark")
     assert ">5 MB</text>" in drawn
     assert re.search(r'd="M[\d.]+ 102.0H[\d.]+V102.0H380.0V74.0"', drawn), drawn
+    assert re.search(r'd="(M304\.9 [^"]*)"', board([("Size", "5 MB", "below", days(*range(81)))], here, "dark"))[1].count("H") == 80
     # A wobble of 1 % is not drawn as high as the tile.
     drawn = board([("Size", "5 MB", "below", days(100, 101))], here, "dark")
     high = [float(v) for v in re.search(r'd="M[\d.]+ ([\d.]+)H[\d.]+V([\d.]+)"', drawn).groups()]
