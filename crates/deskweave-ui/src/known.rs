@@ -130,6 +130,7 @@ impl Desk {
         let ended = self.ended.as_ref();
         known.ended = ended.and_then(|last| answers::ended(last, &known.devices));
         known.leaves = self.leaves;
+        known.login_line = self.login_line();
         known.drag = self.drags.then(|| self.aimed_at(&known.devices));
         known.undo.clone_from(&self.undo);
         known.away = !matches!(self.away, None | Some(Away::Starting));
