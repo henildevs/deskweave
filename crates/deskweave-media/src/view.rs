@@ -165,6 +165,8 @@ fn hear_of_a_sudden_end(says: &tokio::sync::mpsc::Sender<Say>, mouth: &'static M
 
 #[cfg(not(target_os = "macos"))]
 type Dots = Surface<Rc<Window>, Rc<Window>>;
+#[cfg(not(target_os = "macos"))]
+type Display = Context<Rc<Window>>;
 
 struct App {
     title: String,
@@ -187,6 +189,8 @@ struct App {
     /// The word behind the name, while there is a picture.
     state: &'static str,
     screen: Option<(Rc<Window>, Dots)>,
+    #[cfg(not(target_os = "macos"))]
+    display: Option<Display>,
     /// The number of a picture that is complete, but not drawn.
     new: Option<u32>,
     is_quiet: bool,
@@ -351,6 +355,8 @@ impl App {
             screens: Choice::default(),
             state: "looking",
             screen: None,
+            #[cfg(not(target_os = "macos"))]
+            display: None,
             new: None,
             is_quiet: false,
             is_off: false,
@@ -409,7 +415,10 @@ impl App {
         #[cfg(target_os = "macos")]
         let surface = Dots::new(&window).ok_or("no view")?;
         #[cfg(not(target_os = "macos"))]
-        let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
+        let surface = Surface::new(
+            self.display.insert(Context::new(window.clone())?),
+            window.clone(),
+        )?;
         #[cfg(target_os = "linux")]
         let mut surface = surface;
         // Behind the fence X11 gives no more memory for a larger picture, and no other pointer. What is not used costs none.
@@ -525,12 +534,24 @@ impl App {
         if !self.can_be_seen(now) {
             return Ok(());
         }
+        #[cfg(not(target_os = "macos"))]
+        let is_alone = self.answers.is_alone();
         let Some((shown, show_all)) = self.step(&Instant::now) else {
             return Ok(());
         };
         let Some((window, surface)) = &mut self.screen else {
             return Ok(());
         };
+        #[cfg(not(target_os = "macos"))]
+        let gone = |_| End::DisplayGone;
+        // A desktop that does not show the view may keep the memory of both pictures before, as KDE does, and to wait for that
+        // would stop everything. So this one gets memory of its own. The old one stays until the new one is out. On a Mac
+        // nothing waits for such memory.
+        #[cfg(not(target_os = "macos"))]
+        let _old = (self.display.as_ref().filter(|_| is_alone))
+            .map(|display| Surface::new(display, window.clone()).map_err(gone))
+            .transpose()?
+            .map(|new| std::mem::replace(surface, new));
         if show_all {
             // It may be another screen now.
             let rate = window
@@ -549,7 +570,6 @@ impl App {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let gone = |_| End::DisplayGone;
             let side = |length: i32| NonZeroU32::new(length as u32).unwrap_or(NonZeroU32::MIN);
             let (width, height) = (side(self.scene.width), side(self.scene.height));
             surface.resize(width, height).map_err(gone)?;
@@ -563,6 +583,13 @@ impl App {
         }
         self.has_shown(show_all, now);
         Ok(())
+    }
+
+    fn draw_or_end(&mut self, events: &ActiveEventLoop) {
+        if self.draw().is_err() {
+            self.failed = Some(End::DisplayGone);
+            events.exit();
+        }
     }
 
     fn look_for_display(&mut self, now: Instant) {
@@ -590,8 +617,9 @@ impl App {
     fn step(&mut self, clock: &dyn Fn() -> Instant) -> Option<(Vec<Area>, bool)> {
         let now = clock();
         let mut change = self.prepare(now, clock);
+        let is_alone = self.answers.is_alone();
         let is_asked = self.answers.may_draw(now);
-        if self.answers.is_due(now)
+        if (is_alone || self.answers.is_due(now))
             && let Some(nothing) = change.as_mut().filter(|change| change.is_empty())
         {
             nothing.push(DOT);
@@ -1023,6 +1051,7 @@ impl App {
             self.find_out();
         }
         self.look_for_display(now);
+        self.answers.look(now);
         if self.answers.is_hidden(now) {
             self.is_covered = true;
             self.find_out();
@@ -1108,11 +1137,14 @@ impl ApplicationHandler<News> for App {
         }
     }
 
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+    fn new_events(&mut self, events: &ActiveEventLoop, cause: StartCause) {
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) {
             return;
         }
         self.wake(Instant::now());
+        if self.answers.is_alone() {
+            self.draw_or_end(events);
+        }
     }
 
     /// "Quit", and the end of the session: after this macOS ends the program without going back to `run`.
@@ -1154,12 +1186,7 @@ impl ApplicationHandler<News> for App {
             // On macOS only "Quit" does that.
             WindowEvent::Destroyed if cfg!(target_os = "macos") => self.end(End::Closed),
             WindowEvent::Destroyed => self.end(End::DisplayGone),
-            WindowEvent::RedrawRequested => {
-                if self.draw().is_err() {
-                    self.failed = Some(End::DisplayGone);
-                    events.exit();
-                }
-            }
+            WindowEvent::RedrawRequested => self.draw_or_end(events),
             WindowEvent::Resized(size) => self.resize(size),
             // Another screen, or this one was set anew. Its size comes with an event of its own.
             WindowEvent::ScaleFactorChanged {

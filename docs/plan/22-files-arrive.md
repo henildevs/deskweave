@@ -37,7 +37,7 @@ Only if the other side lists it:
 
 | With | What it sees | What we say |
 |---|---|---|
-| KDE Connect on a phone or a computer, either direction | The same packets, bytes and closes as today. One more name in a list, which is only a hint there | "Sent" |
+| KDE Connect on a phone or a computer, either direction | The same packets, bytes and closes as today. One more name in a list, which is only a hint there | "Sent". If the connection breaks off, the last file that was sent may be missing. "Send again" takes it along |
 | An older Weave that receives | It does not list the name, so it gets today's packets | "Sent" |
 | An older Weave that sends | It does not list the name, so we close as today | on the receiver nothing changes |
 
@@ -90,11 +90,11 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 |---|---|---|
 | On the way | "2 of 5, 40 %" as today | as today |
 | All bytes have left | "Being saved there" | as today |
-| The end, with an answer | "Arrived on MacBook." | "5 files are in Downloads" (21d) |
-| The end, without one | "Sent to Pixel." | as today |
+| The end, with an answer | For ten seconds "3 files arrived", with a tick | "5 files are in Downloads" (21d) |
+| The end, without one | For ten seconds "3 files sent", without a tick | as today |
 | Not saved there | "Not finished". "It does not take the rest. It was stopped there, or it could not be saved, or Weave was restarted there." The pop-up also says "2 of 5 files arrived" | as today, with the reason |
 | The break, at once | "Disconnected", "2 files waiting", with "Stop" | In the app "Disconnected", "2 of 5 arrived", without a button. The pop-up also says how many have not come |
-| The end after a break | "Arrived on MacBook." | "3 files are in Downloads", as the rest is a job of 3 |
+| The end after a break | "3 files arrived", as above | "3 files are in Downloads", as the rest is a job of 3 |
 | Stopped there, or its Weave was restarted | "Not finished". "It does not take the rest. It was stopped there, or it could not be saved, or Weave was restarted there." | as today |
 | Stopped here | "Stopped", "2 of 5 arrived" for ten seconds, and nothing to press | as today |
 | Stopped here after the last byte of a file | "Stopped", "One more may be there" | "1 file is in Downloads": a whole file is never thrown away |

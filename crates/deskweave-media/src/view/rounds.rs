@@ -431,7 +431,7 @@ fn under_a_card_the_view_makes_it_larger_itself() {
 
 /// On Wayland: the desktop does not answer, and then it does.
 #[test]
-fn a_view_without_an_answer_says_that_nobody_sees_it() {
+fn a_view_without_an_answer_goes_on_alone_and_after_ten_minutes_nobody_sees_it() {
     let (mut app, mut said) = app();
     app.answers.count = true;
     app.resize(PhysicalSize::new(200, 160));
@@ -451,6 +451,15 @@ fn a_view_without_an_answer_says_that_nobody_sees_it() {
         });
         seen.collect::<Vec<_>>()
     };
+    // It draws a dot without being asked, and goes on.
+    assert!(app.answers.is_alone() && app.can_be_seen(later));
+    let drawn = app.step(&|| later);
+    assert!(drawn.is_some_and(|(shown, _)| !shown.is_empty()));
+    app.has_shown(false, later);
+    assert_eq!((app.is_seen, news()), (true, vec![]));
+    assert!(!app.answers.is_alone() && app.next().is_some_and(|next| next > later));
+    let later = later + Duration::from_secs(600);
+    app.wake(later);
     assert_eq!((app.is_seen, news()), (false, vec![false]));
     assert_eq!(app.next(), None, "nothing wakes it");
     assert!(app.can_be_seen(later));
@@ -556,21 +565,24 @@ fn at_rest_on_wayland_it_hardly_wakes() {
     assert!(app.is_seen);
     while said.try_recv().is_ok() {}
     // Nobody answers any more.
+    // `redraw` asks by the real clock.
+    let end = Instant::now() + Duration::from_secs(600);
     let mut turns = 0;
     let mut free = Some(());
     while let Some(next) = app.next() {
         turns += 1;
-        assert!(turns < 50, "it spins while hidden");
+        assert!(turns < 200, "it spins without an answer");
         now = now.max(next);
         app.wake(now);
-        if app.answers.is_asked() && free.take().is_some() && app.can_be_seen(now) {
-            // The last answer was still under way.
+        let is_free = app.answers.is_alone() || free.take().is_some();
+        if app.answers.is_asked() && is_free && app.can_be_seen(now) {
+            // Alone, or the last answer was still under way.
             if let Some((_, all)) = app.step(&|| now) {
                 app.has_shown(all, now);
             }
         }
     }
-    assert!(!app.is_seen);
+    assert!(!app.is_seen && now >= end);
 }
 
 /// The other end answers each wish before the view sends the next one, and the last press counts.

@@ -77,6 +77,8 @@
   "Not sure if 1 file arrived".
 - The map shows files that wait or did not all arrive below their computer: "Disconnected", "Not finished" or "Stopped", with
   how many are there. "Stop", "Send the rest" or "Send again" is on its screen. The reason is on its page.
+- What you sent is told there for ten seconds: "3 files arrived" with a tick, or "3 files sent" if the other device does not
+  say whether it has them.
 
 **On a weak Wi-Fi**
 
