@@ -192,8 +192,8 @@ impl Registry {
         let trusted = self.trust.get(device);
         if let Some(mut trusted) = trusted.filter(|d| d.follows != side.follows).cloned() {
             trusted.follows = side.follows;
-            // It belongs to a choice of the user. Only the log hears if it cannot be saved.
-            drop(self.trust.keep(trusted));
+            // It belongs to a choice of the user, here or there. Only the log hears if it cannot be saved.
+            self.trust.remember(trusted);
         }
     }
 
