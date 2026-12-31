@@ -100,9 +100,6 @@ impl Desk {
     }
 
     pub(super) fn send(&mut self, to: String, files: Vec<Chosen>) {
-        // Something new for it: the old rest is no longer offered.
-        self.sent
-            .retain(|sent| sent.number.is_some() || files.is_empty() || sent.to != to);
         self.send_these(Sent::new(to, files), false);
     }
 
@@ -424,7 +421,7 @@ mod tests {
             desk.all["files"] = json!({ "transfers": [
                 { "id": 7, "direction": "out", "state": "running", "kind": "file" }
             ] });
-            desk.act(Act::Stop, "");
+            desk.act(Act::Stop, "7");
             answer(&mut desk, no(why));
             assert_eq!(desk.bar.is_some(), says);
         }

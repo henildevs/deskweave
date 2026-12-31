@@ -101,6 +101,19 @@ impl Case {
                 c.what
             );
         }
+        // A button on a screen needs all of itself there.
+        if c.name.starts_with("map-") {
+            let screens: Vec<_> = c.any("Glass").iter().map(Rect::of).collect();
+            for (text, b) in c.buttons() {
+                let screen = screens.iter().find(|g| meet(g, &b));
+                let has_room = screen.is_none_or(|g| {
+                    b.x >= g.x + 3.0
+                        && b.right <= g.right - 3.0
+                        && b.y >= g.y + (g.bottom - g.y) / 3.0
+                });
+                assert!(has_room, "{}: no room for “{text}”", c.what);
+            }
+        }
         // The side scrolls when it is too long, everything else has to fit.
         let floor = |r: &Rect| {
             if c.app.get_page() == Page::Side && r.x >= c.side() {

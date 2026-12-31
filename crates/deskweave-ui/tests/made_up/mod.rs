@@ -94,6 +94,7 @@ pub fn sending(part: f32) -> Sending {
     ];
     Sending {
         to: "mac".into(),
+        number: "7".into(),
         files: files.map(|(name, size)| (name.into(), Some(size))).into(),
         part,
         how: deskweave_ui::words::left(((1.0 - part) * 11.0).ceil() as u64),
@@ -202,6 +203,7 @@ fn gone(known: &mut Known, device: usize) {
 fn sending_a_folder(size: Option<u64>, how: &str) -> Sending {
     Sending {
         to: "mac".into(),
+        number: "7".into(),
         files: vec![
             ("Holiday photos".into(), size),
             ("Invoice March.pdf".into(), Some(1_200_000)),

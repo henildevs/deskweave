@@ -652,10 +652,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("working", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("half", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("over-there", &[ALL, SEND, FOLDER, OPEN, FORGET]),
-    ("sending", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("counting", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("saving", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
-    ("empty-files", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("sending", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("counting", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("saving", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
+    ("empty-files", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
     ("left-out", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     (
         "folder-not-sent",
@@ -665,7 +665,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("drag-to-nobody", &[]),
     ("drag-side", &[ALL, SEND, FOLDER, OPEN, FORGET]),
     ("no-folders", &[ALL, SEND, OPEN, FORGET_PHONE]),
-    ("coming", &[ALL, ("Stop", "Stop "), OPEN, FORGET]),
+    ("coming", &[ALL, ("Stop", "Stop 7"), OPEN, FORGET]),
     (
         "not-sent",
         &[

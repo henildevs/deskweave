@@ -215,6 +215,8 @@ impl Device {
 #[derive(Clone, Default)]
 pub struct Sending {
     pub to: String,
+    /// Of its transfer.
+    pub number: String,
     /// The name of each, and its size in bytes. A folder has none until it is counted.
     pub files: Vec<(String, Option<u64>)>,
     /// So many of them are there.
@@ -1058,7 +1060,7 @@ fn one(known: &Known, device: &Device) -> Part {
         .unwrap_or_default();
     if let Some(sending) = sending {
         part.files = files(sending);
-        part.said.stop = press(w::STOP, Act::Stop);
+        part.said.stop = on(&sending.number, press(w::STOP, Act::Stop));
     } else {
         let it = known.early_of(device);
         if let Some(it) = it {

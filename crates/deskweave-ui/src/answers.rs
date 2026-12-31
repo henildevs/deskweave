@@ -910,6 +910,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             };
             Sending {
                 to: text(&t["device"]),
+                number: t["id"].to_string(),
                 files: vec![(
                     w::one_of(&text(&t["name"]), done + 1, files),
                     (!is_counting).then_some(size),

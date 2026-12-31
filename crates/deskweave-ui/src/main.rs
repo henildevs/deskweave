@@ -124,8 +124,10 @@ struct Desk {
     opens: bool,
     /// When it was said. `None`: it stays until somebody has read it.
     said: Option<(Instant, Duration)>,
-    /// The transfers from others that this window saw fail, and whether others of the same job went on behind it.
-    broken: Vec<(Value, bool)>,
+    /// The transfers that this window saw fail.
+    broken: Vec<Value>,
+    /// The numbers of those whose rest may come, and since when the other one is here. `None`: it does not send it.
+    rests: Vec<(Value, Option<Instant>)>,
     /// What has just come, once for each device. Gone after a moment.
     came: Vec<answers::Came>,
     /// What was pressed while connecting, and is not sent yet.
@@ -466,6 +468,7 @@ impl Desk {
             updated: false,
             said: None,
             broken: Vec::new(),
+            rests: Vec::new(),
             came: Vec::new(),
             going: connecting::Going::default(),
             left: None,
@@ -537,6 +540,7 @@ impl Desk {
             // The numbers of the transfers may begin again.
             self.all["files"] = Value::Null;
             self.broken.clear();
+            self.rests.clear();
         }
         let is_first = self.all["devices"].is_null();
         self.take(answers);
@@ -665,7 +669,8 @@ impl Desk {
             later(early::AT_ONCE, |_| ());
         }
         if let Some(failed) = failed.filter(|_| self.all["files"].is_object()) {
-            self.sees_broken(&failed);
+            let new = answers::failed(&self.all).into_iter().flatten();
+            self.broken.extend(new.filter(|id| !failed.contains(id)));
             // The newest last: its path counts.
             for mut came in answers::came(&self.all).into_iter().rev() {
                 if old_came.iter().any(|old| old.id == came.id) {
@@ -961,24 +966,16 @@ impl Desk {
                 });
             }
             Act::Stop => {
-                // What waits has its numbers. It is not the one that moves.
-                let mut numbers: Vec<_> = of
-                    .split(' ')
-                    .filter_map(|number| number.parse::<u64>().ok())
-                    .map(Value::from)
-                    .collect();
-                if of.is_empty() {
-                    numbers.extend(answers::transfer(&self.all).map(|t| t["id"].clone()));
-                }
-                if !numbers.is_empty() {
-                    let step = |number| ("files", json!({ "cancel": number }));
-                    let steps = numbers.into_iter().map(step).collect();
-                    self.press(steps, |desk, mut said| {
-                        // It ended by itself just before.
-                        said.retain(|said| !matches!(said, Err(no) if no.why == "not_found"));
-                        desk.complain(said);
-                    });
-                }
+                let step = |number: &str| {
+                    let number = number.parse::<u64>().ok()?;
+                    Some(("files", json!({ "cancel": number })))
+                };
+                let steps = of.split(' ').filter_map(step).collect();
+                self.press(steps, |desk, mut said| {
+                    // It ended by itself just before.
+                    said.retain(|said| !matches!(said, Err(no) if no.why == "not_found"));
+                    desk.complain(said);
+                });
             }
             Act::Message => {
                 let known = self.known();
@@ -1313,7 +1310,7 @@ mod tests {
             (&Open::Map, Act::Resume, "", "pause", on(false)),
             (&Open::Map, Act::Resume, "restart", "shutdown", json!({})),
             (&Open::Settings, Act::Quit, "", "shutdown", json!({})),
-            (&device, Act::Stop, "", "files", json!({ "cancel": 7 })),
+            (&device, Act::Stop, "7", "files", json!({ "cancel": 7 })),
             (
                 &edit,
                 Act::Name,
