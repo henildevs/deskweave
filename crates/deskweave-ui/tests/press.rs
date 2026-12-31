@@ -773,6 +773,9 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
     ("settings", SETTINGS),
+    ("login-line", WITH_A_LINE),
+    ("login-line-copied", WITH_COPIED),
+    ("login-step", &[("OK", "None ")]),
     ("ready-about", SETTINGS),
     ("ready-nobody", SETTINGS),
     ("waits-at-edge", SETTINGS),
@@ -790,6 +793,24 @@ const STOP: (&str, &str) = ("Stop", "Sight stop 7 mac");
 const SETTINGS: &[(&str, &str)] = &[
     ALL,
     ("Change", "Folder "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
+const WITH_A_LINE: &[(&str, &str)] = &[
+    ALL,
+    ("Change", "Folder "),
+    ("Copy the line", "CopyLine "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
+const WITH_COPIED: &[(&str, &str)] = &[
+    ALL,
+    ("Change", "Folder "),
+    ("Copied", "CopyLine "),
     ("Turn off", "Pause "),
     ("Quit", "Quit "),
     ("Done", "Map "),
@@ -909,6 +930,8 @@ fn every_switch_and_icon_says_what_it_does() {
             | "waits-at-edge"
             | "ready-asks"
             | "driven-settings"
+            | "login-line"
+            | "login-line-copied"
             | "no-panel" => ["AtLogin ", "Icon ", "Arrivals "]
                 .into_iter()
                 .map(String::from)
@@ -2392,4 +2415,22 @@ fn how_much_is_sent_is_drawn() {
     // The first is 48 MB of 53.8.
     let should = 0.25 * 53.8 / 48.0 * (file.right - file.x);
     assert!((filled - should).abs() < 6.0, "{filled} of {should}");
+}
+
+/// Slint reaches the clipboard only through a field, which nobody sees or gets to with a key.
+#[test]
+fn the_line_goes_to_the_clipboard_as_it_is() {
+    let c = open("login-line", Theme::Light, SIZES[0]);
+    for line in [
+        "exec test -e 'a b' && c",
+        "spawn-at-startup \"sh\" \"-c\" \"x\"",
+    ] {
+        c.app.invoke_copy(line.into());
+        let there = i_slint_core::platform::Clipboard::DefaultClipboard;
+        let there = i_slint_core::with_global_context(
+            || panic!("the test has a platform"),
+            |it| it.platform().clipboard_text(there),
+        );
+        assert_eq!(there.ok().flatten().as_deref(), Some(line));
+    }
 }

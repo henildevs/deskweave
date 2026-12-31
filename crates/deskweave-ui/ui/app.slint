@@ -103,6 +103,14 @@ export component App inherits Window {
         Do.rest = true;
         rest.restart();
     }
+    // Slint lets a program reach the clipboard only through a field.
+    public function copy(text: string) {
+        copied.text = text;
+        copied.select-all();
+        copied.copy();
+        copied.text = "";
+    }
+    copied := TextInput { visible: false; }
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
     rest := Timer { interval: 500ms; running: Do.wait || Do.rest; triggered => { Do.wait = false; Do.rest = false; } }

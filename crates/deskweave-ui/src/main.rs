@@ -14,6 +14,7 @@ mod daemon;
 mod drag;
 mod dropping;
 mod known;
+mod login_line;
 #[cfg(all(test, target_os = "macos"))]
 mod mac_real;
 #[cfg(all(test, any(target_os = "macos", windows)))]
@@ -154,6 +155,8 @@ struct Desk {
     ended: Option<Value>,
     /// Somebody wants to close the app, which has to stay.
     leaves: bool,
+    /// What this desktop needs before it starts anything at login.
+    login: login_line::Found,
     /// What a press would have sent, where there is no window.
     #[cfg(test)]
     tried: Steps,
@@ -318,6 +321,7 @@ fn open() -> Result<App, slint::PlatformError> {
                 if desk.waits_for_system() {
                     desk.look_at("kvm");
                 }
+                desk.look_for_line_again();
             }),
             #[cfg(windows)]
             WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(scaled.clone()),
@@ -501,6 +505,7 @@ impl Desk {
             question: None,
             ended: None,
             leaves: false,
+            login: login_line::Found::default(),
             #[cfg(target_os = "linux")]
             listener: None,
             #[cfg(test)]
@@ -894,7 +899,7 @@ impl Desk {
             Act::Cancel => self.escape(),
             Act::Walk => self.go_on(of),
             Act::Allow => self.allow(of),
-            Act::Login if of == "yes" => self.set("settings", json!({ "startAtLogin": true })),
+            Act::Login if of == "yes" => self.start_at_login(true, true),
             Act::Login => self.set("settings", json!({ "loginAsked": true })),
             Act::Open => self.open_device(of.into()),
             Act::Settings => self.open = Open::Settings,
@@ -1084,8 +1089,9 @@ impl Desk {
             }
             Act::AtLogin => {
                 let on = self.known().at_login != Some(true);
-                self.set("settings", json!({ "startAtLogin": on }));
+                self.start_at_login(on, false);
             }
+            Act::CopyLine => self.copy_line(),
             Act::Icon => {
                 let on = self.known().icon != Some(true);
                 self.set("settings", json!({ "icon": on }));

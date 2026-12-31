@@ -22,6 +22,8 @@ people: DESKWEAVE_LOG
 the desktop: DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY WAYLAND_SOCKET XDG_ACTIVATION_TOKEN XDG_CACHE_HOME XDG_CONFIG_HOME
   XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_DATA_HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE XCURSOR_PATH XCURSOR_SIZE XCURSOR_THEME
   DESKTOP_STARTUP_ID
+the desktops that start only what their own settings say: HYPRLAND_CONFIG HYPRLAND_INSTANCE_SIGNATURE NIRI_CONFIG NIRI_SOCKET
+systemctl, told by us how long to wait: SYSTEMD_BUS_TIMEOUT
 the language: LC_ALL LC_CTYPE LC_MESSAGES
 Rust: RUST_BACKTRACE RUST_LIB_BACKTRACE RUST_MIN_STACK
 tokio: TOKIO_WORKER_THREADS TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE
@@ -68,6 +70,8 @@ SUITES = "TLS(?:13)?_[A-Z0-9_]+?_(?:SHA(?:256|384)?|SCSV|NULL_NULL)"
 ARGUMENTS = """
 ours: --help --json --no-wait --version
 ours, for scutil: --get
+ours, for systemctl: --quiet --user
+ours, looked for in the settings of a desktop: --autostart
 sctk-adwaita, for dbus-send: --dest --print-reply --reply-timeout
 """
 TESTS = ("MADE_UP", "deskweave-test")

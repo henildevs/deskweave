@@ -201,6 +201,11 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         }
         Act::Theme => w.known.theme = THEMES[index],
         Act::AtLogin => w.known.at_login = w.known.at_login.map(|on| !on),
+        Act::CopyLine => {
+            if let Some(it) = &mut w.known.login_line {
+                it.copied = !it.copied;
+            }
+        }
         Act::Icon => w.known.icon = w.known.icon.map(|on| !on),
         Act::Arrivals => w.known.arrivals = w.known.arrivals.map(|on| !on),
     }

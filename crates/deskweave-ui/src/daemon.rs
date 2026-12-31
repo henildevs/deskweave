@@ -370,7 +370,7 @@ fn commands(topic: &Value) -> &'static [&'static str] {
 
 /// The daemon that lies beside this program. After an update Linux calls the file of this program
 /// "deskweave-ui (deleted)", which cannot be looked up, but its folder is still the right one.
-fn beside() -> io::Result<PathBuf> {
+pub fn beside() -> io::Result<PathBuf> {
     let me = std::env::current_exe()?;
     // Windows would answer with another way to write it, and a program there cannot be deleted while it runs.
     let me = match cfg!(windows) {
