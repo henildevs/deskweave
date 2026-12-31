@@ -111,10 +111,10 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
         (device.here, device.last) = (false, "2 hours ago".into());
     }
     device.last_look = match name {
-        "screen-last" | "screen-seen" => "today at 10:38",
-        "screen-last-asks" => "yesterday at 10:38",
-        "screen-last-away" => "on Monday at 10:38",
-        "screen-last-old" => "on 12 December",
+        "screen-last" | "screen-seen" => "today from 10:38 to\u{a0}10:52",
+        "screen-last-asks" => "yesterday from 10:38 to\u{a0}10:52",
+        "screen-last-away" => "on Monday from 10:38 to\u{a0}10:52",
+        "screen-last-old" => "on 12\u{a0}December from 10:38 to\u{a0}10:52",
         _ => "",
     }
     .into();

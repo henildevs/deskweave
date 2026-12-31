@@ -250,6 +250,8 @@ fn always_begins_when_the_app_is_there() {
     hears(&peer, "end no_sign");
     let is_gone = || wait_until("its end", || status(&daemon)["now"].is_null());
     is_gone();
+    let look_for = || daemon.find_device(ID).expect("listed")["lastLookFor"].as_u64();
+    assert!(look_for().is_some_and(|seconds| seconds < 60));
 
     let before = starts(&daemon);
     asks(&peer, 2);
@@ -269,6 +271,24 @@ fn always_begins_when_the_app_is_there() {
     is_gone();
     asks(&peer, 3);
     hears(&peer, "no stopped");
+}
+
+/// The service waits for the program, and its end is the end of the look.
+#[test]
+fn a_look_has_its_end_also_if_the_service_stops() {
+    let mut daemon = with(true);
+    let peer = RawLinkPeer::connect_and_pair(&daemon, ID, "Laptop");
+    let _app = app(&daemon);
+    asks(&peer, 1);
+    answers(&daemon, ID, 1, "always");
+    is_seen(&daemon, &peer, 1);
+    wait_until("the look counts", || {
+        daemon.find_device(ID).expect("listed")["lastLook"].is_i64()
+    });
+    assert_eq!(daemon.stop().code(), Some(0));
+    let text = fs::read_to_string(daemon.trusted_path(ID)).expect("read");
+    let saved: Value = serde_json::from_str(&text).expect("JSON");
+    assert!(saved["lastLookFor"].is_u64(), "{:?}", saved["lastLook"]);
 }
 
 /// The other side was a moment faster, and the sign was still to be seen.
