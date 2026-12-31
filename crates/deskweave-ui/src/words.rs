@@ -4,7 +4,7 @@
 pub mod walk;
 
 use crate::letters::readable;
-use deskweave_core::name;
+use deskweave_core::{clock::Clock, name};
 
 pub const PROGRAM: &str = name!();
 pub const DESK: &str = "Your desk";
@@ -973,6 +973,60 @@ pub const ALWAYS: &str = "Always";
 
 pub const NEVER_ASKED: &str = "Sees this screen without asking";
 pub const ASK_FIRST: &str = "Ask first";
+/// `alone`: no row above says that it is about this screen.
+pub fn looks_now(alone: bool) -> &'static str {
+    match alone {
+        true => "Looks at this screen now",
+        false => "Looks at it now",
+    }
+}
+/// `when`: of `day_of`, or how long ago without a time zone, as there is no calendar then.
+pub fn last_looked(when: &str, alone: bool) -> String {
+    match alone {
+        true => format!("Last looked at this screen {when}"),
+        false => format!("Last looked {when}"),
+    }
+}
+/// `then`: when it began. A clock that was wrong can have put it later than now.
+pub fn day_of(then: &Clock, now: &Clock) -> String {
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let day = match now.number - then.number {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        2..=6 => format!("on {}", DAYS[then.weekday()]),
+        _ => {
+            let month = MONTHS[(then.month - 1) as usize];
+            let date = format!("on {} {month}", then.day);
+            return match then.year == now.year {
+                true => date,
+                false => format!("{date} {}", then.year),
+            };
+        }
+    };
+    format!("{day} at {}", then.time())
+}
 
 /// Why there is no picture, or none any more. `None`: whoever is here has ended it, or is not told. `shows`: it was this
 /// screen. `is_mac`: the other computer.
@@ -1304,6 +1358,42 @@ mod tests {
         }
         assert_eq!(fits.chars().count(), 60);
         assert_eq!(in_the_bar("The disk is full"), None);
+    }
+
+    #[test]
+    fn the_last_look_goes_by_the_days_of_the_calendar() {
+        // Friday, 1 January 2027.
+        let day = |number, year, month, day| Clock {
+            year,
+            month,
+            day,
+            hour: 10,
+            minute: 38,
+            number,
+        };
+        let now = day(20_819, 2027, 1, 1);
+        let then = |back: i64, year, month, day_of| day(20_819 - back, year, month, day_of);
+        let time = now.time();
+        for (then, said) in [
+            (then(0, 2027, 1, 1), format!("today at {time}")),
+            (then(1, 2026, 12, 31), format!("yesterday at {time}")),
+            (then(2, 2026, 12, 30), format!("on Wednesday at {time}")),
+            (then(6, 2026, 12, 26), format!("on Saturday at {time}")),
+            (then(7, 2026, 12, 25), "on 25 December 2026".into()),
+            (then(20_819, 1970, 1, 1), "on 1 January 1970".into()),
+            // A clock that was wrong. No line would mean that it never looked.
+            (then(-1, 2027, 1, 2), "on 2 January".into()),
+            (then(-400, 2028, 2, 5), "on 5 February 2028".into()),
+        ] {
+            assert_eq!(day_of(&then, &now), said);
+        }
+        let summer = day(20_819 + 200, 2027, 7, 20);
+        assert_eq!(day_of(&now, &summer), "on 1 January");
+        assert_eq!(last_looked("today", false), "Last looked today");
+        assert_eq!(
+            last_looked("today", true),
+            "Last looked at this screen today"
+        );
     }
 
     /// No desktop gets words that do not stand in its dialog.

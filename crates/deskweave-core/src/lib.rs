@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
+pub mod clock;
 #[cfg(all(target_os = "linux", feature = "dbus"))]
 pub mod dbus;
 pub mod ipc;

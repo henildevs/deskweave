@@ -244,6 +244,16 @@ fn on_a_low_screen_the_map_scrolls() {
 fn no_row_is_stretched() {
     let rows = std::cell::Cell::new(0);
     each(&[Theme::Light], |c| {
+        // When it last looked goes on with the row above, and is lower. Only these pages have that line, and once.
+        let has_line = [
+            "screen-last",
+            "screen-last-asks",
+            "screen-last-old",
+            "screen-leaves",
+            "screen-seen",
+            "screen-sign",
+        ];
+        let mut lower = usize::from(has_line.contains(&c.name));
         for row in c.any("LineView") {
             rows.set(rows.get() + 1);
             // A text of another device needs as many lines as it needs.
@@ -252,8 +262,13 @@ fn no_row_is_stretched() {
                 "picture" | "picture-tall" | "picture-tiny" => 240.0,
                 _ => 100.0,
             };
+            let least = match lower {
+                1 if row.size().height < 52.0 => 20.0,
+                _ => 52.0,
+            };
+            lower -= usize::from(least < 52.0);
             assert!(
-                (52.0..most).contains(&row.size().height),
+                (least..most).contains(&row.size().height),
                 "{}: a row of {}",
                 c.what,
                 row.size().height
@@ -261,6 +276,59 @@ fn no_row_is_stretched() {
         }
     });
     assert!(rows.get() > 300);
+}
+
+/// It is about the row above it: no line between them, below the words there, and no higher than it needs.
+#[test]
+fn when_it_last_looked_goes_on_with_the_row_above() {
+    for (name, said) in [
+        ("screen-last", "Last looked today at 10:38"),
+        ("screen-last-asks", "Last looked yesterday at 10:38"),
+        ("screen-seen", "Looks at it now"),
+    ] {
+        let c = open(name, Theme::Light, (1060, 1100));
+        let parts = |row: &ElementHandle, kind| {
+            let parts = row.query_descendants().match_inherits(kind).find_all();
+            parts.iter().map(Rect::of).collect::<Vec<_>>()
+        };
+        let mut rows = c.any("LineView");
+        rows.sort_by(|a, b| Rect::of(a).y.total_cmp(&Rect::of(b).y));
+        let is_it = |row: &ElementHandle| {
+            let words = row.query_descendants().match_inherits("Words").find_all();
+            words
+                .iter()
+                .any(|e| e.accessible_label().is_some_and(|text| text == said))
+        };
+        let at = rows.iter().position(is_it).expect("the line");
+        let [above, row, below] = [at - 1, at, at + 1].map(|at| Rect::of(&rows[at]));
+        assert!(near(above.bottom, row.y), "{}", c.what);
+        // The name of that row is its first text. This one has no name, which is a text of no height.
+        let [name, line] = [
+            parts(&rows[at - 1], "Words")[0],
+            parts(&rows[at], "Words")[1],
+        ];
+        assert!(near(name.x, line.x), "{}: not in line", c.what);
+        let mut inside = parts(&rows[at], "Button");
+        inside.push(line);
+        let top = inside.iter().map(|r| r.y).fold(row.bottom, f32::min);
+        let bottom = inside.iter().map(|r| r.bottom).fold(row.y, f32::max);
+        assert!(near(top, row.y), "{}: room above it", c.what);
+        assert!(near(bottom + 8.0, row.bottom), "{}: too high", c.what);
+        let shot = c.app.window().take_snapshot().unwrap();
+        let has_line = |row: &Rect| {
+            let dots = [-2.0, 0.0].map(|down| {
+                let (x, y) = (row.x + 20.0, row.y + down);
+                shot.as_slice()[y as usize * shot.width() as usize + x as usize]
+            });
+            dots[0] != dots[1]
+        };
+        assert_eq!(
+            (has_line(&row), has_line(&below)),
+            (false, true),
+            "{}",
+            c.what
+        );
+    }
 }
 
 /// Each of its pixels is one of the screen, it stands above its words, and the room for it is really there.
