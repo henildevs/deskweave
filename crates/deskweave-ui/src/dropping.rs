@@ -202,7 +202,7 @@ impl Desk {
                 0 => {}
                 n => self.say_for(w::not_from_here(n), Some(WARNED)),
             }
-            self.send(to, files, false);
+            self.send(to, files, None);
         }
     }
 }

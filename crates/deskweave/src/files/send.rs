@@ -419,8 +419,10 @@ impl Files {
                     } else {
                         // Nothing behind a folder has to wait for that disk.
                         self.set_saving(id, true);
-                        self.is_saved(&mut stream, &link).await?;
+                        let saved = self.is_saved(&mut stream, &link).await;
                         self.set_saving(id, false);
+                        self.set_unanswered(id, saved.is_err());
+                        saved?;
                     }
                 }
             }

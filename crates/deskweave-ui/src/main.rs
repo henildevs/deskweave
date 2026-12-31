@@ -195,7 +195,7 @@ struct Sent {
     files: Vec<Chosen>,
     /// The user stopped it.
     stopped: bool,
-    /// Nobody knows whether the first of `files` arrived.
+    /// Nobody knows whether the first of `files` arrived, also from an earlier try.
     unsure: bool,
 }
 
@@ -205,7 +205,7 @@ impl Sent {
         let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
         self.files.drain(..there.min(self.files.len()));
         self.number = None;
-        self.unsure = transfer["why"] == "unanswered";
+        self.unsure = transfer["unsure"] == true || self.unsure && there == 0;
         (!self.files.is_empty()).then_some(self)
     }
 }
@@ -577,10 +577,17 @@ impl Desk {
     /// Without Deskweave this window knows nothing of the others any more.
     fn lose(&mut self, away: Away) {
         for sent in std::mem::take(&mut self.sent) {
-            let number = sent.number.as_ref();
-            let transfer = number.and_then(|n| answers::transfer_of(&self.all, n));
+            let Some(number) = &sent.number else {
+                self.sent.push(sent); // it had ended before
+                continue;
+            };
+            let transfer = answers::transfer_of(&self.all, number);
             let rest = sent.rest(transfer.unwrap_or(&Value::Null));
-            self.sent.extend(rest);
+            // Since that answer one more may have arrived.
+            self.sent.extend(rest.map(|rest| Sent {
+                unsure: true,
+                ..rest
+            }));
         }
         if away != Away::Starting {
             self.opens = false;
@@ -907,10 +914,10 @@ impl Desk {
                 self.switch(ours.unwrap_or_default(), of);
             }
             Act::Choice => self.switch(id, of),
-            Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files, false)),
+            Act::Send => self.choose(w::SEND, false, |desk, files| desk.send(id, files, None)),
             Act::SendFolder => {
                 self.choose(w::SEND_FOLDER, true, |desk, files| {
-                    desk.send(id, files, false)
+                    desk.send(id, files, None)
                 });
             }
             Act::Folder => self.choose(w::RECEIVED, true, |desk, folder| {
@@ -926,7 +933,7 @@ impl Desk {
                 // Taken away, so that a second press does not send it twice.
                 if let Some(at) = self.sent.iter().position(is_it) {
                     let rest = self.sent.remove(at);
-                    self.send(rest.to, rest.files, true);
+                    self.send(rest.to, rest.files, Some(rest.unsure));
                 }
             }
             Act::Reveal | Act::Inside => {
