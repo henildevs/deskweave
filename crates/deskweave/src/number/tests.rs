@@ -289,13 +289,12 @@ fn every_kind_of_end_counts() {
         net.hold = Some(ANSWER);
         net.types(number).expect("a try");
         assert!(net.a.running.is_some(), "{what}");
+        // The new number may be the old one by chance, but never this one.
+        net.a.shown = Some(10_000);
         ends(&mut net);
         assert!(net.a.running.is_none(), "{what}");
         assert_eq!(net.a.wrong, 1, "{what}");
-        assert!(
-            net.a.shown != Some(number) || net.a.shown.is_none(),
-            "{what}: a new number"
-        );
+        assert_ne!(net.a.shown, Some(10_000), "{what}: a new number");
         // What comes late changes nothing.
         let (_, late) = net.held.pop().expect("the answer");
         net.hold = None;
