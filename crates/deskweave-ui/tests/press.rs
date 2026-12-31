@@ -1071,6 +1071,12 @@ fn a_second_click_presses_nothing_that_comes_next() {
     let kind: Then = |known| known.gone.as_mut().unwrap().press.act = Act::Undo;
     let off: Then = |known| known.paused = true;
     let on: Then = |known| known.paused = false;
+    let message: Then = |known| {
+        let mut message = known.gone.take().unwrap();
+        (message.press.act, message.press.of) = (Act::None, "".into());
+        known.bar = Some(message);
+    };
+    let off_after: Then = |known| (known.bar, known.paused) = (None, true);
     let nothing: Then = |_| ();
     for (page, before, first, then, second) in [
         (
@@ -1111,6 +1117,7 @@ fn a_second_click_presses_nothing_that_comes_next() {
             "Resume ",
         ),
         ("forgot-us-last", off, "Resume ", on, "Sight read 7 mac"),
+        ("forgot-us-last", message, "None ", off_after, "Resume "),
     ] {
         for pause in [0, 5, 100, 300] {
             let (mut known, at) = made_up::situation(page).unwrap();

@@ -15,10 +15,10 @@ component Bar inherits Rectangle {
     in property <Problem> problem;
     // With more lines the app would be too low for all the rest.
     in property <bool> brief;
-    // Its own button waits, and no other: this line can change again and again, and "Stop" has to be heard.
-    property <bool> waits;
-    changed problem => { root.waits = true; rest.restart(); }
-    rest := Timer { interval: 500ms; running: root.waits; triggered => { root.waits = false; } }
+    // Then it became another one. The second press of two was meant for the button before. Only its own button waits: this
+    // line can change again and again, and "Stop" has to be heard.
+    property <duration> since: -500ms;
+    changed problem => { root.since = animation-tick(); }
     border-radius: 12px;
     background: Look.plain.card;
     border-width: problem.text == "" ? 0px : 1px;
@@ -39,7 +39,11 @@ component Bar inherits Rectangle {
                 height: Math.min(self.preferred-height, !root.problem.ours ? 60px : root.brief ? 80px : 180px); low: self.preferred-height > self.height + 0.5px;
             }
         }
-        if root.problem.press.text != "": VerticalLayout { alignment: center; Button { once: true; waits: root.waits; press: root.problem.press; } }
+        if root.problem.press.text != "": VerticalLayout { alignment: center; Button {
+            once: true;
+            press: root.problem.press;
+            clicked => { if (animation-tick() - root.since >= 500ms) { Do.go(self.press.act, self.press.of); } }
+        } }
     }
 }
 

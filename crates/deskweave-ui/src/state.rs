@@ -419,7 +419,7 @@ pub fn view(known: &Known, open: &Open) -> View {
         view.turn += &format!(" {:?} {}", press.act, press.of);
     }
     for press in view.scene.presses.iter().filter(|_| !view.scene.waits) {
-        view.row += &press.of;
+        view.row += &format!(" {:?} {}", press.act, press.of);
     }
     view
 }
