@@ -570,6 +570,80 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    /// What the desktop gives for the next time is saved also when it comes after the end, but never brings back
+    /// what somebody has just taken away.
+    async fn a_token_that_comes_after_the_end_is_saved(t) {
+        let saved = |t: &Table| {
+            let registry = t.registry.borrow();
+            registry.trust.get(LAPTOP).expect("paired").always_sees.clone().map(|token| token.0)
+        };
+        let ways = [("closed", true), ("locked", true), ("stopped", false), ("permission", false), ("off", false)];
+        for (number, (why, stays)) in (1..).zip(ways) {
+            t.is_asked(number).await;
+            if saved(&t).is_none() {
+                t.reads(number).await;
+                drop(t.screen.answer(LAPTOP, number, &Answer::Always).expect("a question"));
+            }
+            let mut program = t.program();
+            program.hears().await;
+            program.names_its_key().await;
+            t.looks(json!({ "do": "key", "number": number, "port": 1740, "key": KEY })).await;
+            program.hears().await;
+            program.says(r#"{"say":"connected"}"#).await;
+            match why {
+                "stopped" | "permission" => drop(t.screen.not_now(LAPTOP, why)),
+                "off" => {
+                    drop(t.registry.borrow_mut().trust.forget_always());
+                    t.screen.end(why, true);
+                }
+                _ => t.screen.end(why, true),
+            }
+            sleep(ms(1)).await;
+            assert_eq!(program.hears().await["do"], "stop");
+            assert_eq!(t.stage(), "ends");
+            let new = format!("new{number}");
+            program.says(&json!({ "say": "token", "token": new }).to_string()).await;
+            program.says(r#"{"say":"ended","why":"stopped"}"#).await;
+            sleep(s(2)).await;
+            assert_eq!(saved(&t), stays.then_some(new), "{why}");
+            sleep(s(61)).await;
+        }
+    }
+}
+
+on_the_clock! {
+    /// The question of the desktop may still stand when the look is over, and whoever asked must not answer it.
+    async fn the_mouse_is_held_until_the_program_is_gone(t) {
+        t.may_always(LAPTOP);
+        for (number, (asks, leaves)) in (1..).zip([("before", true), ("after", true), ("before", false)]) {
+            t.is_asked(number).await;
+            let mut program = t.program();
+            program.hears().await;
+            program.names_its_key().await;
+            t.looks(json!({ "do": "key", "number": number, "port": 1740, "key": KEY })).await;
+            program.hears().await;
+            program.says(r#"{"say":"connected"}"#).await;
+            let question = r#"{"say":"desktop","asks":true}"#;
+            if asks == "before" {
+                program.says(question).await;
+            }
+            t.looks(json!({ "do": "end", "number": number, "why": "closed" })).await;
+            if asks == "after" {
+                program.says(question).await;
+            }
+            sleep(ms(400)).await;
+            assert_eq!((t.stage().as_str(), t.room.held.get()), ("ends", true), "{asks}");
+            if leaves {
+                program.says(r#"{"say":"ended","why":"closed"}"#).await;
+            }
+            sleep(s(2)).await;
+            assert_eq!((t.stage().as_str(), t.room.held.get()), ("none", false), "{asks} {leaves}");
+            sleep(s(61)).await;
+        }
+    }
+}
+
+on_the_clock! {
     async fn a_no_to_the_desktop_is_a_no(t) {
         let sees = |t: &Table| {
             let registry = t.registry.borrow();

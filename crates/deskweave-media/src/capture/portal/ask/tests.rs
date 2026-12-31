@@ -28,6 +28,11 @@ struct Desk {
     locks_after: Option<usize>,
     /// It gets locked while it asks. Nobody has answered then.
     locks_at_start: bool,
+    /// Its answer to the question comes a moment later (`Some(true)`), or never.
+    is_late: Option<bool>,
+    /// The look is over when this is called.
+    over_at: Option<&'static str>,
+    gone: Arc<tokio::sync::Notify>,
     has_kwin: bool,
     /// The version of GNOME.
     shell: Option<&'static str>,
@@ -66,6 +71,9 @@ impl Desk {
             Some(signal(THEM, &path, interface, "Response", &(code, results)))
         };
         let nothing = reply(&|reply| reply.build(&()));
+        if self.over_at == Some(name.as_str()) {
+            self.gone.notify_one();
+        }
         match name.as_str() {
             "Hello" => (reply(&|reply| reply.build(&":1.1")), None),
             "GetNameOwner" => (reply(&|reply| reply.build(&THEM)), None),
@@ -122,9 +130,8 @@ impl Desk {
             }
             "Start" => {
                 self.say("start");
-                if self.locks_at_start {
-                    let lock = signal(":1.3", "/a", SHIELD, "ActiveChanged", &true);
-                    return (nothing, Some(lock));
+                if self.locks_at_start && self.is_late.is_none() {
+                    return (nothing, None);
                 }
                 let size = Value::from((1280, 720));
                 let shown = Options::from([("size", size), ("mapping_id", "DP-1".into())]);
@@ -180,9 +187,25 @@ async fn desktop(desk: Desk) -> (dbus::Connection, zbus::Connection) {
             let next = std::future::poll_fn(|cx| Pin::new(&mut calls).poll_next(cx));
             let Some(Ok(call)) = next.await else { break };
             let (reply, after) = desk.answer(&call);
-            for message in reply.into_iter().chain(after) {
+            if let Some(message) = reply {
                 let _ = bus.send(&message).await;
             }
+            let is_start = call.header().member().is_some_and(|name| name == "Start");
+            if is_start && desk.locks_at_start {
+                let lock = signal(":1.3", "/a", SHIELD, "ActiveChanged", &true);
+                let _ = bus.send(&lock).await;
+            }
+            let is_late = desk.is_late.filter(|_| is_start);
+            let after = after.filter(|_| is_late != Some(false));
+            let bus = bus.clone();
+            tokio::spawn(async move {
+                if is_late.is_some() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                if let Some(message) = after {
+                    let _ = bus.send(&message).await;
+                }
+            });
         }
     };
     tokio::spawn(there);
@@ -212,12 +235,14 @@ async fn begins(
         }),
     };
     let (bus, _there) = desktop(desk.clone()).await;
-    let begun = begin(bus, &mut wish).await.map(|(session, _)| {
-        let shown = session.shown;
-        assert_eq!((session.path.as_str(), shown.node), (SESSION, 42));
-        assert_eq!(shown.logical, Some((1280, 720)));
-        assert_eq!(shown.name.as_deref(), Some("DP-1"));
-    });
+    let begun = begin(bus, &mut wish, pin!(desk.gone.notified()))
+        .await
+        .map(|(session, _)| {
+            let shown = session.shown;
+            assert_eq!((session.path.as_str(), shown.node), (SESSION, 42));
+            assert_eq!(shown.logical, Some((1280, 720)));
+            assert_eq!(shown.name.as_deref(), Some("DP-1"));
+        });
     let mut log = desk.log.lock().expect("a log").clone();
     log.retain(|one| one != "GetActive");
     (begun.map_err(|e| format!("{e:?}")), log)
@@ -330,6 +355,91 @@ async fn a_lock_while_the_desktop_asks_takes_the_question_away() {
     assert_eq!(begun, Err("Locked".into()));
     let close = format!("close {SESSION}");
     assert_eq!(log[1..], ["Asks(true)", "start", &close, "Asks(false)"]);
+}
+
+/// Until the desktop has answered, the old token is worth nothing. So the session is closed only after that, also when the look
+/// is over, or a lock comes.
+#[tokio::test]
+async fn no_yes_is_lost_when_the_look_ends_early() {
+    let select = "select, stays 2, token Some(\"old\")";
+    let close = &*format!("close {SESSION}");
+    let over = format!("NotThere({OVER:?})");
+    for (over_at, why) in [
+        (Some("SelectSources"), &*over),
+        (Some("Start"), &over),
+        (None, "Locked"),
+    ] {
+        let desk = Desk {
+            token: Some("new"),
+            is_late: Some(true),
+            over_at,
+            locks_at_start: over_at.is_none(),
+            ..Desk::default()
+        };
+        let (begun, log) = begins(desk, true, Some("old")).await;
+        assert_eq!(begun, Err(why.to_owned()));
+        let told = [select, "Asks(true)", "start", "Asks(false)"];
+        assert_eq!(log[..4], told, "{over_at:?}");
+        // No way to the pictures.
+        assert_eq!(log[4..], ["Token(\"new\")", close], "{over_at:?}");
+    }
+    // The desktop has not seen the old one yet.
+    let desk = Desk {
+        over_at: Some("CreateSession"),
+        ..Desk::default()
+    };
+    let (begun, log) = begins(desk, true, Some("old")).await;
+    assert_eq!((begun, log), (Err(over), Vec::new()));
+}
+
+/// It does not want the old token any more, and asks the person: that does not stay either. Without a token it goes at once.
+#[tokio::test]
+async fn no_question_stays_when_the_look_is_over() {
+    for (token, knows_no_token, waits) in [
+        (Some("old"), false, true),
+        (Some("old"), true, false),
+        (None, false, false),
+    ] {
+        for over_at in [Some("Start"), None] {
+            let desk = Desk {
+                is_late: Some(false),
+                knows_no_token,
+                over_at,
+                locks_at_start: over_at.is_none(),
+                ..Desk::default()
+            };
+            let begin = Instant::now();
+            let (begun, log) = begins(desk, true, token).await;
+            let took = begin.elapsed();
+            assert!(begun.is_err());
+            assert_eq!(took >= ANSWERS, waits, "{took:?} {over_at:?} {token:?}");
+            let last = ["start", &format!("close {SESSION}"), "Asks(false)"];
+            assert_eq!(log[log.len() - 3..], last);
+        }
+    }
+    // It is not even asked.
+    let desk = Desk {
+        over_at: Some("SelectSources"),
+        ..Desk::default()
+    };
+    let (begun, log) = begins(desk, true, None).await;
+    assert!(
+        begun.is_err() && !log.iter().any(|one| one == "start"),
+        "{log:?}"
+    );
+    // By then it asks a person, whose yes is not wanted any more.
+    let desk = Desk {
+        is_late: Some(false),
+        ..Desk::default()
+    };
+    let (gone, begins) = (Arc::clone(&desk.gone), begins(desk, true, Some("old")));
+    let over = async {
+        tokio::time::sleep(ANSWERS * 2).await;
+        gone.notify_one();
+        Instant::now()
+    };
+    let ((begun, _), over) = tokio::join!(begins, over);
+    assert!(begun.is_err() && over.elapsed() < ANSWERS / 2, "{over:?}");
 }
 
 #[tokio::test]

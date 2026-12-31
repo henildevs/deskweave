@@ -5,7 +5,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use deskweave_core::screen_line::{FromMedia, MAX_LINE, ToMedia};
+use deskweave_core::screen_line::{FromMedia, MAX_LINE, TIME_TO_LEAVE, ToMedia};
 use log::warn;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -17,8 +17,6 @@ use super::Screen;
 use super::start::{Process, Started};
 use crate::link::{ReadLine, read_line_limited};
 
-/// "Stop" works within a second, whatever the program does, and also on a slow computer.
-const TIME_TO_LEAVE: Duration = Duration::from_millis(700);
 /// The system ends a process that is killed at once, but not always before the call returns.
 const TIME_TO_DIE: Duration = Duration::from_secs(1);
 const LOOKS: Duration = Duration::from_millis(10);

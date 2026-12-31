@@ -3,7 +3,7 @@
 //! The end whose screen is seen. The network has a thread of its own, this one, and the pictures another one.
 
 use std::net::UdpSocket;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use deskweave_core::screen_line::FromMedia;
 use quinn::{Connection, RecvStream, SendStream};
 use tokio::sync::mpsc::{Receiver, Sender, channel};
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use crate::end::End;
 use crate::keys::Mine;
-use crate::line::{Mouth, Orders};
+use crate::line::{ANSWERS, Mouth, Orders};
 use crate::message::{FromView, Note, Pointer, part_head};
 use crate::pace::{GOOD_TIME, Network, Pace};
 use crate::tiles::{Coder, Frame, Offer, Part, Rect};
@@ -85,6 +87,9 @@ pub type Ends = Box<dyn Fn(End) + Send + Sync>;
 /// Tells the service what the desktop does: only `Desktop`, `Token` and `Steady`. It does not wait.
 pub type Says = Box<dyn Fn(FromMedia) + Send>;
 
+/// Over as soon as the session is: whoever still waits for the desktop then only takes what it gives for the next time.
+pub type Gone = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// What a source needs to begin.
 pub struct Begin {
     /// The person here has allowed it once and for all.
@@ -93,6 +98,7 @@ pub struct Begin {
     pub token: Option<String>,
     pub ends: Ends,
     pub says: Says,
+    pub gone: Gone,
 }
 
 /// Opened only when both ends know each other.
@@ -194,13 +200,15 @@ impl Shared {
     }
 }
 
-/// Says itself how it ended.
+/// Says itself how it ended. `renews`: the desktop has a saved token, and what it gives for it goes to the service also when
+/// the session is over.
 pub async fn session(
     socket: UdpSocket,
     mine: Mine,
     mut orders: Orders,
     mouth: &'static Mouth,
-    open: impl FnOnce(Ends, Says) -> Result<Box<dyn Source>, End> + Send + 'static,
+    renews: bool,
+    open: impl FnOnce(Ends, Says, Gone) -> Result<Box<dyn Source>, End> + Send + 'static,
 ) -> End {
     let peer = match orders.recv().await {
         Some(Ok(peer)) => peer,
@@ -215,13 +223,26 @@ pub async fn session(
     mouth.say(&FromMedia::Connected);
     // All streams have to stay until the goodbye has arrived. What ends too early is a mistake, and might be read first.
     let mut streams = Streams::default();
+    let (opening, opened) = oneshot::channel();
+    let open = |ends, says, gone| {
+        let _opening: oneshot::Sender<Never> = opening;
+        open(ends, says, gone)
+    };
     let end = pictures(&way, &mut view, seen, orders, mouth, open, &mut streams).await;
+    let limit = if renews { ANSWERS } else { Duration::ZERO };
+    let opened = timeout(limit, opened);
     if way.connection.close_reason().is_some() {
-        return ended(mouth, way.close(end, None).await);
+        let end = way.close(end, None).await;
+        let _ = opened.await;
+        return ended(mouth, end);
     }
-    // First the service here: a "Stop" in the desktop is more to it than the end that it hears from the other computer.
-    ended(mouth, end);
-    way.close(end, None).await
+    // First the service here: a "Stop" in the desktop is more to it than the end that it hears from the other computer. That one
+    // does not wait for our desktop.
+    let says = async {
+        let _ = opened.await;
+        ended(mouth, end);
+    };
+    tokio::join!(biased; says, way.close(end, None)).1
 }
 
 fn ended(mouth: &Mouth, end: End) -> End {
@@ -244,7 +265,7 @@ async fn pictures(
     seen: bool,
     mut orders: Orders,
     mouth: &'static Mouth,
-    open: impl FnOnce(Ends, Says) -> Result<Box<dyn Source>, End> + Send + 'static,
+    open: impl FnOnce(Ends, Says, Gone) -> Result<Box<dyn Source>, End> + Send + 'static,
     streams: &mut Streams,
 ) -> End {
     let connection = &way.connection;
@@ -267,7 +288,9 @@ async fn pictures(
             let _ = ends.try_send(end);
         });
         let says = says(mouth, parts.clone());
-        let end = open(ends, says).and_then(|source| take_pictures(source, shared, &parts));
+        let over = failed.clone();
+        let gone = Box::pin(async move { over.closed().await });
+        let end = open(ends, says, gone).and_then(|source| take_pictures(source, shared, &parts));
         let _ = failed.blocking_send(end.map_or_else(|end| end, |never| match never {}));
     });
     tokio::select! {
