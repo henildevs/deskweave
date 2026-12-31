@@ -40,6 +40,11 @@
 - A computer that comes only for a moment again and again, for example a laptop with its lid closed, is announced only the first time. After such a short
   visit, Weave says "connected" once it has stayed for three minutes.
 
+**In the app**
+
+- If the settings cannot be read, the line about it names the file to the end, also in a narrow app.
+- The names of the keys that stop the control of a computer, such as Control+Option+Command+Esc, do not break in the middle of a word any more.
+
 **On a Mac**
 
 - While you control another computer and an app comes to the front on the Mac, the Mac's pointer is hidden again when you move the mouse. Before, it
