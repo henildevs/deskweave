@@ -143,14 +143,16 @@ impl Below {
             quietly(|| self.fits(face.room(scene), scene, ground));
             self.is_shown = true;
         }
-        if !scene.has_bar {
-            clear(&self.above);
-        } else if is_all || new.contains(&bar) {
-            let alone = Scene {
-                height: bar.height,
-                ..scene.clone()
-            };
-            show(above, face, &alone, None)?;
+        if is_all || new.contains(&bar) {
+            if scene.has_bar {
+                let alone = Scene {
+                    height: bar.height,
+                    ..scene.clone()
+                };
+                show(above, face, &alone, None)?;
+            } else {
+                clear(&self.above);
+            }
         }
         Ok(())
     }
