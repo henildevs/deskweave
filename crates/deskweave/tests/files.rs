@@ -5067,6 +5067,7 @@ fn the_rest_is_sent_after_a_break() {
         (&json!(3), &json!(true), &Value::Null)
     );
     assert_eq!(done["bytesDone"], done["bytes"], "nothing counts twice");
+    assert_eq!(done["unsure"], false);
 }
 
 #[test]
@@ -5150,6 +5151,7 @@ fn a_job_that_was_stopped_there_ends() {
         (&failed["why"], &failed["filesDone"]),
         (&json!("stopped_there"), &json!(1))
     );
+    assert_eq!(failed["unsure"], false, "only a part of the second left");
     let count = other.shares().len();
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(other.shares().len(), count, "no question any more");
@@ -5479,7 +5481,177 @@ fn a_device_that_breaks_off_again_and_again_gets_nothing_more() {
         assert!(is_over || asked.elapsed() > Duration::from_millis(1500));
     }
     assert_eq!(count, 10);
-    assert_eq!(computer.transfer(id)["why"], "breaks_off");
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["why"], &failed["unsure"]),
+        (&json!("breaks_off"), &json!(false))
+    );
+}
+
+/// The device has one file, says so when it is asked, and only a part of the next one leaves.
+#[test]
+fn a_doubt_ends_when_the_file_is_there() {
+    let computer = Computer::sending(&[SHORT_PAUSE]);
+    let other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer)[..2]);
+    let mut first = other.fetch(&other.share_number(0));
+    first.read(LONG_PART);
+    drop(first);
+    let question = other.question(0);
+    assert_eq!(computer.transfer(id)["unsure"], true, "it waits");
+    let mut stream = other.fetch(&question);
+    let Incoming(tls) = &mut stream;
+    tls.conn.complete_io(&mut tls.sock).expect("handshake");
+    tls.conn.send_close_notify();
+    tls.flush().expect("it is here");
+    let is_second =
+        |p: &Packet| (p.body_i64("place"), p.body_i64("numberOfFiles")) == (Some(1), Some(1));
+    wait_until("the second", || other.shares().iter().any(is_second));
+    let second = other.shares().into_iter().find(is_second).expect("it");
+    other.fetch(&second).read(1);
+    let _stream = other.says(&other.question(1), 2);
+    computer.wait_for_failure(id);
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["filesDone"], &failed["unsure"]),
+        (&json!(1), &json!(false))
+    );
+}
+
+#[test]
+fn the_last_of_three_can_be_in_doubt() {
+    let computer = Computer::sending(&[SHORT_PAUSE]);
+    let other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer));
+    for n in 0..2 {
+        assert!(other.fetch(&other.share_number(n)).rest().1);
+    }
+    let mut third = other.fetch(&other.share_number(2));
+    third.0.read_to_end(&mut Vec::new()).expect("the end");
+    drop(third);
+    let _stream = other.says(&other.question(0), 2);
+    computer.wait_for_failure(id);
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["filesDone"], &failed["unsure"]),
+        (&json!(2), &json!(true))
+    );
+}
+
+/// Nobody waits for its answer. So there is no doubt left when the next file goes.
+#[test]
+fn a_phone_leaves_no_doubt_about_the_file_before() {
+    let computer = Computer::sending(&[SHORT_LIMIT]);
+    let phone = computer.phone(0);
+    let id = computer.send(&phone.peer.id, &three_files(&computer)[..2]);
+    assert!(phone.fetch(&phone.share_number(0)).rest().1);
+    phone.fetch(&phone.share_number(1)).read(1);
+    computer.wait_for_failure(id);
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["filesDone"], &failed["unsure"]),
+        (&json!(1), &json!(false))
+    );
+}
+
+/// It is deleted there, but not if the stop comes too late.
+#[test]
+fn a_folder_that_is_stopped_while_it_is_saved_may_be_there() {
+    let computer = Computer::sending(&[]);
+    let other = computer.one_that_asks(0);
+    let folder = computer.folder("photos", 2);
+    let id = computer.send(&other.peer.id, &[&folder]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    wait_until("only the answer is missing", || {
+        computer.transfer(id)["saving"] == true
+    });
+    assert_eq!(computer.transfer(id)["unsure"], false, "it can be stopped");
+    computer.cancel(id);
+    let stopped = computer.transfer(id);
+    assert_eq!(
+        (&stopped["state"], &stopped["unsure"]),
+        (&json!("cancelled"), &json!(true))
+    );
+}
+
+/// It had left as a whole, but the device has asked for it once more.
+#[test]
+fn what_begins_again_is_not_there_yet() {
+    for is_folder in [false, true] {
+        let computer = Computer::sending(&[SHORT_PAUSE]);
+        let other = computer.one_that_asks(0);
+        let mut path = three_files(&computer)[0].clone();
+        if is_folder {
+            let folder = computer.folder("photos", 0);
+            fs::copy(path, Path::new(&folder).join("a")).expect("copy");
+            path = folder;
+        }
+        let id = computer.send(&other.peer.id, &[&path]);
+        let mut stream = other.fetch(&other.share_number(0));
+        stream.0.read_to_end(&mut Vec::new()).expect("the end");
+        drop(stream);
+        let mut stream = other.says(&other.question(0), 1);
+        stream.read(1);
+        assert_eq!(computer.transfer(id)["saving"], false, "{is_folder}");
+        drop(stream);
+        let _stream = other.says(&other.question(1), 2);
+        computer.wait_for_failure(id);
+        assert_eq!(computer.transfer(id)["unsure"], false, "{is_folder}");
+    }
+}
+
+/// All of it has left, nobody said that it is saved, and then the job ends for one of these reasons.
+#[test]
+fn who_sends_hears_that_one_more_may_be_there() {
+    let limit = ("DESKWEAVE_FILES_REST_WAIT_MS", "1500");
+    for end in ["stopped_there", "stayed_away", "breaks_off", "changed"] {
+        for is_folder in [false, true] {
+            let limits = [SHORT_PAUSE, limit];
+            let waits = usize::from(end == "stayed_away");
+            let computer = Computer::sending(&limits[..=waits]);
+            let mut other = computer.one_that_asks(0);
+            let path = match is_folder {
+                true => computer.folder("photos", 2),
+                false => computer.file("a", b"1"),
+            };
+            let id = computer.send(&other.peer.id, &[&path]);
+            let takes_all = |mut stream: Incoming| {
+                let ended = stream.0.read_to_end(&mut Vec::new());
+                ended.expect("the end");
+                stream
+            };
+            let stream = takes_all(other.fetch(&other.share_number(0)));
+            if ["stayed_away", "changed"].contains(&end) {
+                other.hang_up();
+            }
+            drop(stream);
+            match end {
+                "stopped_there" => drop(other.says(&other.question(0), 2)),
+                "breaks_off" => {
+                    for n in 0..10 {
+                        drop(takes_all(other.says(&other.question(n), 1)));
+                    }
+                }
+                "changed" => {
+                    wait_until("it waits", || computer.transfer(id)["why"] == "away");
+                    let changed = Path::new(&path);
+                    let one_more = changed.join("one more");
+                    let changed = if is_folder { &one_more } else { changed };
+                    fs::write(changed, b"something else").expect("write");
+                    other.peer.connect_again(&computer.daemon);
+                }
+                _ => {}
+            }
+            computer.wait_for_failure(id);
+            let failed = computer.transfer(id);
+            assert_eq!(
+                (&failed["why"], &failed["filesDone"], &failed["unsure"]),
+                (&json!(end), &json!(0), &json!(true)),
+                "{is_folder}"
+            );
+        }
+    }
 }
 
 /// How a sender ends the connection after the last byte.
