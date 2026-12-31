@@ -189,6 +189,8 @@ struct Dropped {
 /// A file with its size. `None`: a folder. How much is in it, the daemon counts.
 type Chosen = (PathBuf, Option<u64>);
 
+thread_local!(static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) });
+
 fn main() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "macos")]
     without_menu()?;

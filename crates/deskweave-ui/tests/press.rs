@@ -848,7 +848,9 @@ fn every_button_says_what_it_does() {
             found.sort_by(|a, b| a.0.cmp(&b.0));
             let mut expected: Vec<_> = expected.iter().collect();
             expected.sort_by_key(|b| b.0);
-            if c.scrolls() && !c.asks() {
+            // On a small screen of the map there is no button.
+            let is_small = name.starts_with("map-") && size.0 < 700;
+            if is_small || c.scrolls() && !c.asks() {
                 let mut left: Vec<_> = found.iter().map(|f| &*f.0).collect();
                 let mut is_there = |word| {
                     left.iter()

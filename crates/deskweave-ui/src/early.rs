@@ -410,12 +410,7 @@ mod tests {
     fn one_folder_is_called_by_its_name() {
         for (name, files, folders, text) in [
             ("Holiday", 1, 1, "Holiday waiting"),
-            (
-                "Holiday photos from the lake",
-                1,
-                1,
-                "Holiday ph…he lake waiting",
-            ),
+            ("Holiday photos from the lake", 1, 1, "Holiday…lake waiting"),
             ("a.txt", 1, 0, "1 file waiting"),
             ("Holiday", 3, 1, "3 waiting"),
         ] {
@@ -491,6 +486,7 @@ mod tests {
 
     #[test]
     fn what_was_stopped_is_said_for_a_moment() {
+        on_the_clock(two());
         for (files, unsure, how) in [
             ([1, 3], false, "1 of 3 arrived"),
             ([0, 3], false, "Nothing arrived"),
@@ -501,7 +497,7 @@ mod tests {
             let mut desk = two();
             ours(&mut desk, 6, "b", &["x", "y"]);
             ours(&mut desk, 7, "b", &["a", "b", "c"][..files[1] as usize]);
-            on_the_clock(desk);
+            DESK.set(Some(desk));
             let mut stopped = job(7, "out", "b", "cancelled", files);
             stopped["unsure"] = json!(unsure);
             let failed = job(6, "out", "b", "failed", [1, 2]);
@@ -632,6 +628,7 @@ mod tests {
         for why in ["broken_off", "no_answer"] {
             let failed = with_why(job(7, "in", "b", "failed", [0, 1]), why);
             let mut desk = two();
+            desk.all["files"] = Value::Null;
             hear(&mut desk, &[&failed]);
             assert!(desk.known().early.is_empty(), "the app was opened later");
             let mut desk = two();
@@ -645,7 +642,7 @@ mod tests {
                 "incomplete"
             })
             .expect("words");
-            assert!(early.why.starts_with(title));
+            assert!(early.why.starts_with(title), "{}", early.why);
         }
     }
 }

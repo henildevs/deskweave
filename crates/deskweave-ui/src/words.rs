@@ -273,7 +273,7 @@ pub const STOPPED: &str = "Stopped";
 pub fn waiting(name: &str, files: u64, folders: u64) -> String {
     match (files, folders) {
         (1, 0) => "1 file waiting".into(),
-        (1, _) => format!("\u{2068}{}\u{2069} waiting", cut(shown(name), 10, 7)),
+        (1, _) => format!("\u{2068}{}\u{2069} waiting", cut(shown(name), 7, 4)),
         (n, 0) => format!("{n} files waiting"),
         (n, _) => format!("{n} waiting"),
     }

@@ -1486,6 +1486,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                         "back-1",
                         "forget",
                         "screen-sign",
+                        "map-not-finished",
+                        "map-files-wait",
                     ]
                     .contains(situation)
                 {

@@ -334,8 +334,8 @@ pub struct View {
     pub notes: Vec<Press>,
     /// Somebody stands below this computer, where that line would be.
     pub is_under: bool,
-    /// Who stands above this computer has two lines below its name.
-    pub is_long: bool,
+    /// Who stands above this computer, and who below it, has a second line below its name.
+    pub is_long: [bool; 2],
     /// What the button for one more computer says while one looks for this one. Empty: only its sign.
     pub offer: String,
     /// Nothing else on Your desk is as important.
@@ -372,10 +372,10 @@ pub fn view(known: &Known, open: &Open) -> View {
         (view.note, view.notes) = bottom(&known.note);
     }
     view.is_under = known.devices.iter().any(|d| d.place == Place::Below);
-    view.is_long = view
-        .devices
-        .iter()
-        .any(|d| d.place == Place::Above && !d.more.is_empty());
+    view.is_long = [Place::Above, Place::Below].map(|place| {
+        let mut devices = view.devices.iter();
+        devices.any(|d| d.place == place && !d.more.is_empty())
+    });
     view.offer = match &known.looking[..] {
         [] => String::new(),
         [name] if name.chars().count() < 16 => w::connect(name),

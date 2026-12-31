@@ -196,7 +196,7 @@ mod tests {
         desk.hears("files", files);
         let early = &desk.known().early[0];
         assert!(early.why.starts_with("It was refused there"));
-        assert_eq!(early.press.text, w::SEND_AGAIN);
+        assert_eq!(early.lines[0], w::NOT_FINISHED);
     }
 
     #[test]
@@ -220,7 +220,8 @@ mod tests {
             let known = ask(Desk::known);
             let part = view(&known, &Open::Device(of.into())).right;
             [part.arrived, part.received].map(|lines| {
-                let names = lines.iter().map(|line| line.name.to_string());
+                let files = lines.iter().filter(|line| line.press.act != Act::None);
+                let names = files.map(|line| line.name.to_string());
                 names.collect::<Vec<_>>().join(" ")
             })
         };

@@ -11,9 +11,9 @@ component Glass inherits Rectangle {
     // From here to the next one beside it, and to the one below: the ribbon goes on across the gap.
     in property <length> across;
     in property <length> down;
-    // On a smaller screen it is only on the page.
-    property <bool> has-press: device.press.text != "" && height >= 46px && width >= (device.press.act == Act.stop ? 70px : 106px);
-    property <length> tall: height < 90px ? 22px : 27px;
+    // On a smaller screen it is only on the page. Once that is open the button is there, too, and one is enough.
+    property <bool> has-press: device.press.text != "" && !device.open && root.height >= 46px && root.width >= (device.press.act == Act.stop ? 70px : 106px);
+    property <length> tall: root.height < 90px ? 22px : 27px;
     property <bool> phone: device.runs == Course.phone;
     property <float> wide: phone ? 150 : 265;
     property <float> high: phone ? 300 : 163;
@@ -232,7 +232,8 @@ component Standing inherits Rectangle {
         }
         more := Words {
             y: line.height;
-            width: Math.min(self.preferred-width, root.width + root.gap);
+            // Nothing stands beside it there.
+            width: Math.min(self.preferred-width, root.width + 2 * root.gap + 12px);
             text: root.aimed || root.device.moving ? "" : root.device.more;
             font-size: root.small;
             ink: Look.plain.second;
@@ -317,21 +318,22 @@ export component Map inherits Rectangle {
     in property <[Press]> notes;
     // Somebody stands below this computer.
     in property <bool> is-under;
-    // Who stands above it has a second line there, and the others stand a little lower.
-    in property <bool> is-long;
+    // Who stands above or below this computer has a second line there, which needs more room. Beside it there is enough.
+    in property <bool> long-above;
+    in property <bool> long-below;
     in property <length> m;
     in property <bool> narrow;
 
     // Every size hangs on this one, so the map fits any window: three screens, each with its name and a line below it.
     // The line at the bottom needs room of its own only where something can stand behind it.
     property <bool> is-full: narrow && root.height < 520px;
-    property <length> room: root.height - below.height - (note != "" && (is-full || is-under) ? asks.height + 24px : 0px);
+    property <length> room: root.height - below.height - (note != "" && (is-full || is-under) ? asks.height + 24px : 0px) - (long-below ? 16px : 0px);
     property <length> wide: root.width - 2 * m;
     property <length> loose: narrow ? 14px : m < 28px ? 22px : 30px;
     property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - 3 * words - lower - 9px) / 315px, narrow ? 9 : 1.4));
     property <length> screen: 168px * u;
     property <length> words: narrow ? 48px : 52px;
-    property <length> lower: is-long ? 9px : 0px;
+    property <length> lower: long-above ? 16px : 0px;
     // If the row almost fills the width, it ends exactly on the margins. In a low narrow window the names need room.
     property <length> full: (wide - 3 * screen) / 2;
     // The screens of a low window are small, and the line below this computer needs more than one of them.

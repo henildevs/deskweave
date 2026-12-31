@@ -66,8 +66,10 @@
 
 **Files**
 
-- When sending ends early and nobody can say whether a file is there, the app says "This may be missing there", and the pop-up
+- When sending ends early and nobody can say whether a file is there, the app says "It may be missing", and the pop-up
   "Not sure if 1 file arrived".
+- The map shows files that wait or did not all arrive below their computer: "Disconnected", "Not finished" or "Stopped", with
+  how many are there. "Stop", "Send the rest" or "Send again" is on its screen. The reason is on its page.
 
 **On a weak Wi-Fi**
 
