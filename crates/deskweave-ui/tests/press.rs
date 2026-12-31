@@ -448,6 +448,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("map-arrived", &[]),
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
+    ("forgot-us", &[("OK", "Sight read 7 mac")]),
+    ("forgot-us-last", &[("OK", "Sight read 7 mac")]),
     (
         "screen",
         &[
@@ -996,6 +998,73 @@ fn who_sees_this_screen_stays_in_view() {
                 "{}: it is not drawn",
                 c.what
             );
+        }
+    }
+}
+
+/// What takes the place of a button in the line on top is not pressed by the second click of a double click.
+#[test]
+fn a_second_click_presses_nothing_that_comes_next() {
+    type Then = fn(&mut Known);
+    let next: Then = |known| {
+        let note = known.gone.as_mut().unwrap();
+        note.press.of = "read 8 think".into();
+    };
+    let off: Then = |known| known.paused = true;
+    let on: Then = |known| known.paused = false;
+    let nothing: Then = |_| ();
+    for (page, before, first, then, second) in [
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            next,
+            "Sight read 8 think",
+        ),
+        ("forgot-us", nothing, "Sight read 7 mac", off, "Resume "),
+        ("forgot-us", off, "Resume ", on, "Sight read 7 mac"),
+        (
+            "forgot-us-last",
+            nothing,
+            "Sight read 7 mac",
+            next,
+            "Sight read 8 think",
+        ),
+        (
+            "forgot-us-last",
+            nothing,
+            "Sight read 7 mac",
+            off,
+            "Resume ",
+        ),
+        ("forgot-us-last", off, "Resume ", on, "Sight read 7 mac"),
+    ] {
+        for pause in [5, 100, 300] {
+            let (mut known, at) = made_up::situation(page).unwrap();
+            before(&mut known);
+            let c = open_this(page, &known, &at, Theme::Light, HIGH);
+            let button = |label: &str| {
+                let all = c.buttons();
+                let (_, at) = all.iter().find(|(text, _)| text == label).expect(label);
+                at.middle()
+            };
+            let label = |heard: &str| {
+                if heard == "Resume " {
+                    "Turn on again"
+                } else {
+                    "OK"
+                }
+            };
+            assert_eq!(c.press(button(label(first))), [first], "{page}");
+            then(&mut known);
+            show(&c.app, view(&known, &at));
+            mock_elapsed_time(Duration::from_millis(pause));
+            assert!(
+                c.press(button(label(second))).is_empty(),
+                "{page}, {pause} ms: {second}"
+            );
+            mock_elapsed_time(Duration::from_millis(600));
+            assert_eq!(c.press(button(label(second))), [second], "{page}");
         }
     }
 }

@@ -91,6 +91,8 @@ pub struct Known {
     pub leaves: bool,
     /// What this window can still take back.
     pub undo: Option<Undo>,
+    /// A computer that had looked at this screen ended the pair. It stays until somebody has read it.
+    pub gone: Option<Problem>,
     /// Something about all of it is wrong. It wins over everything else that wants to stand there.
     pub bar: Option<Problem>,
 }
@@ -378,6 +380,9 @@ pub fn view(known: &Known, open: &Open) -> View {
     {
         view.turn += &format!(" {:?} {}", press.act, press.of);
     }
+    // Whoever presses "OK" twice does not press what stands there next.
+    let bar = &view.bar;
+    view.row = format!("{:?} {} {}", bar.press.act, bar.press.of, bar.text);
     for press in view.scene.presses.iter().filter(|_| !view.scene.waits) {
         view.row += &press.of;
     }
@@ -407,15 +412,21 @@ fn bottom(note: &Note) -> (String, Vec<Press>) {
 fn over(known: &Known, step: Step) -> Scene {
     let mut scene = scene(known, step);
     let is_off = known.paused && known.bar.is_none();
+    let line = known.bar();
+    // A pair that is being made goes first. The note is there again after it.
+    let is_note = known.is_note(&line) && matches!(step, Step::Open | Step::Nothing);
     // The first page itself says why nothing runs, and the one without a network says that.
-    if step == Step::First || known.bar.is_none() && !is_off {
+    if step == Step::First || known.bar.is_none() && !is_off && !is_note {
         return scene;
     }
-    let line = known.bar();
     let is_main = !line.press.text.is_empty();
     // While files move, the button is not there, and the page stays as it is. UPDATED never has one.
     let is_whole = is_main || line.text == w::UPDATED;
-    let own = is_whole.then(|| w::on_a_page(&line.text)).flatten();
+    let own = if is_note {
+        Some((w::WAS_REMOVED, line.text.to_string()))
+    } else {
+        is_whole.then(|| w::on_a_page(&line.text)).flatten()
+    };
     if let Some((title, text)) = own {
         (scene.title, scene.text) = (title.into(), text);
         if is_main {
@@ -581,8 +592,12 @@ impl Known {
             }
             _ if self.paused => problem("", w::IS_OFF, press(w::ON_AGAIN, Act::Resume)),
             _ if self.no_network => problem("", w::NO_NETWORK, Press::default()),
-            _ => Problem::default(),
+            // What is wrong now goes first. This waits.
+            _ => self.gone.clone().unwrap_or_default(),
         }
+    }
+    fn is_note(&self, line: &Problem) -> bool {
+        self.gone.as_ref() == Some(line)
     }
     fn is_here(&self, device: &Device) -> bool {
         device.here && !self.paused
@@ -1823,6 +1838,44 @@ mod tests {
         assert_eq!(view(&known, &Open::Settings).right.said.text, "");
     }
 
+    /// What is wrong now goes first, and the note is there as soon as that is over.
+    #[test]
+    fn a_note_waits_until_all_else_is_said() {
+        type Set = fn(&mut Known, bool);
+        let mut known = known();
+        known.gone = Some(problem("", "It looked.", press(w::OK, Act::Sight)));
+        let bar = |known: &Known| view(known, &Open::Map).bar.text;
+        let title = |known: &Known, step| view(known, &Open::Pair(step)).scene.title;
+        let wrong: [(Set, &str); 3] = [
+            (|known, is| known.paused = is, w::IS_OFF),
+            (|known, is| known.no_network = is, w::NO_NETWORK),
+            (
+                |known, is| known.bar = is.then(|| problem("", w::NOT_COPIED, Press::default())),
+                w::NOT_COPIED,
+            ),
+        ];
+        for (set, says) in wrong {
+            set(&mut known, true);
+            assert_eq!(bar(&known), says);
+            assert_ne!(title(&known, Step::Open), w::WAS_REMOVED, "{says}");
+            set(&mut known, false);
+            assert_eq!(bar(&known), "It looked.", "after {says}");
+            for step in [Step::Open, Step::Nothing] {
+                assert_eq!(title(&known, step), w::WAS_REMOVED, "after {says}");
+            }
+        }
+        // It comes between nobody who is just making a pair.
+        for step in [
+            Step::First,
+            Step::Code,
+            Step::Many,
+            Step::Address,
+            Step::Gone,
+        ] {
+            assert_ne!(title(&known, step), w::WAS_REMOVED, "{step:?}");
+        }
+    }
+
     #[test]
     fn what_can_be_undone_stays_while_all_is_off() {
         let mut known = known();
@@ -1841,6 +1894,7 @@ mod tests {
         known.ready = None;
         let gone = known.devices.pop().unwrap();
         known.undo = Some(Undo::Forgot(Box::new(gone)));
+        known.gone = Some(problem("", "It looked.", press(w::OK, Act::Sight)));
         assert_eq!(view(&known, &Open::Map).bar.press.act, Act::Undo);
         known.undo = Some(Undo::Moved("moved".into(), vec![]));
         assert_eq!(view(&known, &Open::Edit("mac".into())).said, "moved");

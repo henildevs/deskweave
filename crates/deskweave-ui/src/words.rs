@@ -526,7 +526,13 @@ pub const NO_MOUSE_WHY: &str =
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
 
 pub fn forgot_us(it: &str) -> String {
-    format!("{} does not know this computer any more.", start(&the(it)))
+    format!("{} removed this computer.", start(&the(it)))
+}
+/// Above the note on the page of connecting.
+pub const WAS_REMOVED: &str = "This computer was removed";
+/// `when`: from [`day_of`].
+pub fn forgot_us_after(it: &str, when: &str) -> String {
+    format!("{} It last looked at this screen {when}.", forgot_us(it))
 }
 /// What the daemon says in one word (`why`): what, and what can be done.
 #[expect(

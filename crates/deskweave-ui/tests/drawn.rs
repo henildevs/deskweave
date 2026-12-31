@@ -332,6 +332,52 @@ fn the_longest_last_look_is_whole() {
     }
 }
 
+/// Who ended the pair and when it had looked: all of it can be read, and "OK" is there. Only the smallest app has no room for
+/// the longest one.
+#[test]
+fn the_longest_note_is_whole() {
+    let longest =
+        "from 30\u{a0}September 2026 at 11:38\u{a0}PM to\u{a0}1\u{a0}October 2026 at 12:22\u{a0}AM";
+    let name = "W".repeat(32);
+    let (short, today) = ("MacBook", "today from 10:38 to\u{a0}10:52");
+    // On Your desk, and where the app opens when nobody is paired any more.
+    for (page, it, when) in [
+        ("forgot-us", short, today),
+        ("forgot-us", &name, longest),
+        ("forgot-us-last", short, today),
+        ("forgot-us-last", &name, longest),
+    ] {
+        let (mut known, open) = made_up::situation(page).unwrap();
+        let says = words::forgot_us_after(it, when);
+        known.gone.as_mut().unwrap().text = (&*says).into();
+        for theme in [Theme::Light, Theme::Dark] {
+            for size in SIZES.into_iter().chain([(420, 640), (1060, 640)]) {
+                let mut c = open_this(page, &known, &open, theme, size);
+                c.what += &format!(" of {it}");
+                c.nothing_leaves();
+                c.texts_are_whole(|_| false);
+                let texts = c.texts();
+                let how = |says: &str| {
+                    let is_it =
+                        |text: &str| text.replace('\u{a0}', " ") == says.replace('\u{a0}', " ");
+                    let (_, e) = texts.iter().find(|(text, _)| is_it(text)).expect(says);
+                    e.accessible_description().unwrap()
+                };
+                let has_room = size != (380, 480) || when != longest || page != "forgot-us";
+                assert_eq!(how(&says).contains("low"), !has_room, "{}", c.what);
+                how("OK");
+                if let Some(folder) = std::env::var_os("PICTURES")
+                    && size.1 == 640
+                {
+                    let file = format!("{page}-{}-{theme:?}-{}.png", it.len(), size.0);
+                    let file = std::path::Path::new(&folder).join(file);
+                    made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
+                }
+            }
+        }
+    }
+}
+
 /// Drawn as if the line ended there by hand, it is the same picture.
 #[test]
 fn a_time_is_never_torn_apart() {
@@ -582,8 +628,10 @@ fn all_screens_have_one_size_and_stand_in_lines() {
         assert_eq!(!screens.is_empty(), shown, "{}", c.what);
         let Some(one) = screens.first() else { return };
         let (w, h) = (one.right - one.x, one.bottom - one.y);
+        // The note needs three lines in the smallest app.
+        let least = if c.name == "forgot-us" { 50.0 } else { 55.0 };
         assert!(
-            (w / h - 1.6).abs() < 0.02 && w > 55.0,
+            (w / h - 1.6).abs() < 0.02 && w > least,
             "{}: {w} by {h}",
             c.what
         );

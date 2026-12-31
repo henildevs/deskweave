@@ -359,6 +359,8 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   Days are those of the calendar here: today, yesterday, the name of the day up to 6 days back, then the date. Both times stand there, "from 10:38 to 10:52", or one if they are the same minute.
   Over midnight each has its day: "from yesterday at 23:50 to today at 00:20". A time that lies ahead, from a clock that was wrong, is shown as a date and never
   hidden. Without a time zone: "3 hours ago". The words are made when the page is drawn, so they need no timer; a page that nobody touches can say "today" for a while after midnight.
+  If the other computer ends the pair and had looked at this screen, a note stays: name, start and length, as `trusted/<ID>.gone`, for each computer one. The app says
+  "The MacBook removed this computer. It last looked at this screen today from 10:38 to 10:52." until somebody presses OK, which deletes the file. It stands on Your desk and where the app opens when nobody is paired. What is wrong now goes first, and so does a pair that is being made; then the note is there again. It stays when the same computer pairs again, and gives it no right. Whoever is forgotten here leaves none.
   This time and the one in the sign are written as the person here writes times: `LC_TIME` on Linux, the settings of Windows and of macOS.
 
 ## Budgets

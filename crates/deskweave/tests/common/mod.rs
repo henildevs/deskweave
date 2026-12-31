@@ -741,6 +741,8 @@ pub fn capabilities() -> Capabilities {
         last_look: None,
         #[cfg(feature = "screen")]
         last_look_for: None,
+        #[cfg(feature = "screen")]
+        last_look_name: None,
     };
     // It plays an older program, which pairs by `kdeconnect.pair`.
     let mut lists = features::Features::default().capabilities(Some(&device));
@@ -838,6 +840,8 @@ pub fn save_device(
         last_look: None,
         #[cfg(feature = "screen")]
         last_look_for: None,
+        #[cfg(feature = "screen")]
+        last_look_name: None,
     };
     trust.keep(device).wait().expect("save");
     device_id

@@ -342,7 +342,7 @@ in says so; `front` and `screen` are unknown then. Where something is changed bu
 | `status` | | this computer, its addresses, and what runs |
 | `shutdown` | | ends the daemon: `stopping` |
 | `watch` | [`window`] | tells of changes, see above |
-| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`; `ready` for those that know the number), `paused`, and `number`: `null` while the page is closed, else `shows`, `wrong`, `stopped`, `from` |
+| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`; `ready` for those that know the number), `paused`, and `number`: `null` while the page is closed, else `shows`, `wrong`, `stopped`, `from`. With the feature `screen` also `gone`, a note for each computer that had looked at this screen and ended the pair: `id`, `name`, `lastLook`, `lastLookFor` |
 | `number` | `do`: `open` [`show`], `close`, `show`, `new`, `aside` `id`, `type` `id` `number` | the page for the number, open for as long as the connection that opened it lives, which then has no time limit. `type` goes on a connection of its own, not on the one that holds the page, so that the end of the page ends the try; it answers when its one try is over: `paired`, or refused with `why` `wrong`, `busy`, `gone`, `closed`, `stopped` or `not_saved` |
 | `connect` | `address`, with the port | calls it: `connected`, `id` |
 | `refresh` | | looks for devices: `announced`, to how many addresses |
@@ -364,7 +364,7 @@ in says so; `front` and `screen` are unknown then. Where something is changed bu
 | `send` | `id`, [`paths`], [`urls`], [`wait`] | `transfer`, its number. `wait`: true if the program says how it ends, false if it hears nothing of it. Else a pop-up does, unless the app is in front |
 | `front` | `on` | whether the app is in front. Then no pop-up says what became of files |
 | `notifications` | nothing or one of `peek`, `dismiss`, `action`, `reply` | the list (`status` in `notify/mod.rs`) |
-| `screen` | nothing or `do`: `ask` (`id`, `scale`, `dark`, `words`), `shown`, `once`, `always`, `no`, `close` (each with `id` and `number`; `close` ends what this computer sees), `stop` (`id`: that one sees this screen no longer), or `forget` (`id`) | who sees this screen, or whose screen this computer sees (`ScreenStatus` in `deskweave-core/src/ipc.rs`). Only with the feature `screen`, and only the app uses it |
+| `screen` | nothing or `do`: `ask` (`id`, `scale`, `dark`, `words`), `shown`, `once`, `always`, `no`, `close` (each with `id` and `number`; `close` ends what this computer sees), `stop` (`id`: that one sees this screen no longer), `forget` (`id`), or `read` (`id`, and `number` is the `lastLook` of the note: it is deleted) | who sees this screen, or whose screen this computer sees (`ScreenStatus` in `deskweave-core/src/ipc.rs`). Only with the feature `screen`, and only the app uses it |
 
 **`setup` in `devices`** is null, or how it stands with choosing for both, all seen from the computer that answers:
 

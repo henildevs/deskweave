@@ -1069,6 +1069,8 @@ impl Registry {
                             last_look: None,
                             #[cfg(feature = "screen")]
                             last_look_for: None,
+                            #[cfg(feature = "screen")]
+                            last_look_name: None,
                         };
                         let number = self.next_link_id; // each is used once
                         self.next_link_id += 1;
@@ -1220,6 +1222,10 @@ impl Registry {
                     ),
                     None => return,
                 };
+                #[cfg(feature = "screen")]
+                if effects.contains(&PairEffect::RemoveTrust) {
+                    self.trust.ended_there(device_id);
+                }
                 self.apply_effects(device_id, effects);
             }
             kind if kind.starts_with(number::PREFIX) => {
@@ -2251,6 +2257,8 @@ mod tests {
             last_look: None,
             #[cfg(feature = "screen")]
             last_look_for: None,
+            #[cfg(feature = "screen")]
+            last_look_name: None,
         };
         trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());

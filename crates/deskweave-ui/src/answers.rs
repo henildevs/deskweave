@@ -760,6 +760,11 @@ fn last_look(at: &Value, seconds: &Value, now: u64, calendar: fn(i64) -> Option<
     }
 }
 
+/// Whether a note says that it ended the pair.
+pub fn is_noted(all: &Value, id: &str) -> bool {
+    list(&all["devices"]["gone"]).any(|it| it["id"] == id)
+}
+
 /// `now`: the seconds since 1970.
 #[expect(
     clippy::too_many_lines,
@@ -880,6 +885,17 @@ pub fn known(all: &Value, now: u64) -> Known {
             let names = ids.iter().map(|id| name(entry(all, &text(id))));
             names.collect()
         }),
+        gone: list(&all["devices"]["gone"]).next().map(|it| {
+            let when = last_look(&it["lastLook"], &it["lastLookFor"], now, Clock::at);
+            let of = format!("read {} {}", it["lastLook"], text(&it["id"]));
+            Problem {
+                text: w::forgot_us_after(&name(it), &when).into(),
+                press: press(w::OK, Act::Sight, &of),
+                // A long name takes none of it away.
+                ours: true,
+                ..Problem::default()
+            }
+        }),
         no_network: no_network && !paired.is_empty(),
         pointer: match kvm["state"].as_str() {
             Some("driving") => text(&kvm["device"]),
@@ -936,6 +952,41 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_766_100_000;
+
+    #[test]
+    fn a_note_is_there_until_it_is_read() {
+        let note = |id: &str, name: &str, seconds: Value| json!({ "id": id, "name": name, "lastLook": NOW, "lastLookFor": seconds });
+        let notes = [
+            note("mac", "MacBook", json!(840)),
+            note("b", "nobody", Value::Null),
+        ];
+        let mut all = json!({ "devices": { "devices": [], "gone": notes } });
+        let shown = known(&all, NOW).gone.expect("a note");
+        let says = w::forgot_us_after("MacBook", "today from ").replace("from .", "from ");
+        assert!(shown.text.starts_with(&says), "{}", shown.text);
+        assert_eq!(
+            (&*shown.press.text, &*shown.press.of),
+            (w::OK, &*format!("read {NOW} mac"))
+        );
+        assert!(
+            shown.ours
+                && shown.press.act == Act::Sight
+                && is_noted(&all, "b")
+                && !is_noted(&all, "c")
+        );
+
+        all["devices"]["gone"] = json!([note("b", "nobody", Value::Null)]);
+        let shown = known(&all, NOW).gone.expect("the next note").text;
+        let name = w::forgot_us(&format!("{} nobody", w::COMPUTER));
+        assert!(
+            shown.starts_with(&name) && shown.contains("this screen today at "),
+            "{shown}"
+        );
+        for none in [Value::Null, json!([])] {
+            all["devices"]["gone"] = none;
+            assert!(known(&all, NOW).gone.is_none() && !is_noted(&all, "b"));
+        }
+    }
 
     #[test]
     fn the_last_look_is_seen_from_now() {
