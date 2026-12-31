@@ -706,8 +706,12 @@ fn who_was_put_aside_comes_back_when_somebody_wants_it() {
             assert_eq!(net.b.is_ready(A), Some(false), "not by itself");
 
             assert!(net.a.back("somebody").is_empty());
+            let before = (net.a.shown, net.a.pressed);
             let fx = net.a.back(B);
             net.by_a(fx);
+            if i != 1 {
+                assert_eq!((net.a.shown, net.a.pressed), before, "{i} {pressed}");
+            }
             assert!(net.a.back(B).is_empty(), "once");
             assert_eq!(net.a.view()["aside"].as_array().map(Vec::len), Some(0));
             assert_eq!(
@@ -724,6 +728,27 @@ fn who_was_put_aside_comes_back_when_somebody_wants_it() {
             assert_eq!(net.b.peers[0].typed_wrong, u8::from(i != 2), "{i}");
         }
     }
+}
+
+/// Also while it is away: then it is there with its next link.
+#[test]
+fn who_comes_back_while_it_is_away_is_there_with_its_next_link() {
+    let mut net = Net::new();
+    let fx = net.a.aside(B, net.now);
+    net.by_a(fx);
+    let fx = net.a.unlinked(B, net.now);
+    net.by_a(fx);
+    let fx = net.b.unlinked(A, net.now);
+    net.by_b(fx);
+    assert!(net.a.back(B).is_empty());
+    let fx = net.a.linked(B, false);
+    net.by_a(fx);
+    let fx = net.b.linked(A, false);
+    net.by_b(fx);
+    assert_eq!(
+        (net.a.is_ready(B), net.b.is_ready(A)),
+        (Some(true), Some(true))
+    );
 }
 
 /// Three wrong ones here, or typed here: "Not this one" and back is no way round it, nor round the 10 minutes.
