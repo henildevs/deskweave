@@ -121,7 +121,7 @@ impl Desk {
                         // It is not new. What else ended early is offered after it.
                         let others = desk.sent.iter_mut();
                         let others = others.filter(|it| it.to == sent.to && !it.is_stopped);
-                        others.for_each(|it| it.ended = Some(Instant::now()));
+                        others.for_each(|it| it.ended = it.ended.map(|_| Instant::now()));
                     }
                     sent.number = Some(answer["transfer"].clone());
                     desk.sent.push(sent);
