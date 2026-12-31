@@ -77,7 +77,7 @@ impl Desk {
                 // Not always the first one: of the next files some can be here already.
                 let is_it = |line: &mut Line| line.press.of == came.path.as_str();
                 device.arrived = device.received.extract_if(.., is_it).collect();
-                device.came = w::arrived(came.files, came.folders);
+                device.came = w::arrived(came.files, came.folders, true);
             }
         }
         for busy in self.busy.iter().filter(|b| b.until.is_none()) {

@@ -3,6 +3,7 @@
 import importlib
 import os
 import subprocess
+import sys
 import time
 
 from desktop_test import check, comes, run, start, wait
@@ -12,6 +13,15 @@ from screen_test import begins, pointer_before_a_pause, screen, without_pipewire
 gnome = importlib.import_module("gnome-desktop-test")
 js, windows = gnome.js, gnome.windows
 DISPLAYS = "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig"
+
+
+COVER = """import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+window = Gtk.Window(title="cover")
+window.fullscreen()
+window.present()
+GLib.MainLoop().run()"""
 
 
 def rectangle(x, y, width, height):
@@ -106,10 +116,12 @@ def main():
         look.gone()
 
     def hide(how):
-        does = {"workspace": "w.change_workspace_by_index(1, true)", "minimised": "w.minimize()",
-                None: "w.unminimize(); w.change_workspace_by_index(0, true)"}[how]
-        js("(() => { const w = global.get_window_actors().map(a => a.meta_window).find(w => w.title === 'Shown - Weave'); "
-           + does + "; return 1; })()")
+        if how == "covered":
+            start("cover", [sys.executable, "-c", COVER], GDK_BACKEND="wayland")
+            wait("the cover", lambda: any(w[0] == "cover" and w[3] >= gnome.WIDTH for w in windows()))
+        title, does = {"workspace": ("Shown - Weave", "w.change_workspace_by_index(1, true)"), "minimised": ("Shown - Weave", "w.minimize()"),
+                       "covered": ("cover", "w.make_above()"), None: ("Shown - Weave", "w.unminimize(); w.change_workspace_by_index(0, true)")}[how]
+        js(f"(() => {{ const w = global.get_window_actors().map(a => a.meta_window).find(w => w.title === '{title}'); {does}; return 1; }})()")
 
     two_computers(answer, rectangle, sign, stop, gnome.lock if gnome.VERSION >= 51 else None, hide)
     without_pipewire(token, sign)

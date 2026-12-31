@@ -300,15 +300,19 @@ pub fn in_doubt(done: u64, files: u64, stopped: bool) -> &'static str {
 pub fn may_come(files: u64) -> String {
     format!("{files} may still come")
 }
-/// `folders`: how many of them are folders.
-pub fn arrived(files: u64, folders: u64) -> String {
-    match (files, folders) {
-        (1, 0) => "1 file arrived".into(),
-        (1, _) => "1 folder arrived".into(),
-        (n, 0) => format!("{n} files arrived"),
-        (n, folders) if n == folders => format!("{n} folders arrived"),
-        (n, _) => format!("{n} arrived"),
-    }
+/// `folders`: how many of them are folders. `is_there`: as in [`so_far`].
+pub fn arrived(files: u64, folders: u64, is_there: bool) -> String {
+    let what = match (files, folders) {
+        (1, 0) => " file",
+        (1, _) => " folder",
+        (_, 0) => " files",
+        _ if files == folders => " folders",
+        _ => "",
+    };
+    format!(
+        "{files}{what} {}",
+        if is_there { "arrived" } else { "sent" }
+    )
 }
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
@@ -345,10 +349,9 @@ pub fn left(seconds: u64) -> String {
 pub fn cannot_read(name: &str) -> String {
     format!("{} cannot be read", file(name))
 }
-/// `arrived`: the other device has said so. `skipped`: what is in a folder, but cannot be sent.
+/// `arrived`: the other device has said so. `skipped`: what is in a folder, but cannot be sent. At least one.
 pub fn sent_to(it: &str, arrived: bool, skipped: u64) -> String {
     let but = match skipped {
-        0 => String::new(),
         1 => " 1 item in it was not sent, such as a link.".into(),
         _ => format!(" {skipped} items in it were not sent, such as links."),
     };

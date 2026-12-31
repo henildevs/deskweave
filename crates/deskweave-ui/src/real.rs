@@ -492,9 +492,8 @@ fn one() {
         choose(&["a b.txt"]);
         press(Act::Send, "");
         until("it arrived", move |d| {
-            let bar = |bar: &Problem| bar.text.starts_with("Arrived on ");
-            let is_done = d.all["files"]["transfers"][0]["state"] == "done";
-            d.bar.as_ref().is_some_and(bar) && is_done && files(d).is_empty()
+            let part = view(&d.known(), &d.open).right;
+            part.said.running == w::arrived(1, 0, true) && files(d).is_empty()
         });
         let arrived = home.with_file_name("b").join("Downloads/a b.txt");
         assert_eq!(fs::read_to_string(arrived).expect("it is there"), "hello");
