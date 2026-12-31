@@ -9,7 +9,7 @@ use std::ffi::{CString, OsStr, c_int, c_short};
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::thread::sleep;
 
 /// The programs that macOS lets do what it asks a person for.
@@ -59,7 +59,8 @@ fn connects_where(name: &str, allowed: Allowed) {
     }
     let _other = Program(both.of(&both.other, &mut service).spawn().expect("starts"));
     let stops = [&both.home, &both.other].map(|home| both.stop(home));
-    let app = both.of(&both.home, &mut app).status().expect("an app");
+    let app = both.of(&both.home, &mut app).spawn().expect("an app");
+    let app = ended(&mut Program(app));
     for mut stop in stops {
         let stopped = stop.0.output().expect("it runs");
         assert!(app.success() && stopped.status.success(), "{stopped:?}");
@@ -67,12 +68,32 @@ fn connects_where(name: &str, allowed: Allowed) {
     fs::remove_dir_all(&both.folder).expect("removed");
 }
 
-/// macOS shows an app only from the main thread. Here that waits for this test, so it is interrupted there.
+/// Each step of the app has a limit of its own, and all of them take 40 s. But if its main thread stands still, nobody
+/// there can say so. Then this says where.
+fn ended(app: &mut Program) -> ExitStatus {
+    let end = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < end {
+        if let Some(how) = app.0.try_wait().expect("it is ours") {
+            return how;
+        }
+        sleep(Duration::from_millis(100));
+    }
+    let stands = Command::new("sample")
+        .args([&app.0.id().to_string(), "1"])
+        .output();
+    let stands = stands.expect("sample").stdout;
+    let stands = String::from_utf8_lossy(&stands);
+    let stands: Vec<_> = stands.lines().take(150).collect();
+    panic!("the app stands still: {}", stands.join("\n"));
+}
+
+/// macOS shows an app only from the main thread. Here that waits for this test, so it is interrupted there. The program ends
+/// with the app: that thread cannot go on waiting afterwards, see `on_main`.
 #[test]
 #[ignore = "started by an_app_on_a_mac"]
 fn app() {
-    let (tell, hear) = channel();
-    ENDS.set(tell).expect("once in a process");
+    // Until the main thread waits. Before that it may hold a lock that the app needs, too.
+    sleep(Duration::from_millis(500));
     // SAFETY: Here only two threads run, and this one does not take the signal. So the other one does, which waits
     // without a lock, and may do everything there. A panic ends the program with an error.
     unsafe {
@@ -84,12 +105,14 @@ fn app() {
         libc::signal(libc::SIGUSR1, run as libc::sighandler_t);
         assert_eq!(libc::kill(libc::getpid(), libc::SIGUSR1), 0);
     }
-    hear.recv().expect("it ends");
+    loop {
+        std::thread::park();
+    }
 }
 
-static ENDS: std::sync::OnceLock<Sender<()>> = std::sync::OnceLock::new();
-
 extern "C" fn on_main(_: c_int) {
+    // This thread counts as one that waits already. If it waited once more, for a lock or an answer, nobody could wake it.
+    std::thread::current().unpark();
     without_menu().expect("no menu");
     window_that(|| {
         begins();
@@ -136,8 +159,7 @@ extern "C" fn on_main(_: c_int) {
         });
         a_file_goes();
     });
-    let ends = ENDS.get().expect("set before");
-    ends.send(()).expect("the test waits");
+    std::process::exit(0);
 }
 
 /// Makes an app of the folder where this program lies, and gives its ID. In each walk it is another one: macOS goes on

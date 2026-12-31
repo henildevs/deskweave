@@ -8,7 +8,7 @@ mod measure;
 use deskweave_ui::state::{COLOURS, Known, Open, View, view};
 use deskweave_ui::words::{ICON, ICON_BROKE, JUST_CONNECTED, NO_PANEL};
 use deskweave_ui::{
-    App, Course, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
+    Act, App, Course, Do, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
 };
 use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
@@ -793,6 +793,9 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
     ("settings", SETTINGS),
+    ("login-line", WITH_A_LINE),
+    ("login-line-copied", WITH_COPIED),
+    ("login-step", &[("OK", "None ")]),
     ("ready-about", SETTINGS),
     ("ready-nobody", SETTINGS),
     ("waits-at-edge", SETTINGS),
@@ -810,6 +813,24 @@ const STOP: (&str, &str) = ("Stop", "Sight stop 7 mac");
 const SETTINGS: &[(&str, &str)] = &[
     ALL,
     ("Change", "Folder "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
+const WITH_A_LINE: &[(&str, &str)] = &[
+    ALL,
+    ("Change", "Folder "),
+    ("Copy the line", "CopyLine "),
+    ("Turn off", "Pause "),
+    ("Quit", "Quit "),
+    ("Done", "Map "),
+    ("Keys and help", "Keys "),
+];
+const WITH_COPIED: &[(&str, &str)] = &[
+    ALL,
+    ("Change", "Folder "),
+    ("Copied", "CopyLine "),
     ("Turn off", "Pause "),
     ("Quit", "Quit "),
     ("Done", "Map "),
@@ -931,6 +952,8 @@ fn every_switch_and_icon_says_what_it_does() {
             | "waits-at-edge"
             | "ready-asks"
             | "driven-settings"
+            | "login-line"
+            | "login-line-copied"
             | "no-panel" => ["AtLogin ", "Icon ", "Arrivals "]
                 .into_iter()
                 .map(String::from)
@@ -2414,4 +2437,43 @@ fn how_much_is_sent_is_drawn() {
     // The first is 48 MB of 53.8.
     let should = 0.25 * 53.8 / 48.0 * (file.right - file.x);
     assert!((filled - should).abs() < 6.0, "{filled} of {should}");
+}
+
+/// Slint reaches the clipboard only through a field. Nobody sees it, the keyboard stays on the button, and afterwards
+/// nothing goes on waking the app.
+#[test]
+fn the_line_goes_to_the_clipboard_as_it_is() {
+    let c = open("login-line", Theme::Light, HIGH);
+    let without = c.draw();
+    let buttons = c.buttons();
+    let button = buttons.iter().find(|b| b.0 == "Copy the line");
+    let button = &button.expect("the button").1;
+    let is_reached = (0..40).any(|_| {
+        c.key(Key::Tab);
+        let ring = c.draw().where_it_differs(&without);
+        ring.x < button.x && ring.right > button.right && near(ring.middle().y, button.middle().y)
+    });
+    assert!(is_reached, "Tab does not come to {button:?}");
+    let before = c.draw();
+    for line in [
+        "exec test -e 'a b' && c",
+        "spawn-at-startup \"sh\" \"-c\" \"x\"",
+    ] {
+        let app = c.app.as_weak();
+        c.app.global::<Do>().on_act(move |act, _| {
+            assert_eq!(act, Act::CopyLine);
+            app.unwrap().invoke_copy(line.into());
+        });
+        c.key(Key::Return);
+        assert_eq!(c.draw().differs(&before), 0, "the ring stays");
+        let there = i_slint_core::platform::Clipboard::DefaultClipboard;
+        let there = i_slint_core::with_global_context(
+            || panic!("the test has a platform"),
+            |it| it.platform().clipboard_text(there),
+        );
+        assert_eq!(there.ok().flatten().as_deref(), Some(line));
+    }
+    mock_elapsed_time(Duration::from_secs(3));
+    let next = i_slint_core::timers::TimerList::next_timeout();
+    assert!(next.is_none(), "something goes on waking the app");
 }

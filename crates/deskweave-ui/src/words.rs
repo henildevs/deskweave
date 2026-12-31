@@ -1291,6 +1291,14 @@ pub const CHANGE: &str = "Change";
 pub const LOOK: &str = "Look";
 pub const BY_ITSELF: &str = "Start by itself";
 pub const AT_LOGIN: &str = "When you log in";
+/// Below that, on a desktop that starts nothing by itself.
+pub fn needs_a_line(desktop: &str) -> String {
+    format!("{desktop} needs one line in its own settings.")
+}
+pub const COPY_THE_LINE: &str = "Copy the line";
+pub const LINE_COPIED: &str = "Copied";
+/// On "Your desk", after the yes to starting at login.
+pub const ONE_MORE_STEP: &str = "One more step in Settings";
 pub const ICON: &str = if cfg!(windows) {
     "Icon beside the clock"
 } else if cfg!(target_os = "macos") {
