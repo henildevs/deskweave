@@ -585,11 +585,15 @@ pub fn press(text: &str, act: Act, of: &str) -> Press {
     }
 }
 
-/// The files that move now, or next. Ours before those that come in.
+/// The files that move now, or next. Ours before those that come in. Not what waits for a device that is away.
 pub fn transfer(all: &Value) -> Option<&Value> {
     let first = |(way, state): (&str, &str)| {
-        let is_it =
-            |t: &&Value| t["direction"] == way && t["state"] == state && t["kind"] == "file";
+        let is_it = |t: &&Value| {
+            t["direction"] == way
+                && t["state"] == state
+                && t["kind"] == "file"
+                && t["why"] != "away"
+        };
         list(&all["files"]["transfers"]).filter(is_it).last()
     };
     let ways = [
@@ -609,7 +613,7 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
 pub fn is_moving(all: &Value) -> bool {
     list(&all["files"]["transfers"]).any(moves)
 }
-fn moves(transfer: &Value) -> bool {
+pub fn moves(transfer: &Value) -> bool {
     transfer["state"] == "running" || transfer["state"] == "waiting"
 }
 
@@ -619,12 +623,11 @@ pub fn goes_to(all: &Value, id: &str) -> bool {
     list(&all["files"]["transfers"]).any(is_it)
 }
 
-/// The files that did not arrive. `None`: nothing is known of any yet.
-pub fn not_got(all: &Value) -> Option<Vec<Value>> {
-    let failed =
-        |t: &&Value| t["direction"] == "in" && t["kind"] == "file" && t["state"] == "failed";
+/// The numbers of what did not arrive. `None`: nothing is known of any yet.
+pub fn failed(all: &Value) -> Option<Vec<Value>> {
     let transfers = all["files"]["transfers"].as_array()?;
-    Some(transfers.iter().filter(failed).cloned().collect())
+    let failed = transfers.iter().filter(|t| t["state"] == "failed");
+    Some(failed.map(|t| t["id"].clone()).collect())
 }
 
 /// `files`: with the folders. `folders`: of many only those that are listed.
@@ -923,6 +926,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             };
             Sending {
                 to: text(&t["device"]),
+                number: t["id"].to_string(),
                 files: vec![(
                     w::one_of(&text(&t["name"]), done + 1, files),
                     (!is_counting).then_some(size),
@@ -931,7 +935,6 @@ pub fn known(all: &Value, now: u64) -> Known {
                 incoming,
                 part: part.min(1.0) as f32,
                 how: match t["state"] == "waiting" {
-                    true if t["why"] == "away" => w::IS_AWAY,
                     true => w::IS_WAITING,
                     false if is_counting => w::IS_COUNTING,
                     false if t["saving"] == true => w::IS_SAVING,
