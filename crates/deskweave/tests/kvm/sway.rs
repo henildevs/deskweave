@@ -772,6 +772,89 @@ impl Desk {
         (route, position)
     }
 
+    /// From the middle, and forgets what the program heard on the way.
+    fn to_the_edge(&self, (dx, dy): (f64, f64)) {
+        self.move_to(1000, 200);
+        self.sent();
+        for _ in 0..30 {
+            self.move_by(10.0 * dx, 10.0 * dy);
+        }
+        self.log.lock().expect("log").clear();
+    }
+
+    /// Drags for 72 pixels from the edge where the pointer is. The button has to go down and up at the right places.
+    fn drag_from(&self, edge: &str, (dx, dy): (f64, f64), what: &str) {
+        let (down, up) = (DOWN, UP);
+        // The pointer goes from `place(0)` to `place(12)`. What it passes on a busy computer before Weave
+        // hears of the button, the program never knows.
+        let place = |moves: i32| match edge {
+            "right" => format!("at {} 200", 1279 - 6 * moves),
+            _ => format!("at 1000 {}", 6 * moves),
+        };
+        let go = |moves| {
+            for _ in 0..moves {
+                self.move_by(-6.0 * dx, -6.0 * dy);
+            }
+        };
+        let is_at = |moves| {
+            let log = self.log.lock().expect("log");
+            log.iter().rfind(|l| l.starts_with("at ")) == Some(&place(moves))
+        };
+        if what == "drag" {
+            self.click(true);
+            go(12);
+        } else if what == "drag, and the desktop hears Weave late" {
+            self.daemon.signal("-STOP");
+            self.click(true);
+            std::thread::sleep(Duration::from_millis(50));
+            // The mouse comes first, and then what Weave does about the button.
+            self.sway.signal("STOP");
+            go(3);
+            self.daemon.signal("-CONT");
+            std::thread::sleep(Duration::from_millis(200));
+            self.sway.signal("CONT");
+            go(9);
+        } else {
+            self.daemon.signal("-STOP");
+            self.click(true);
+            go(3);
+            self.daemon.signal("-CONT");
+            if !gives_late() {
+                wait_until("the drag has begun", || {
+                    is_at(3) && self.log.lock().expect("log").iter().any(|l| l == down)
+                });
+            }
+            go(9);
+        }
+        if !gives_late() {
+            wait_until("the program knows where the pointer is", || is_at(12));
+        }
+        // Longer than the strip is open.
+        std::thread::sleep(Duration::from_millis(700));
+        self.click(false);
+        wait_until("the drag has ended", || {
+            self.log.lock().expect("log").iter().any(|l| l == up)
+        });
+        let log = self.log.lock().expect("log").clone();
+        let at = |button| log.iter().position(|l| l == button).expect("used");
+        assert_eq!(log[..at(down)].last(), Some(&place(0)), "{log:?}");
+        let last = log[..at(up)].iter().rfind(|l| l.starts_with("at "));
+        // Hyprland rounds another way. There the first thing the program hears is where the pointer is now.
+        let end = if gives_late() {
+            let numbers = |at: &str| {
+                let numbers = at.split(' ').filter_map(|n| n.parse::<i32>().ok());
+                numbers.collect::<Vec<_>>()
+            };
+            let (is, wanted) = (numbers(&log[0]), numbers(&place(12)));
+            let is_near = is.iter().zip(&wanted).all(|(a, b)| a.abs_diff(*b) <= 1);
+            assert!(is.len() == 2 && is_near, "{log:?}");
+            log[0].clone()
+        } else {
+            place(12)
+        };
+        assert_eq!(last, Some(&end), "{log:?}");
+    }
+
     /// What came of the mouse, but not where it was: waits for this, and gives all that has come then.
     fn used(&mut self, want: &[&str]) -> Vec<String> {
         let words = ["button", "by ", "clicks", "VerticalScroll"];
@@ -871,6 +954,8 @@ fn alone(name: &str) -> Option<std::sync::MutexGuard<'static, ()>> {
     run.then(|| KVM_LOCK.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+const DOWN: &str = "button 272 Pressed";
+const UP: &str = "button 272 Released";
 const ONE: &str = "output * resolution 1280x720\n";
 
 fn layout(name: &str) -> String {
@@ -1703,7 +1788,7 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
         return;
     };
     let mut desk = Desk::new(ONE);
-    let (down, up) = ("button 272 Pressed", "button 272 Released");
+    let (down, up) = (DOWN, UP);
     let tick = ["by Wheel", "clicks 120", "VerticalScroll 15"];
     let edges = [("right", (1.0, 0.0)), ("top", (0.0, -1.0))];
     for (edge, (dx, dy)) in edges {
@@ -1717,17 +1802,14 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                 "held",
                 "drag",
                 "drag, and Weave hears it late",
+                "drag, and the desktop hears Weave late",
                 "wheel",
             ] {
-                desk.move_to(1000, 200);
-                desk.sent();
-                for _ in 0..30 {
-                    desk.move_by(10.0 * dx, 10.0 * dy);
-                }
+                desk.to_the_edge((dx, dy));
                 if what == "late" {
                     std::thread::sleep(Duration::from_millis(800));
+                    desk.log.lock().expect("log").clear();
                 }
-                desk.log.lock().expect("log").clear();
                 match what {
                     "wheel" => {
                         for _ in 0..3 {
@@ -1744,58 +1826,10 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                         std::thread::sleep(Duration::from_millis(700));
                         desk.click(false);
                     }
-                    "drag" | "drag, and Weave hears it late" => {
-                        // The pointer goes from `place(0)` to `place(12)`. What it passes on a busy computer before Weave
-                        // hears of the button, the program never knows.
-                        let place = |moves: i32| match edge {
-                            "right" => format!("at {} 200", 1279 - 6 * moves),
-                            _ => format!("at 1000 {}", 6 * moves),
-                        };
-                        let drag = |moves| {
-                            for _ in 0..moves {
-                                desk.move_by(-6.0 * dx, -6.0 * dy);
-                            }
-                        };
-                        let is_at = |moves| {
-                            let log = desk.log.lock().expect("log");
-                            log.iter().rfind(|l| l.starts_with("at ")) == Some(&place(moves))
-                        };
-                        if what == "drag" {
-                            desk.click(true);
-                            drag(12);
-                        } else {
-                            desk.daemon.signal("-STOP");
-                            desk.click(true);
-                            drag(3);
-                            desk.daemon.signal("-CONT");
-                            if !gives_late() {
-                                wait_until("the drag has begun", || {
-                                    is_at(3)
-                                        && desk.log.lock().expect("log").iter().any(|l| l == down)
-                                });
-                            }
-                            drag(9);
-                        }
-                        if !gives_late() {
-                            wait_until("the program knows where the pointer is", || is_at(12));
-                        }
-                        // Longer than the strip is open.
-                        std::thread::sleep(Duration::from_millis(700));
-                        desk.click(false);
-                        wait_until("the drag has ended", || {
-                            desk.log.lock().expect("log").iter().any(|l| l == up)
-                        });
-                        let log = desk.log.lock().expect("log").clone();
-                        let at = |button| log.iter().position(|l| l == button).expect("used");
-                        assert_eq!(log[..at(down)].last(), Some(&place(0)), "{log:?}");
-                        let last = log[..at(up)].iter().rfind(|l| l.starts_with("at "));
-                        // Hyprland rounds another way. There the first thing the program hears is where the pointer is now.
-                        let end = if gives_late() {
-                            log[0].clone()
-                        } else {
-                            place(12)
-                        };
-                        assert_eq!(last, Some(&end), "{log:?}");
+                    "drag"
+                    | "drag, and Weave hears it late"
+                    | "drag, and the desktop hears Weave late" => {
+                        desk.drag_from(edge, (dx, dy), what)
                     }
                     // The button is up again before Weave hears of it.
                     "at once" => {
@@ -1834,6 +1868,48 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
     desk.outward = (0.0, -12.0);
     desk.move_to(600, 40);
     desk.cross_from_here();
+}
+
+/// Before the first click it is not known how the desktop treats what is given on.
+#[test]
+fn sway_the_first_thing_at_an_edge_is_a_drag() {
+    let Some(_guard) = alone("sway_the_first_thing") else {
+        return;
+    };
+    let (right, top) = (("right", (1.0, 0.0)), ("top", (0.0, -1.0)));
+    for ((edge, outward), what) in [
+        (right, "drag"),
+        (top, "drag, and Weave hears it late"),
+        (right, "drag, and the desktop hears Weave late"),
+    ] {
+        // Where the only screen lies makes no difference.
+        let mut desk = Desk::new("output * resolution 1280x720 position 100 50\n");
+        desk.place(edge);
+        desk.to_the_edge(outward);
+        desk.drag_from(edge, outward, what);
+    }
+}
+
+/// With `map_to_output` a pointer names places on that screen, and not on both together. Without a name all is as it was.
+#[test]
+fn sway_two_screens_and_the_mouse_is_tied_to_one() {
+    let Some(_guard) = alone("sway_two_screens_and_the_mouse") else {
+        return;
+    };
+    let mut desk = Desk::new("output * resolution 1280x720 position 0 0\n");
+    desk.sway.msg("create_output");
+    desk.sway
+        .msg("output HEADLESS-2 resolution 1280x720 position 1280 0");
+    desk.size = (2560, 720);
+    desk.place("top");
+    desk.move_to(1000, 200);
+    desk.until("at 1000 200");
+    desk.sway.msg("input * map_to_output HEADLESS-1");
+    for _ in 0..30 {
+        desk.move_by(0.0, -10.0);
+    }
+    desk.log.lock().expect("log").clear();
+    desk.drag_from("top", (0.0, -1.0), "drag, and Weave hears it late");
 }
 
 /// Two edges lead somewhere. In their corner is the button that closes a program, and one strip lies over the other.

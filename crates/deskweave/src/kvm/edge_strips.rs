@@ -50,6 +50,8 @@ use super::wayland_capture::{Input, Told};
 use super::wire::{Screens, flush, socket_of, step, sync, text};
 use crate::task::wait_deadline;
 
+/// Of a pixel. Wayland tells of a place in such parts.
+const PART: u32 = 256;
 const ANSWER: Duration = Duration::from_secs(3);
 /// So long the desktop may take to give us the keyboard, and to take all of it back.
 const LIMIT: Duration = Duration::from_secs(1);
@@ -191,6 +193,8 @@ struct Desk {
     pressed_at: u32,
     /// Where the pointer was when the first of them was pressed.
     pressed_from: (f64, f64),
+    /// Where the pointer was put after that, until it is known how far the mouse had gone by then.
+    put_to: Option<(f64, f64)>,
     /// The buttons that were given on and that the mouse has not let go here.
     given: Vec<u32>,
     /// Whether it is unknown yet what came of that: the pointer leaves the strip, or they come back.
@@ -428,6 +432,7 @@ impl Desk {
             pressed: Vec::new(),
             pressed_at: 0,
             pressed_from: (0.0, 0.0),
+            put_to: None,
             given: Vec::new(),
             is_given: false,
             ours: Vec::new(),
@@ -622,6 +627,7 @@ impl Desk {
         for button in self.pressed.clone() {
             self.give_button(self.pressed_at, button, ButtonState::Released);
         }
+        self.has_followed();
         if !self.looks_again {
             self.let_go(self.pressed_at);
         }
@@ -919,6 +925,8 @@ impl Desk {
         }
         log::debug!("kvm: the desktop does not look again, so the strips go for each click");
         self.is_sticky = true;
+        // What the mouse went is in the place that is known here, so `give_kept` goes that way.
+        self.put_to = None;
         if self.down.is_empty() {
             self.give_kept(self.pressed_at);
             for turned in turned {
@@ -1022,6 +1030,9 @@ impl Desk {
         if self.pressed.contains(&button) {
             self.give_pressed();
         }
+        if self.given.contains(&button) {
+            self.follow();
+        }
         // It was let go before the desktop heard of us, so nobody else would let it go in the program.
         if let Some(at) = self.given.iter().position(|given| *given == button)
             && let Some(hand) = &self.hand
@@ -1032,14 +1043,50 @@ impl Desk {
         }
     }
 
+    /// The desktop has heard of us: what comes from now on is no part of that way.
+    fn has_followed(&mut self) {
+        self.follow();
+        self.put_to = None;
+    }
+
+    /// A place on the strip, as the desktop takes it by name. Only with one screen: where there are more, the user may have tied
+    /// each pointer to one of them, also ours, and then the name means another place.
+    fn on_the_screen(&self, at: (f64, f64)) -> Option<(u32, u32, ScreenRect)> {
+        let [all] = self.screens.rects()[..] else {
+            return None;
+        };
+        let strip = self.strip(self.inside.as_ref()?.strip)?.place.rect;
+        let part = |start: i32, screen: i32, at: f64| {
+            ((f64::from(start - screen) + at) * f64::from(PART)).round() as u32
+        };
+        Some((part(strip.x, all.x, at.0), part(strip.y, all.y, at.1), all))
+    }
+
+    /// What the mouse went before the desktop heard of us came to the strip. The pointer goes that way now.
+    fn follow(&mut self) {
+        if let (Some(put_to), Some(inside), Some(hand), Some(ours)) = (
+            &mut self.put_to,
+            &self.inside,
+            &self.hand,
+            self.ours.first(),
+        ) {
+            let (dx, dy) = (inside.at.0 - put_to.0, inside.at.1 - put_to.1);
+            go(hand, *ours, dx, dy);
+            *put_to = inside.at;
+        }
+    }
+
     fn give_pressed(&mut self) {
         let pressed = std::mem::take(&mut self.pressed);
+        if pressed.is_empty() {
+            return;
+        }
         let ours = self.pressed_at.wrapping_sub(1);
         let (from, to) = (self.pressed_from, self.pointer_at());
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let place = self.on_the_screen(from);
         // It may have crossed since.
-        if !pressed.is_empty()
-            && self.is_resting()
+        if self.is_resting()
             && let Some(hand) = self.let_through()
         {
             // So all are let go before.
@@ -1047,14 +1094,22 @@ impl Desk {
                 hand.button(ours, *button, ButtonState::Released);
                 hand.frame();
             }
-            look(hand, ours);
-            // The mouse may have gone on since. But what is dragged lies where it was pressed.
-            go(hand, ours, -dx, -dy);
+            // The mouse may have gone on since, and goes on until the desktop hears of this. But what is dragged lies where it
+            // was pressed. So this names the place, not the way there. It also makes the desktop look, as `look` does.
+            if let Some((x, y, all)) = place {
+                hand.motion_absolute(ours, x, y, all.width * PART, all.height * PART);
+                hand.frame();
+            } else {
+                look(hand, ours);
+                go(hand, ours, -dx, -dy);
+            }
             for button in &pressed {
                 hand.button(ours, *button, ButtonState::Pressed);
                 hand.frame();
             }
             go(hand, ours, dx, dy);
+            // The way there keeps what the mouse went meanwhile.
+            self.put_to = place.map(|_| to);
             self.remember(ours);
             self.given.extend(pressed);
             self.is_given = true;
@@ -1133,10 +1188,14 @@ impl Desk {
                 }
             }
             E::Motion {
+                time,
                 surface_x,
                 surface_y,
-                ..
             } => {
+                // Not every desktop tells that we let go a button, and then this comes first.
+                if self.ours.contains(&time) {
+                    self.has_followed();
+                }
                 if let Some(inside) = &mut self.inside {
                     inside.at = (surface_x, surface_y);
                 }
@@ -1154,6 +1213,7 @@ impl Desk {
             } => {
                 let pressed = state == ButtonState::Pressed;
                 if self.ours.contains(&time) {
+                    self.has_followed();
                     // Another one was pressed here before the desktop heard of us, so it came back. Now both can go. If there
                     // is no other, `answered` sees to it.
                     if pressed && (self.asked == 0 || self.is_explained()) {
@@ -1537,7 +1597,12 @@ pub(super) mod tests {
 
     /// The pointer is on a strip.
     async fn at_an_edge() -> (Strips, Receiver<Vec<u8>>) {
+        with_screens(1).await
+    }
+
+    async fn with_screens(count: usize) -> (Strips, Receiver<Vec<u8>>) {
         let names = NEEDS.into_iter().chain(["zwlr_virtual_pointer_manager_v1"]);
+        let names = names.chain(std::iter::repeat_n("wl_output", count));
         let (conn, asked) = desktop(names.collect());
         let mut strips = Strips::on(conn).await.expect("it opens");
         let desk = &mut strips.desk;
@@ -1554,6 +1619,7 @@ pub(super) mod tests {
             screen: rect(0, 1280),
         };
         desk.add(place).expect("a strip");
+        desk.screens.outputs[0].screen = place.screen;
         desk.inside = Some(Inside {
             strip: desk.ids,
             serial: 0,
@@ -1575,6 +1641,13 @@ pub(super) mod tests {
 
     /// The buttons that our virtual pointer let go (0) and pressed (1) since the last time.
     fn given_on(desk: &Desk, asked: &Receiver<Vec<u8>>) -> Vec<(u32, u32)> {
+        let mut all = asked_of_the_hand(desk, asked);
+        all.retain(|(button, _)| matches!(button, 272 | 273));
+        all
+    }
+
+    /// Also its ways, as Wayland writes them: 256 for each pixel.
+    fn asked_of_the_hand(desk: &Desk, asked: &Receiver<Vec<u8>>) -> Vec<(u32, u32)> {
         const END: u32 = 1;
         let hand = desk.hand.as_ref().expect("a virtual pointer");
         hand.button(0, END, ButtonState::Released);
@@ -1586,10 +1659,86 @@ pub(super) mod tests {
             let words = words.map(|word| u32::from_ne_bytes(*word));
             match words.collect::<Vec<_>>()[..] {
                 [_, END, 0] => return all,
-                [_, button @ (272 | 273), state] => all.push((button, state)),
+                [_, what, how] => all.push((what, how)),
                 _ => {}
             }
         }
+    }
+
+    /// The mouse goes on until the desktop hears of us. That comes here later, and the pointer goes that way in the program:
+    /// before a button is let go there, and only once.
+    #[tokio::test]
+    async fn the_way_before_the_desktop_heard_of_us_is_not_lost() {
+        let way = (2560, 0);
+        let motion = |time, surface_x| wl_pointer::Event::Motion {
+            time,
+            surface_x,
+            surface_y: 300.0,
+        };
+        let came_back = button(99, 272, ButtonState::Released);
+        let let_go = button(101, 272, ButtonState::Released);
+        let all = [
+            (Some(came_back), vec![way], vec![]),
+            // Not every desktop tells that we let it go.
+            (Some(motion(99, 0.0)), vec![way], vec![]),
+            (Some(let_go), vec![way, (272, 0)], vec![way]),
+            (None, vec![], vec![(5120, 0)]),
+        ];
+        for (event, wanted, as_it_leaves) in all {
+            let (mut strips, asked) = that_gave_a_press().await;
+            let desk = &mut strips.desk;
+            desk.on_pointer(motion(100, 10.0));
+            event.into_iter().for_each(|event| desk.on_pointer(event));
+            assert_eq!(asked_of_the_hand(desk, &asked), wanted);
+            desk.on_pointer(motion(102, 20.0));
+            desk.looks_again = true;
+            desk.left();
+            assert_eq!(asked_of_the_hand(desk, &asked), as_it_leaves);
+            // The next time has nothing to do with it.
+            enter(desk);
+            desk.left();
+            assert_eq!(asked_of_the_hand(desk, &asked), []);
+        }
+    }
+
+    /// With a second screen the way there is told, as there the user may have tied our pointer to one of them. What the mouse
+    /// went meanwhile is in that way already.
+    #[tokio::test]
+    async fn with_two_screens_no_place_is_named() {
+        let (mut strips, asked) = with_screens(2).await;
+        let desk = &mut strips.desk;
+        let motion = |surface_x| wl_pointer::Event::Motion {
+            time: 100,
+            surface_x,
+            surface_y: 300.0,
+        };
+        desk.on_pointer(button(100, 272, ButtonState::Pressed));
+        desk.on_pointer(motion(10.0));
+        desk.give_pressed();
+        let back = (-2560_i32).cast_unsigned();
+        let wanted = [(272, 0), (0, 0), (back, 0), (272, 1), (2560, 0)];
+        assert_eq!(asked_of_the_hand(desk, &asked), wanted);
+        desk.on_pointer(motion(20.0));
+        desk.on_pointer(button(99, 272, ButtonState::Released));
+        desk.left();
+        assert_eq!(asked_of_the_hand(desk, &asked), [(272, 0)]);
+    }
+
+    /// The first drag on such a desktop: it goes once from where it was pressed to where the mouse is.
+    #[tokio::test]
+    async fn the_first_drag_on_a_sticky_desktop_goes_its_way_once() {
+        let (mut strips, asked) = that_gave_a_press().await;
+        let desk = &mut strips.desk;
+        desk.on_pointer(wl_pointer::Event::Motion {
+            time: 100,
+            surface_x: 10.0,
+            surface_y: 300.0,
+        });
+        desk.answered();
+        desk.on_pointer(button(101, 272, ButtonState::Released));
+        let back = (-2560_i32).cast_unsigned();
+        let wanted = [(272, 0), (0, 0), (back, 0), (272, 1), (2560, 0), (272, 0)];
+        assert_eq!(asked_of_the_hand(desk, &asked), wanted);
     }
 
     /// It is given once more. If the button is still held, the strip stays until that is up.
