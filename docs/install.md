@@ -89,6 +89,10 @@ them. We know no other way, and advise against any that turns a protection of yo
 |---|---|---|
 | **Local Network** *(not tried)* | on macOS 15 and newer, at the first start | to find your other devices. Without "Allow" it finds nobody. Later: System Settings, "Privacy & Security", "Local Network" |
 | **Accessibility** | when you turn on sharing the mouse and keyboard | to move the pointer and to type. Nothing else needs it. System Settings, "Privacy & Security", "Accessibility", turn on Weave |
+| **Downloads folder** | when you turn on files | to save the files you receive there. If you chose another folder, macOS may ask for that one |
+
+Is Weave missing under Accessibility? Press "+" there and choose Weave in Applications. Is its switch on, and Weave still says that macOS has
+to allow it? Turning it off and on is not enough: take Weave out with "−", then add it with "+".
 
 If the firewall of your Mac is on, it asks about `deskweaved`, the part of Weave that runs without the app: "Allow".
 
@@ -209,6 +213,5 @@ Weave does not look for new versions, and tells you nothing about them. On the
 
 On a Mac with Apple's command line tools: `git clone https://github.com/withweave/weave`, then
 `weave/scripts/mac-app.sh`. It builds Weave and puts it into Applications. macOS does not stop what this Mac has built itself.
-But each build is another app for macOS: if you share the mouse and keyboard, allow it again after each one. In
-System Settings, "Privacy & Security", "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave. The switch in that
-list can look on and still do nothing.
+But each build is another app for macOS: if you share the mouse and keyboard, allow it again after each one. The script
+takes the old permission of Weave away, else the switch in the System Settings could look on and still do nothing.

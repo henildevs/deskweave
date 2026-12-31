@@ -443,7 +443,7 @@ fn system(walk: &Walk, step: Step) -> Scene {
     match (step, walk.asks) {
         (Step::Allow, Some(_)) => {
             let open = vec![main(w::OPEN_SETTINGS, "system"), back()];
-            say(w::TURN_ON_ACCESS, w::MOUSE_NEEDS_IT, open)
+            say(w::TURN_ON_ACCESS, w::MOUSE_NEEDS_IT_MAC, open)
         }
         (Step::Allow, None) => meanwhile(walk, w::CONNECTED.into(), w::mouse_waits(other)),
         (_, None) => meanwhile(walk, w::go_on_at(other), w::ASKS_THERE.into()),
