@@ -15,6 +15,16 @@ fn one(id: &str, name: &str, tone: Tone) -> Other {
     }
 }
 
+/// Several with one name.
+fn same(it: &Other, marks: &[&str]) -> Vec<Other> {
+    let one = |(i, mark): (usize, &&str)| Other {
+        id: i.to_string(),
+        mark: (*mark).into(),
+        ..it.clone()
+    };
+    marks.iter().enumerate().map(one).collect()
+}
+
 /// On the MacBook. Else on Home PC.
 fn is_on_the_mac(name: &str) -> bool {
     [
@@ -170,6 +180,16 @@ fn change(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
             (walk.late, walk.more) = (name == "open-2", name == "open-3");
             Step::Open
         }
+        "open-left" => {
+            walk.left = vec![walk.other.clone()];
+            Step::Open
+        }
+        // All that can stand there.
+        "open-left-4" => {
+            (walk.late, walk.more) = (true, true);
+            walk.left = same(&walk.other, &["", "(2)", "(3)", "(4)"]);
+            Step::Open
+        }
         "code-shows" => {
             walk.number.shows = Some("4827".into());
             Step::Code
@@ -306,13 +326,7 @@ fn ends(name: &str, known: &mut Known, walk: &mut Walk) -> Option<Step> {
             Step::Many
         }
         "many-same" => {
-            let marks = ["", "(2)", "(3)", "(4)", "(5)"].into_iter().enumerate();
-            let same = |(i, mark): (usize, &str)| Other {
-                id: i.to_string(),
-                mark: mark.into(),
-                ..walk.other.clone()
-            };
-            walk.many = marks.map(same).collect();
+            walk.many = same(&walk.other, &["", "(2)", "(3)", "(4)", "(5)"]);
             Step::Many
         }
         "many-5" => {
