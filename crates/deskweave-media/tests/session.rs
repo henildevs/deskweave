@@ -1327,7 +1327,8 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
         tokio::time::sleep(SECOND / 10).await;
     }
     tokio::time::sleep(SECOND).await;
-    let bar = colours(screen.0 + screen.2 / 2.0, screen.1 + 1.0, 60.0, 46.0);
+    // At the top macOS draws a fine line over each view.
+    let bar = colours(screen.0 + screen.2 / 2.0, screen.1 + 4.0, 60.0, 42.0);
     assert!(coral(&bar), "the bar: {bar:?}");
     tokio::time::sleep(4 * SECOND).await;
     is_right(screen, 0.0);
