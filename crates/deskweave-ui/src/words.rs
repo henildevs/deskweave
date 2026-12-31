@@ -1284,6 +1284,28 @@ mod tests {
         assert_eq!(short("The disk is full"), "The disk is full");
     }
 
+    #[test]
+    fn a_long_path_loses_only_its_middle() {
+        let (start, end) = (
+            "/home/ann/a folder w",
+            "ith a long name/of Weave/deskweave.json",
+        );
+        let fits = format!("{start}-{end}");
+        for (file, short) in [
+            ("/home/ann/config.json", "/home/ann/config.json".to_owned()),
+            (&fits, fits.clone()),
+            (&format!("{start}--{end}"), format!("{start}…{end}")),
+            (r"C:\Users\ann", "C:\\\u{200b}Users\\\u{200b}ann".to_owned()),
+        ] {
+            for after in ["", " That can be done when the files have arrived."] {
+                let line = in_the_bar(&format!("{SETTINGS_UNREAD} {file}{after}"));
+                assert_eq!(line, Some(format!("{SETTINGS_UNREAD} {short}{after}")));
+            }
+        }
+        assert_eq!(fits.chars().count(), 60);
+        assert_eq!(in_the_bar("The disk is full"), None);
+    }
+
     /// No desktop gets words that do not stand in its dialog.
     #[test]
     fn how_to_say_yes_fits_the_desktop_and_its_language() {
