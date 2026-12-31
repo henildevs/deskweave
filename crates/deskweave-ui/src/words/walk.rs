@@ -123,8 +123,9 @@ pub fn files_only_come(me: &str) -> String {
     format!("Files only go to {}.", named(me, "this one"))
 }
 
-pub fn is_seen(it: &str) -> String {
-    format!("{} sees this screen", start(&them(it)))
+pub fn is_seen(it: &str, screens: u64) -> String {
+    let what = deskweave_core::screen_line::seen_here(screens);
+    format!("{} sees {what}", start(&them(it)))
 }
 pub fn what_shows(it: &str) -> String {
     format!("What does {} show?", them(it))

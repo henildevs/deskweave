@@ -73,6 +73,8 @@ pub struct Looker {
     pub device: String,
     pub name: String,
     pub since: Option<String>,
+    /// How many screens, if more than one.
+    pub screens: Option<u8>,
 }
 
 /// What the user wants.
@@ -131,9 +133,11 @@ impl View {
             device,
             name,
             since,
+            screens,
         }) = &self.seen_by
         {
-            items.push(Item::text(SEEN, format!("{name} sees this screen")));
+            let what = deskweave_core::screen_line::seen_here(screens.unwrap_or(1).into());
+            items.push(Item::text(SEEN, format!("{name} sees {what}")));
             if let Some(since) = since {
                 items.push(Item::text(SINCE, format!("Since {since}")));
             }
@@ -361,7 +365,7 @@ impl State {
             Self::Used => "Another computer uses this one",
             Self::Moving => "Something is on its way",
             #[cfg(feature = "screen")]
-            Self::Seen => "Another computer sees this screen",
+            Self::Seen => "Another computer sees your screen",
             Self::Off => "Turned off for now",
         }
     }
@@ -705,7 +709,7 @@ mod tests {
             "Something is on its way",
             "Turned off for now",
             #[cfg(feature = "screen")]
-            "Another computer sees this screen",
+            "Another computer sees your screen",
         ];
         assert_eq!(hints, meant);
     }
@@ -823,6 +827,7 @@ mod tests {
                 device: "b".repeat(32),
                 name: "MacBook".to_owned(),
                 since: Some("10:38".to_owned()),
+                screens: None,
             }),
             pointer: ("driving", "Desk".to_owned()),
             ..View::default()
@@ -844,6 +849,10 @@ mod tests {
         // No time rather than a wrong one.
         view.seen_by.as_mut().expect("somebody").since = None;
         assert_eq!(labels(&view)[..2], [first[0], first[2]]);
+        for (of, says) in [(2, "both screens"), (3, "all 3 screens")] {
+            view.seen_by.as_mut().expect("somebody").screens = Some(of);
+            assert_eq!(labels(&view)[0], format!("MacBook sees {says}"));
+        }
         // A menu that is still open names who has just gone.
         view.seen_by = None;
         assert_eq!(press(&view.menu(), id), Some(Press::StopShowing(id)));

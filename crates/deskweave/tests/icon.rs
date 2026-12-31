@@ -2023,7 +2023,7 @@ fn the_menu_says_who_sees_this_screen_and_stops_it() {
     let next = since.as_str().map(|since| format!("Since {since}"));
     let next = next.unwrap_or_else(|| "Stop showing it".to_owned());
     assert_eq!(panel.labels()[1], next);
-    assert_eq!(panel.hint(), "Another computer sees this screen");
+    assert_eq!(panel.hint(), "Another computer sees your screen");
     assert_eq!(status(&daemon)["now"]["leaveOpen"], false);
 
     // Turned off, or without a panel, the icon is no sign. The app is told, as it has to stay now.
@@ -2065,9 +2065,13 @@ fn the_menu_says_who_sees_this_screen_and_stops_it() {
     let other = "d".repeat(32);
     let peer = RawLinkPeer::connect_and_pair(&daemon, &other, "Other");
     let _window = app();
+    let three = folder.path().join("media.screens");
+    fs::write(&three, "").expect("write");
     asks(&peer, 1);
     answers(&daemon, &other, 1, "always");
     is_seen(&daemon, &peer, 1);
+    panel.wait_for_item("Other sees all 3 screens");
+    fs::remove_file(three).expect("remove");
     let stop = panel.wait_for_item("Stop showing it");
     peer.send(&looks::look(1, json!({ "do": "end", "why": "closed" })));
     is_gone();

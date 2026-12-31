@@ -135,6 +135,7 @@ fn view(app: &AppState) -> Option<icon::View> {
             name: it.name.unwrap_or_default(),
             device: it.device,
             since: it.since,
+            screens: it.screens,
         });
     }
     #[cfg(feature = "files")]

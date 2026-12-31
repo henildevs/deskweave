@@ -609,6 +609,7 @@ mod tests {
                 device: "b".repeat(32),
                 name: "MacBook".to_owned(),
                 since: None,
+                screens: None,
             }),
             ..View::default()
         };
