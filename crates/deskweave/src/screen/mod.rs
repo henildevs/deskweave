@@ -3,7 +3,6 @@
 //! See the other screen (`docs/plan/11-screen.md`): who asks, who answers, and the sign while somebody looks. One session
 //! at a time, in one direction. The picture itself is the work of another program, tied to this one by a line.
 
-mod clock;
 mod lock;
 mod media;
 pub mod start;
@@ -15,6 +14,7 @@ use std::net::UdpSocket;
 use std::rc::Rc;
 use std::time::Duration;
 
+use deskweave_core::clock::Clock;
 use deskweave_core::ipc::{ErrorCode, ScreenEnd, ScreenNow, ScreenStatus};
 use deskweave_core::name;
 use deskweave_core::screen_line::{ENDS, FromMedia, LOST, NOES, ToMedia, VERSION, is_base64};
@@ -31,7 +31,7 @@ use crate::features::{self, Refusal};
 use crate::few::FewMap;
 use crate::json::json;
 use crate::packet::{
-    PAYLOAD_PORT_MAX, PAYLOAD_PORT_MIN, Packet, TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW,
+    self, PAYLOAD_PORT_MAX, PAYLOAD_PORT_MIN, Packet, TYPE_SCREEN_LOOK, TYPE_SCREEN_SHOW,
 };
 use crate::saving::Saving;
 use crate::task::{self, Boxed};
@@ -148,7 +148,9 @@ struct Session {
     seen: bool,
     /// The desktop asked the person here, too.
     was_asked: bool,
-    /// The time on the clock then.
+    /// Then it began, in seconds.
+    began: i64,
+    /// The same on the clock here.
     since: Option<String>,
     /// Its name, from then on.
     name: Option<String>,
@@ -262,6 +264,7 @@ impl Session {
             version: VERSION,
             seen: false,
             was_asked: false,
+            began: 0,
             since: None,
             name: None,
             is_known: false,
@@ -738,7 +741,8 @@ impl Screen {
             if role == Role::Show {
                 let registry = self.registry.borrow();
                 session.name = registry.shown_name(&session.device).map(str::to_owned);
-                (session.seen, session.since) = (true, clock::now());
+                (session.seen, session.began) = (true, packet::now_secs());
+                session.since = Clock::at(session.began).map(|clock| clock.time());
             }
             session.go(Stage::Starts, Some(STARTS));
             let started = self.start_program(role, session);
@@ -817,22 +821,24 @@ impl Screen {
                 state.locked = Some(Instant::now());
             }
             (FromMedia::Drawing, Some(s))
-                if s.own == own
-                    && s.shows
-                    && !s.is_known
-                    && matches!(s.stage, Stage::On { .. } | Stage::Ends) =>
+                if s.own == own && s.shows && matches!(s.stage, Stage::On { .. } | Stage::Ends) =>
             {
-                let sign = ScreenNow {
-                    number: s.number,
-                    device: s.device.clone(),
-                    shows: true,
-                    stage: "ends".to_owned(),
-                    seen: true,
-                    name: s.name.clone(),
-                    since: s.since.clone(),
-                    leave_open: false,
-                };
-                state.sign = Some((sign, Instant::now() + SIGN));
+                // Also if somebody has just stopped it: the picture has left.
+                (self.registry.borrow_mut().trust).looked(&s.device, s.began);
+                self.changes.mark(changes::DEVICES);
+                if !s.is_known {
+                    let sign = ScreenNow {
+                        number: s.number,
+                        device: s.device.clone(),
+                        shows: true,
+                        stage: "ends".to_owned(),
+                        seen: true,
+                        name: s.name.clone(),
+                        since: s.since.clone(),
+                        leave_open: false,
+                    };
+                    state.sign = Some((sign, Instant::now() + SIGN));
+                }
             }
             _ => {}
         }

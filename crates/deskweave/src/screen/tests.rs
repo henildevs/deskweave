@@ -351,7 +351,7 @@ on_the_clock! {
 
         // The sign stands, and the other side has heard nothing yet.
         let sign = t.screen.seen_by().expect("a sign");
-        assert_eq!((&*sign.device, sign.since.is_some()), (LAPTOP, clock::now().is_some()));
+        assert_eq!((&*sign.device, sign.since.is_some()), (LAPTOP, Clock::at(packet::now_secs()).is_some()));
         let mut program = t.program();
         assert_eq!(program.role, Role::Show);
         let first = r#"{"always":false,"do":"show","socket":"the socket"}"#;
@@ -975,6 +975,81 @@ on_the_clock! {
             sleep(s(2)).await;
             assert_eq!(signs(&t), None);
         }
+    }
+}
+
+on_the_clock! {
+    /// The page of the other computer says it, and nobody else hears it.
+    async fn the_last_look_is_the_start_of_one_with_a_picture(t) {
+        let drawing = r#"{"say":"drawing"}"#;
+        let ends = |number| json!({ "do": "end", "number": number, "why": "closed" });
+        let last = |t: &Table| t.registry.borrow().trust.get(LAPTOP).and_then(|d| d.last_look);
+        let began = |t: &Table, at: i64| {
+            let mut state = t.screen.state.borrow_mut();
+            std::mem::replace(&mut state.now.as_mut().expect("a session").began, at)
+        };
+        // The other one shows its screen here.
+        t.screen.ask(LAPTOP, view()).expect("asks");
+        let own = t.screen.status().now.expect("a session").number;
+        t.shows(json!({ "do": "asking", "number": own, "version": 1 })).await;
+        t.shows(json!({ "do": "yes", "number": own, "port": 1740, "key": KEY })).await;
+        let mut program = t.program();
+        assert_eq!(program.role, Role::View);
+        program.names_its_key().await;
+        for line in [r#"{"say":"connected"}"#, drawing] {
+            program.says(line).await;
+        }
+        assert_eq!((t.stage().as_str(), last(&t)), ("on", None));
+        t.screen.close(LAPTOP, own);
+        sleep(s(2)).await;
+
+        // No picture has left.
+        let mut program = t.is_seen(1).await;
+        program.says(r#"{"say":"desktop","asks":true}"#).await;
+        t.looks(ends(1)).await;
+        sleep(s(4)).await;
+        assert_eq!(last(&t), None);
+
+        let before = packet::now_secs();
+        let mut program = t.is_seen(2).await;
+        assert!((before..=packet::now_secs()).contains(&began(&t, 1_234_567_890)));
+        assert_eq!(last(&t), None, "not at the yes");
+        let marks = t.screen.changes.subscribe();
+        let news = marks.borrow()[changes::DEVICES];
+        program.says(drawing).await;
+        assert_eq!(last(&t), Some(1_234_567_890));
+        assert!(marks.borrow()[changes::DEVICES] > news, "the page hears of it");
+        let list = t.registry.borrow().list_devices_json();
+        let looks = |id| list.iter().find(|d| d["id"] == id).expect("listed").get("lastLook").cloned();
+        assert_eq!((looks(LAPTOP), looks(OTHER)), (Some(json!(1_234_567_890)), None));
+        t.looks(ends(2)).await;
+        sleep(s(2)).await;
+        let sent: Vec<_> = std::iter::from_fn(|| t.link.try_recv().ok()).collect();
+        let told = |message: &LinkMsg| matches!(message, LinkMsg::Send(it) if json!(it.body).to_string().contains("1234567890"));
+        assert!(!sent.iter().any(told));
+
+        // It is read when all is over: ended there, or stopped here. The picture has left all the same.
+        for (number, is_here) in [(3, false), (4, true)] {
+            let mut program = t.is_seen(number).await;
+            began(&t, number as i64);
+            if is_here {
+                drop(t.screen.stop_device(LAPTOP));
+            } else {
+                t.looks(ends(number)).await;
+            }
+            program.says(drawing).await;
+            sleep(s(6)).await;
+            assert_eq!(last(&t), Some(number as i64), "{is_here}");
+        }
+
+        // What takes "Always" away leaves it.
+        drop(t.registry.borrow_mut().trust.deny(LAPTOP, &BOTH));
+        drop(t.registry.borrow_mut().trust.forget_always());
+        assert_eq!(last(&t), Some(4));
+        // It goes with the pair, and does not come back with a new one.
+        drop(t.registry.borrow_mut().trust.remove(LAPTOP));
+        drop(t.registry.borrow_mut().trust.keep(device(LAPTOP, &BOTH)));
+        assert_eq!(last(&t), None);
     }
 }
 
@@ -1824,15 +1899,4 @@ async fn a_program_that_talks_without_end_is_ended_too() {
     let here = LocalSet::new();
     let ended = timeout(s(60), here.run_until(test)).await;
     ended.expect("it never ends");
-}
-
-#[test]
-fn the_clock_has_two_numbers() {
-    let Some(now) = clock::now() else {
-        // Some containers have none.
-        return assert!(!std::path::Path::new("/etc/localtime").exists());
-    };
-    let (hour, minute) = now.split_once(':').expect("two numbers");
-    let is_below = |text: &str, end: u8| text.len() == 2 && text.parse().is_ok_and(|n: u8| n < end);
-    assert!(is_below(hour, 24) && is_below(minute, 60), "{now}");
 }

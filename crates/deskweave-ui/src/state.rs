@@ -177,6 +177,8 @@ pub struct Device {
     pub told: Place,
     /// It sees this screen without a question.
     pub always_sees: bool,
+    /// When it saw this screen last, such as "today at 10:38". Empty: never.
+    pub last_look: String,
     /// It cannot be told where it stands.
     pub older: bool,
     /// One of the two is a Mac, and the other is not. An older version does not say it.
@@ -922,7 +924,11 @@ fn one(known: &Known, device: &Device) -> Part {
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
         let is_phone = device.kind == Kind::Phone;
-        let text = w::not_here(&device.last, known.no_network, is_phone);
+        let mut text = w::not_here(&device.last, known.no_network, is_phone);
+        // Whoever comes home and finds it off wants to know that. To stop it is above the page.
+        if let Some(last) = last_look(known, device, true) {
+            text = format!("{text}\n{}", last.text);
+        }
         let mut part = said(name, text);
         part.said.problem = device.problem.clone().unwrap_or_default();
         return Part { presses, ..part };
@@ -1025,7 +1031,27 @@ fn rows(known: &Known, device: &Device, place: Place) -> Vec<Line> {
             ..stands(place)
         });
     }
+    // Below the row that it is about: the newest of the two that can be there. An administrator can have locked both.
+    let row = rows.iter().rposition(|row| row.icon == "screen-look");
+    if let Some(line) = last_look(known, device, row.is_none()) {
+        rows.insert(row.map_or(rows.len(), |row| row + 1), line);
+    }
     rows
+}
+
+/// Whether this one looks at the screen here, or when it last did. It has no name: it goes on with the row above.
+/// `alone`: no row says of which screen it speaks.
+fn last_look(known: &Known, device: &Device, alone: bool) -> Option<Line> {
+    let sight = known.sight.as_ref();
+    let looks = sight.filter(|it| it.shows && it.stage == Stage::On && it.device == device.id);
+    if let Some(it) = looks {
+        return Some(Line {
+            press: it.press(w::STOP, "stop"),
+            ..line("", w::looks_now(alone), LineKind::Button)
+        });
+    }
+    let when = device.last_look.as_str();
+    (!when.is_empty()).then(|| line("", w::last_looked(when, alone), LineKind::Text))
 }
 
 /// Where a computer stands, to choose from.
