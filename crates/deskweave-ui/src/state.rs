@@ -46,6 +46,8 @@ pub struct Known {
     pub theme: Theme,
     /// `None`: this Deskweave does not have it.
     pub at_login: Option<bool>,
+    /// This desktop starts nothing at login without a line in its own settings.
+    pub login_line: Option<LoginLine>,
     pub icon: Option<bool>,
     /// A pop-up when a computer goes or is back.
     pub arrivals: Option<bool>,
@@ -93,6 +95,15 @@ pub struct Known {
     pub undo: Option<Undo>,
     /// Something about all of it is wrong. It wins over everything else that wants to stand there.
     pub bar: Option<Problem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoginLine {
+    pub desktop: &'static str,
+    /// `None`: a path in it has a character that would break it.
+    pub line: Option<String>,
+    /// Just now.
+    pub copied: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1172,6 +1183,21 @@ fn settings(known: &Known) -> Part {
     ];
     lines.retain(|l| !(known.no_files && l.press.act == Act::Folder));
     lines.extend(at_login(known));
+    lines.extend(known.login_line.as_ref().map(|it| {
+        let text = w::needs_a_line(it.desktop);
+        let button = if it.copied {
+            w::LINE_COPIED
+        } else {
+            w::COPY_THE_LINE
+        };
+        match it.line {
+            None => line(&text, "", LineKind::Text),
+            Some(_) => Line {
+                press: press(button, Act::CopyLine),
+                ..line(&text, "", LineKind::Button)
+            },
+        }
+    }));
     let shows = if known.icon_broke {
         w::ICON_BROKE
     } else if known.no_panel {

@@ -103,6 +103,18 @@ export component App inherits Window {
         Do.rest = true;
         rest.restart();
     }
+    // Slint lets a program reach the clipboard only through a field. What is selected starts its cursor, which wakes the app
+    // twice a second, and only the loss of the keyboard ends that. So it has the keyboard for this moment.
+    public function copy(text: string) {
+        copied.text = text;
+        copied.focus();
+        copied.select-all();
+        copied.copy();
+        copied.text = "";
+        keys.focus();
+    }
+    // Nobody sees these colours. Without them Slint puts in its own, and 5 kB of code for them.
+    copied := TextInput { visible: false; read-only: true; color: transparent; selection-background-color: transparent; selection-foreground-color: transparent; text-cursor-width: 0px; }
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
     rest := Timer { interval: 500ms; running: Do.wait || Do.rest; triggered => { Do.wait = false; Do.rest = false; } }

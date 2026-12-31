@@ -328,6 +328,9 @@ pub const NAMES: &[&str] = &[
     "paused",
     "paused-device",
     "settings",
+    "login-line",
+    "login-line-copied",
+    "login-step",
     "no-panel",
     "keys",
     "edit",
@@ -764,6 +767,18 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             if name == "paused" { Open::Map } else { mac() }
         }
         "settings" => Open::Settings,
+        "login-line" | "login-line-copied" => {
+            known.login_line = Some(LoginLine {
+                desktop: "Hyprland",
+                line: Some("exec-once = deskweaved".into()),
+                copied: name == "login-line-copied",
+            });
+            Open::Settings
+        }
+        "login-step" => {
+            known.bar = line_on_top(w::ONE_MORE_STEP.into(), w::OK, Act::None);
+            Open::Map
+        }
         "no-panel" => {
             known.no_panel = true;
             Open::Settings

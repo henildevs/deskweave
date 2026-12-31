@@ -486,6 +486,9 @@ impl Desk {
                 };
             }
         }
+        if self.open == Open::Settings {
+            self.look_for_line();
+        }
         self.hold();
     }
 
