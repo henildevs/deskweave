@@ -20,7 +20,7 @@ use crate::capture::Shape;
 use crate::end::End;
 use crate::keys::Mine;
 use crate::line::{Mouth, Orders};
-use crate::message::{FromShow, FromView, HEAD, Note, Pointer};
+use crate::message::{FromShow, FromView, HEAD, Note, Pointer, Screens};
 use crate::pace::WAITING_PICTURES;
 use crate::show::{Never, last_order};
 use crate::tiles::part_numbers;
@@ -32,7 +32,7 @@ const QUIET: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(2);
 /// While it is old, so that it is not for longer than it has to be.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
-/// So many notes in this time: after some seconds without a network they come at once.
+/// So many notes in this time, and so many changes of the screen: after some seconds without a network they come at once.
 const NOTES: u32 = 40;
 const NOTES_WITHIN: Duration = Duration::from_secs(10);
 /// Answers that wait to go out. Far more than there can be parts under way.
@@ -44,6 +44,7 @@ pub enum News {
     /// The content of a part. While it is held, no other one can take its room.
     Part(Vec<u8>, OwnedSemaphorePermit),
     Note(Note),
+    Screens(Screens),
     /// There is something new about it, to be taken.
     Pointer(Arc<Newest>),
     /// Nothing comes any more, or it does again.
@@ -215,7 +216,7 @@ async fn read_stream(
         return Err(End::Broken.into());
     }
     let pointer = Arc::new(Newest::default());
-    let mut notes = Notes::new(Instant::now());
+    let [mut notes, mut changes] = [(); 2].map(|()| Notes::new(Instant::now()));
     loop {
         let what = FromShow::read(head).map_err(|_| End::Broken)?;
         let length = match what {
@@ -226,14 +227,27 @@ async fn read_stream(
                 }
                 1
             }
+            FromShow::Screens => {
+                if changes.are_too_many(Instant::now()) {
+                    break;
+                }
+                Screens::LENGTH
+            }
             FromShow::Place(length) | FromShow::Shape(length) => length,
         };
         let mut content = vec![0; length];
         stream.read_exact(&mut content).await.map_err(over)?;
-        if let FromShow::Note = what {
-            tell(News::Note(Note::read(content[0]).map_err(|_| End::Broken)?));
-        } else if pointer.put(what.pointer(&content).map_err(|_| End::Broken)?) {
-            tell(News::Pointer(pointer.clone()));
+        match what {
+            FromShow::Note => tell(News::Note(Note::read(content[0]).map_err(|_| End::Broken)?)),
+            FromShow::Screens => {
+                let screens = Screens::read(&content).map_err(|_| End::Broken)?;
+                tell(News::Screens(screens));
+            }
+            _ => {
+                if pointer.put(what.pointer(&content).map_err(|_| End::Broken)?) {
+                    tell(News::Pointer(pointer.clone()));
+                }
+            }
         }
         stream.read_exact(&mut head).await.map_err(over)?;
     }

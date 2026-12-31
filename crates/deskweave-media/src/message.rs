@@ -17,6 +17,11 @@ const GOT: u8 = 4;
 const DRAWN: u8 = 5;
 const SEEN: u8 = 6;
 const SHAPE: u8 = 7;
+const SCREENS: u8 = 8;
+const CHOOSE: u8 = 9;
+
+/// More have no room in the bar of the view.
+pub const MOST_SCREENS: u8 = 9;
 
 /// It breaks a rule, so the session ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +54,8 @@ pub enum FromShow {
     Place(usize),
     /// So many bytes.
     Shape(usize),
+    /// Six bytes.
+    Screens,
 }
 
 impl FromShow {
@@ -58,6 +65,7 @@ impl FromShow {
             (NOTE, 1) => Ok(Self::Note),
             (PLACE, length @ (0 | 4)) => Ok(Self::Place(length)),
             (SHAPE, length) if length <= longest_shape() => Ok(Self::Shape(length)),
+            (SCREENS, Screens::LENGTH) => Ok(Self::Screens),
             _ => Err(Strange),
         }
     }
@@ -86,6 +94,40 @@ impl Note {
 
     pub fn write(self) -> Vec<u8> {
         [&head(NOTE, 1)[..], &[self as u8 + 1]].concat()
+    }
+}
+
+/// Which of several screens is shown. Both count from 1. With one screen it is never sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screens {
+    /// From this picture on.
+    pub picture: u32,
+    pub shown: u8,
+    pub of: u8,
+}
+
+impl Screens {
+    pub const LENGTH: usize = 6;
+
+    pub fn read(content: &[u8]) -> Result<Self, Strange> {
+        let [a, b, c, d, shown, of] = *content else {
+            return Err(Strange);
+        };
+        if !(2..=MOST_SCREENS).contains(&of) || !(1..=of).contains(&shown) {
+            return Err(Strange);
+        }
+        let picture = u32::from_be_bytes([a, b, c, d]);
+        Ok(Self { picture, shown, of })
+    }
+
+    pub fn write(self) -> Vec<u8> {
+        let head = head(SCREENS, Self::LENGTH as u32);
+        [
+            &head[..],
+            &self.picture.to_be_bytes(),
+            &[self.shown, self.of],
+        ]
+        .concat()
     }
 }
 
@@ -183,6 +225,8 @@ pub enum FromView {
     Drawn(u32),
     /// Whether anybody can see the view.
     Seen(bool),
+    /// It wants to see this screen of [`Screens`]. Another [`Screens`] is the answer, also if the old one stays.
+    Choose(u8),
 }
 
 impl FromView {
@@ -194,6 +238,7 @@ impl FromView {
             Self::Got(number) => (GOT, number.to_be_bytes().to_vec()),
             Self::Drawn(number) => (DRAWN, number.to_be_bytes().to_vec()),
             Self::Seen(is) => (SEEN, vec![is.into()]),
+            Self::Choose(number) => (CHOOSE, vec![number]),
         };
         [&head(kind, content.len() as u32), &content[..]].concat()
     }
@@ -202,7 +247,7 @@ impl FromView {
     pub fn length(head: [u8; HEAD]) -> Result<usize, Strange> {
         match split(head) {
             (GOT | DRAWN, 4) => Ok(4),
-            (SEEN, 1) => Ok(1),
+            (SEEN | CHOOSE, 1) => Ok(1),
             _ => Err(Strange),
         }
     }
@@ -216,6 +261,7 @@ impl FromView {
             (GOT, _) => number().map(Self::Got),
             (DRAWN, _) => number().map(Self::Drawn),
             (SEEN, [is @ 0..=1]) => Ok(Self::Seen(*is == 1)),
+            (CHOOSE, [number @ 1..=MOST_SCREENS]) => Ok(Self::Choose(*number)),
             _ => Err(Strange),
         }
     }
@@ -240,6 +286,7 @@ mod tests {
             (FromView::Got(258), &[0, 0, 0, 4, 4, 0, 0, 1, 2][..]),
             (FromView::Drawn(7), &[0, 0, 0, 4, 5, 0, 0, 0, 7]),
             (FromView::Seen(true), &[0, 0, 0, 1, 6, 1]),
+            (FromView::Choose(9), &[0, 0, 0, 1, 9, 9]),
         ] {
             assert_eq!(said.write(), bytes);
             let (head, content) = bytes.split_first_chunk().expect("a head");
@@ -255,11 +302,16 @@ mod tests {
             [0, 0, 0, 4, PART],
             [0, 0, 0, 3, GOT],
             [0xff, 0xff, 0xff, 0xff, DRAWN],
+            [0, 0, 0, 2, CHOOSE],
             [0, 0, 0, 4, SEEN],
         ] {
             assert_eq!(FromView::length(head), Err(Strange), "{head:?}");
         }
         assert_eq!(FromView::read([0, 0, 0, 1, SEEN], &[2]), Err(Strange));
+        for number in [0, 10, 255] {
+            let head = [0, 0, 0, 1, CHOOSE];
+            assert_eq!(FromView::read(head, &[number]), Err(Strange));
+        }
         for head in [
             part_head(0),
             part_head(LARGEST_PART + 1),
@@ -337,5 +389,25 @@ mod tests {
         let bomb = compress(&vec![0; 1 << 20]);
         let bomb = [&good[..SHAPE_HEAD], &bomb].concat();
         assert_eq!(read_shape(&bomb), Err(Strange));
+    }
+
+    #[test]
+    fn several_screens_are_at_least_two_and_one_of_them_is_shown() {
+        let (picture, shown, of) = (0x0102_0304, 2, 9);
+        let screens = Screens { picture, shown, of };
+        let bytes = screens.write();
+        assert_eq!(bytes, [0, 0, 0, 6, 8, 1, 2, 3, 4, 2, 9]);
+        let head = |length| FromShow::read([0, 0, 0, length, SCREENS]);
+        assert_eq!(head(6), Ok(FromShow::Screens));
+        assert!(head(5).is_err() && head(7).is_err());
+        assert_eq!(Screens::read(&bytes[HEAD..]), Ok(screens));
+        for (shown, of) in [(0, 2), (3, 2), (1, 1), (1, 0), (1, 10), (255, 255)] {
+            assert_eq!(
+                Screens::read(&[0, 0, 0, 1, shown, of]),
+                Err(Strange),
+                "{shown} of {of}"
+            );
+        }
+        assert!(Screens::read(&[0; 5]).is_err());
     }
 }

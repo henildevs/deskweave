@@ -147,6 +147,8 @@ pub enum FromMedia {
     Token { token: String },
     /// This older Windows sends pictures by itself, so only what changed is compared from now on. Only for the log.
     Steady,
+    /// `show`: whoever looks can choose one of so many screens. Not said if there is only one.
+    Screens { of: u8 },
     /// `show`: the first picture leaves. `view`: it is drawn.
     Drawing,
     /// One of [`ENDS`].
@@ -173,6 +175,7 @@ impl fmt::Debug for FromMedia {
             Self::Desktop { .. } => "Desktop",
             Self::Token { .. } => "Token",
             Self::Steady => "Steady",
+            Self::Screens { .. } => "Screens",
             Self::Drawing => "Drawing",
             Self::Ended { .. } => "Ended",
         })
@@ -194,10 +197,22 @@ impl FromMedia {
                 token: text("token").filter(|token| is_token(token))?,
             },
             "steady" => Self::Steady,
+            "screens" => Self::Screens {
+                of: line["of"].as_u64().filter(|of| (2..=9).contains(of))? as u8,
+            },
             "drawing" => Self::Drawing,
             "ended" => Self::Ended { why: text("why")? },
             _ => return None,
         })
+    }
+}
+
+/// What the sign names, for who sees `of` screens here.
+pub fn seen_here(of: u64) -> String {
+    match of {
+        0 | 1 => "this screen".to_owned(),
+        2 => "both screens".to_owned(),
+        of => format!("all {of} screens"),
     }
 }
 
@@ -277,6 +292,8 @@ mod tests {
             r#"{"say":"token","token":"a b~"}"#,
             r#"{"say":"token","token":""}"#,
             r#"{"say":"steady"}"#,
+            r#"{"say":"screens","of":2}"#,
+            r#"{"say":"screens","of":9}"#,
             r#"{"say":"drawing"}"#,
             r#"{"say":"ended","why":"closed"}"#,
         ] {
@@ -291,6 +308,10 @@ mod tests {
             r#"{"say":"hello"}"#,
             r#"{"say":"key"}"#,
             r#"{"say":"desktop","asks":1}"#,
+            r#"{"say":"screens"}"#,
+            r#"{"say":"screens","of":1}"#,
+            r#"{"say":"screens","of":10}"#,
+            r#"{"say":"screens","of":258}"#,
             r#"{"say":"token"}"#,
             r#"{"say":"token","token":"a\nb"}"#,
             r#"{"say":"token","token":"ä"}"#,

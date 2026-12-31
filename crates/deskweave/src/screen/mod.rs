@@ -158,6 +158,8 @@ struct Session {
     since: Option<String>,
     /// Its name, from then on.
     name: Option<String>,
+    /// So many screens the other one can choose from, if that is more than one.
+    screens: Option<u8>,
     /// Stopped or removed by somebody here: a late word of the program does not bring the sign back.
     is_known: bool,
     view: Option<View>,
@@ -254,6 +256,21 @@ fn open_socket(registry: &Registry, session: &Session) -> Option<(UdpSocket, u16
 }
 
 impl Session {
+    /// What stays of it when it is over: somebody here has to see it.
+    fn sign(&self) -> ScreenNow {
+        ScreenNow {
+            number: self.number,
+            device: self.device.clone(),
+            shows: true,
+            stage: "ends".to_owned(),
+            seen: true,
+            name: self.name.clone(),
+            since: self.since.clone(),
+            screens: self.screens,
+            leave_open: false,
+        }
+    }
+
     fn new(number: u64, device: &str, shows: bool, stage: Stage, limit: Duration) -> Self {
         Self {
             number,
@@ -273,6 +290,7 @@ impl Session {
             has_shown: false,
             since: None,
             name: None,
+            screens: None,
             is_known: false,
             view: None,
             other: None,
@@ -284,6 +302,11 @@ impl Session {
     fn go(&mut self, stage: Stage, limit: Option<Duration>) {
         self.stage = stage;
         self.limit = limit.and_then(after);
+    }
+
+    /// Its program may say from how many screens. Also when it has just ended: the sign stands a little longer.
+    fn may_choose(&self, own: u64) -> bool {
+        self.own == own && self.shows && matches!(self.stage, Stage::On { .. } | Stage::Ends)
     }
 
     /// The type of what we send in it.
@@ -469,6 +492,7 @@ impl Screen {
             seen: s.seen,
             name: s.name.clone(),
             since: s.since.clone(),
+            screens: s.screens,
             leave_open: s.shows && !self.desk().icon_is_shown(),
         });
         let last = state.last.clone();
@@ -816,6 +840,13 @@ impl Screen {
     /// A word of the program of session `own`.
     fn on_media(self: &Rc<Self>, own: u64, message: FromMedia) {
         let mut state = self.state.borrow_mut();
+        if let (FromMedia::Screens { of }, Some(s)) = (&message, &mut state.now)
+            && s.may_choose(own)
+        {
+            // It never changes, see docs/protocol.md.
+            s.screens = s.screens.max(Some(*of));
+            return self.changed();
+        }
         // Also when the other computer has just ended it.
         match (&message, &state.now) {
             (FromMedia::Token { token }, Some(s)) if s.own == own && s.may_renew() => {
@@ -834,17 +865,7 @@ impl Screen {
                 (self.registry.borrow_mut().trust).looked(&s.device, s.began, None);
                 self.changes.mark(changes::DEVICES);
                 if !s.is_known {
-                    let sign = ScreenNow {
-                        number: s.number,
-                        device: s.device.clone(),
-                        shows: true,
-                        stage: "ends".to_owned(),
-                        seen: true,
-                        name: s.name.clone(),
-                        since: s.since.clone(),
-                        leave_open: false,
-                    };
-                    state.sign = Some((sign, Instant::now() + SIGN));
+                    state.sign = Some((s.sign(), Instant::now() + SIGN));
                 }
                 if let Some(s) = &mut state.now {
                     s.has_shown = true;

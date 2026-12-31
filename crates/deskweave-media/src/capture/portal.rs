@@ -7,9 +7,8 @@
 //! waits for who packs them, and the desktop gets the others back at once. While nobody fetches anything, it draws nothing for
 //! us. Its sign goes with the session, and that ends with [`Portal`] or with this program.
 
-use std::fs::File;
-use std::io::{Read as _, Write as _};
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
+use std::io::Write as _;
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::pin::pin;
 use std::sync::mpsc;
@@ -26,7 +25,7 @@ use self::ask::{NAME, SAYS_WHY};
 use self::switch::{Came, NOBODY, Now, Switch, Turn};
 use self::words::{Asks, Word};
 use super::pipewire::{New, Number, Picture, PipeWire, Size, Stream};
-use super::{Ask, End, News, NotOpen, Pointer, Shape, Told};
+use super::{Ask, Bell, End, News, NotOpen, Pointer, Shape, Told};
 use crate::process;
 use crate::show::Gone;
 use crate::tiles::{Frame, Rect};
@@ -64,18 +63,13 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     /// Readable: there is something new.
-    bell: File,
+    bell: Bell,
     /// The other way round.
     wake: Notify,
 }
 
 impl Shared {
     fn new() -> std::io::Result<Self> {
-        // SAFETY: it takes no pointer.
-        let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        if bell < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
         let state = State {
             waits: None,
             changes: None,
@@ -90,8 +84,7 @@ impl Shared {
         };
         Ok(Self {
             state: Mutex::new(state),
-            // SAFETY: it is new, and nobody else has it.
-            bell: File::from(unsafe { OwnedFd::from_raw_fd(bell) }),
+            bell: Bell::new()?,
             wake: Notify::new(),
         })
     }
@@ -116,19 +109,10 @@ impl Shared {
         }
     }
 
-    fn ring(&self) {
-        // It cannot be full: nobody rings so often.
-        let _ = (&self.bell).write(&1_u64.to_ne_bytes());
-    }
-
     /// Until it rings, but only for so long.
     fn wait(&self, limit: Duration) {
-        super::wait(self.bell.as_fd(), Some(limit));
-        self.silence();
-    }
-
-    fn silence(&self) {
-        let _ = (&self.bell).read(&mut [0; 8]);
+        super::wait(self.bell.as_fd(), None, Some(limit));
+        self.bell.silence();
     }
 }
 
@@ -318,7 +302,7 @@ impl Portal {
 
     /// Waits for nothing. The last call before each wait for the descriptor.
     pub fn news(&mut self) -> Result<News, End> {
-        self.shared.silence();
+        self.shared.bell.silence();
         let mut state = self.shared.lock_open()?;
         self.shared.somebody_asks(&mut state);
         Ok(News {
@@ -348,7 +332,7 @@ impl Portal {
         }
         if has_waited {
             // To wait has silenced the bell, and the pointer may have news, too.
-            self.shared.ring();
+            self.shared.bell.ring();
         }
         self.changes.clear();
         if let Some((number, picture)) = state.waits.take() {
@@ -473,7 +457,7 @@ async fn work(
             end = broken("PipeWire has ended");
         }
         shared.lock().end = Some(end.clone());
-        shared.ring();
+        shared.bell.ring();
         tell(Told::Ended(end));
     }
     // It closes the session when it hears nothing more of us, and then it goes.
@@ -549,7 +533,7 @@ async fn run(asks: &mut Asks, mut stream: Stream, shared: &Shared) -> Result<Opt
                 stream.set_active(is_on);
             }
             if turn.call {
-                shared.ring();
+                shared.bell.ring();
             }
             turn.wake
         };
@@ -583,7 +567,7 @@ fn pass_on(stream: &mut Stream, shared: &Shared) -> Result<(), String> {
         give_back(stream, &mut state);
     }
     if is_new {
-        shared.ring();
+        shared.bell.ring();
     }
     give_back(stream, &mut shared.lock());
     Ok(())
