@@ -15,6 +15,7 @@ mod pointers;
 #[cfg(target_os = "linux")]
 use std::cell::Cell;
 use std::collections::VecDeque;
+#[cfg(not(target_os = "macos"))]
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,6 +24,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use deskweave_core::screen_line::FromMedia;
+#[cfg(target_os = "macos")]
+use mac::Dots;
+#[cfg(not(target_os = "macos"))]
 use softbuffer::{Context, Rect, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -159,6 +163,7 @@ fn hear_of_a_sudden_end(says: &tokio::sync::mpsc::Sender<Say>, mouth: &'static M
     unsafe { libc::atexit(ends) };
 }
 
+#[cfg(not(target_os = "macos"))]
 type Dots = Surface<Rc<Window>, Rc<Window>>;
 
 struct App {
@@ -198,8 +203,6 @@ struct App {
     is_x11: bool,
     /// The system makes a picture larger, for nearly nothing.
     can_stretch: bool,
-    #[cfg(target_os = "macos")]
-    below: Option<mac::Below>,
     #[cfg(target_os = "macos")]
     green: objc2::rc::Retained<mac::Green>,
     /// Read before the fence, where the desktop does not draw them itself.
@@ -359,8 +362,6 @@ impl App {
             is_x11: false,
             can_stretch: false,
             #[cfg(target_os = "macos")]
-            below: None,
-            #[cfg(target_os = "macos")]
             green: mac::Green::new(),
             #[cfg(target_os = "linux")]
             pointers: Vec::new(),
@@ -405,6 +406,9 @@ impl App {
                 self.is_title_bar = true;
             }
         }
+        #[cfg(target_os = "macos")]
+        let surface = Dots::new(&window).ok_or("no view")?;
+        #[cfg(not(target_os = "macos"))]
         let surface = Surface::new(&Context::new(window.clone())?, window.clone())?;
         #[cfg(target_os = "linux")]
         let mut surface = surface;
@@ -429,8 +433,7 @@ impl App {
         {
             mac::takes_no_text(&window);
             self.green.takes(&window);
-            self.below = mac::Below::new(&window)?;
-            self.can_stretch = self.below.is_some();
+            self.can_stretch = true;
         }
         let size = window.inner_size();
         self.face.set_scale(window.scale_factor());
@@ -514,13 +517,10 @@ impl App {
         }
     }
 
-    fn draw(&mut self) -> Result<(), softbuffer::SoftBufferError> {
-        let (Some(width), Some(height)) = (
-            NonZeroU32::new(self.scene.width as u32),
-            NonZeroU32::new(self.scene.height as u32),
-        ) else {
+    fn draw(&mut self) -> Result<(), End> {
+        if self.scene.all().is_empty() {
             return Ok(());
-        };
+        }
         let now = Instant::now();
         if !self.can_be_seen(now) {
             return Ok(());
@@ -540,28 +540,26 @@ impl App {
             // A little less, so that no picture of the screen is missed.
             self.pointer.every = Duration::from_secs_f64(0.9 / rate.clamp(30.0, 500.0));
         }
-        #[cfg(target_os = "macos")]
-        if let (Some(below), Some(picture)) = (&mut self.below, self.decoder.picture())
-            && self.fit.needs_the_system()
-        {
-            let picture = self.fit.shown(picture);
-            below.draw(&self.face, &self.scene, picture, surface, &shown)?;
-            self.has_shown(show_all, now);
-            return Ok(());
-        }
-        surface.resize(width, height)?;
-        let mut dots = surface.buffer_mut()?;
-        let missing = missing(&self.changes, dots.age().into(), self.scene.all());
         let picture = self.decoder.picture().map(|all| self.fit.shown(all));
-        for area in missing {
-            self.face.draw(&self.scene, picture, &mut dots, area);
-        }
-        window.pre_present_notify();
-        let shown: Vec<Rect> = shown.iter().filter_map(|area| rect(*area)).collect();
-        dots.present_with_damage(&shown)?;
         #[cfg(target_os = "macos")]
-        if let Some(below) = &mut self.below {
-            below.clear();
+        {
+            let picture = (picture, self.fit.needs_the_system());
+            let new = (!show_all).then_some(&*shown);
+            surface.draw(&self.face, &self.scene, picture, new)?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let gone = |_| End::DisplayGone;
+            let side = |length: i32| NonZeroU32::new(length as u32).unwrap_or(NonZeroU32::MIN);
+            let (width, height) = (side(self.scene.width), side(self.scene.height));
+            surface.resize(width, height).map_err(gone)?;
+            let mut dots = surface.buffer_mut().map_err(gone)?;
+            for area in missing(&self.changes, dots.age().into(), self.scene.all()) {
+                self.face.draw(&self.scene, picture, &mut dots, area);
+            }
+            window.pre_present_notify();
+            let shown: Vec<Rect> = shown.iter().filter_map(|area| rect(*area)).collect();
+            dots.present_with_damage(&shown).map_err(gone)?;
         }
         self.has_shown(show_all, now);
         Ok(())
@@ -950,6 +948,7 @@ impl Hand {
 }
 
 /// What a buffer lacks that was drawn `age` times ago. 0: it has nothing that counts.
+#[cfg(any(test, not(target_os = "macos")))]
 fn missing(changes: &VecDeque<Option<Vec<Area>>>, age: usize, all: Area) -> Vec<Area> {
     let since: Option<Vec<_>> = changes.iter().take(age).map(Option::as_ref).collect();
     match since {
@@ -960,6 +959,7 @@ fn missing(changes: &VecDeque<Option<Vec<Area>>>, age: usize, all: Area) -> Vec<
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn rect(area: Area) -> Option<Rect> {
     Some(Rect {
         x: area.x.try_into().ok()?,

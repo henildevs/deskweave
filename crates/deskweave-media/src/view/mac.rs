@@ -7,25 +7,26 @@
 //! and passwords. From macOS 26 on other programs draw that; the fence keeps them away, and AppKit asks for them again without a
 //! pause, which costs a whole core. `winit` says of each view that it takes text. Ours takes only keys.
 //!
-//! And what macOS does better than we could: it makes a picture larger, with the graphics card.
+//! And where the view is drawn, see `surface.rs`.
+
+mod surface;
 
 use std::ffi::CStr;
-use std::num::NonZeroU32;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ClassBuilder, Imp, NSObject, Sel};
 use objc2::{class, define_class, ffi, msg_send, sel};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGColorSpace};
-use objc2_quartz_core::{CALayer, CATransaction, kCAGravityResizeAspect};
-use softbuffer::{Context, SoftBufferError, Surface};
+use objc2_core_graphics::CGColor;
+use objc2_quartz_core::{CALayer, kCAGravityResizeAspect};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-use super::Dots;
+use surface::{Surface, quietly};
+
 use super::face::{Area, Face, GROUND, Scene};
+use crate::end::End;
 use crate::tiles::Picture;
 
 /// Words of AppKit: which button, and that there is no full screen of macOS (on, off).
@@ -73,146 +74,110 @@ impl Green {
     }
 }
 
-/// The picture in its own size, in a layer below the one that has all else. macOS stretches it over the room that it has, and
-/// it keeps its shape. The bar above it keeps the dots of the screen.
-pub struct Below {
-    dots: Dots,
+/// All that is seen. A picture that has to become larger is in a layer of its own, in its own size: macOS stretches it over the
+/// room that it has, and it keeps its shape. Then the other one, above it, has only the bar, in the dots of the screen.
+pub struct Dots {
     view: Retained<CALayer>,
-    layer: Retained<CALayer>,
-    above: Retained<CALayer>,
-    is_shown: bool,
+    below: Surface,
+    above: Surface,
 }
 
-impl Below {
-    /// `None`: then the view makes it larger itself.
-    pub fn new(window: &Rc<Window>) -> Result<Option<Self>, SoftBufferError> {
-        let Some(view) = view(window) else {
-            return Ok(None);
+impl Dots {
+    pub fn new(window: &Window) -> Option<Self> {
+        let view = view(window)?;
+        // SAFETY: plain calls of AppKit.
+        let view: Retained<CALayer> = unsafe {
+            let () = msg_send![view, setWantsLayer: true];
+            let view: Option<_> = msg_send![view, layer];
+            view?
         };
-        // The newest one that `softbuffer` has put there.
-        let newest = |view: &CALayer| {
-            // SAFETY: nobody changes them meanwhile, as this is the main thread.
-            unsafe { view.sublayers() }.and_then(|all| all.lastObject())
-        };
-        // SAFETY: a plain call of AppKit.
-        let view: Option<Retained<CALayer>> = unsafe { msg_send![view, layer] };
-        let Some((view, above)) = view.and_then(|view| newest(&view).map(|above| (view, above)))
-        else {
-            return Ok(None);
-        };
-        let dots = Surface::new(&Context::new(window.clone())?, window.clone())?;
-        let Some(layer) = newest(&view).filter(|layer| *layer != above) else {
-            return Ok(None);
-        };
-        layer.setZPosition(-1.0);
+        let (below, above) = (Surface::new(&view), Surface::new(&view));
         // SAFETY: a word of the system.
-        layer.setContentsGravity(unsafe { kCAGravityResizeAspect });
-        Ok(Some(Self {
-            dots,
-            view,
-            layer,
-            above,
-            is_shown: false,
-        }))
+        below
+            .layer
+            .setContentsGravity(unsafe { kCAGravityResizeAspect });
+        Some(Self { view, below, above })
     }
 
-    /// `new` are the areas of the view that look different.
+    /// `new` are the areas of the view that look different, `None` is all of it. With `stretches` the picture has the size of
+    /// its own.
     pub fn draw(
         &mut self,
         face: &Face,
         scene: &Scene,
-        picture: &Picture,
-        above: &mut Dots,
-        new: &[Area],
-    ) -> Result<(), SoftBufferError> {
+        (picture, stretches): (Option<&Picture>, bool),
+        new: Option<&[Area]>,
+    ) -> Result<(), End> {
+        let Some(picture) = picture.filter(|_| stretches) else {
+            let paints = |dots: &mut [u32], area| face.draw(scene, picture, dots, area);
+            (self.above).draw((scene.width, scene.height), new, paints)?;
+            if new.is_none() {
+                quietly(|| self.fits(&self.above.layer, scene, scene.all()));
+            }
+            self.below.clear();
+            return Ok(());
+        };
         let bar = face.bar_area(scene);
-        let is_all = !self.is_shown || new.contains(&scene.all());
-        if is_all || new.iter().any(|area| *area != bar) {
-            let alone = Scene {
-                width: picture.width.into(),
-                height: picture.height.into(),
-                is_full: true,
-                has_bar: false,
-                from: (0, 0),
-                ..scene.clone()
-            };
-            show(&mut self.dots, face, &alone, Some(picture))?;
+        let alone = Scene {
+            width: picture.width.into(),
+            height: picture.height.into(),
+            is_full: true,
+            has_bar: false,
+            from: (0, 0),
+            ..scene.clone()
+        };
+        // The areas are those of a picture that is not stretched.
+        let start = face.on_view(scene, picture, alone.all());
+        let parts = new.map(|new| {
+            let parts = new.iter().filter(|area| **area != bar).map(|area| Area {
+                x: area.x - start.x,
+                y: area.y - start.y,
+                ..*area
+            });
+            parts.collect::<Vec<_>>()
+        });
+        if parts.as_ref().is_none_or(|parts| !parts.is_empty()) {
+            let paints = |dots: &mut [u32], area| face.draw(&alone, Some(picture), dots, area);
+            (self.below).draw((alone.width, alone.height), parts.as_deref(), paints)?;
         }
-        if is_all {
-            let ground = GROUND[usize::from(scene.is_dark)];
-            quietly(|| self.fits(face.room(scene), scene, ground));
-            self.is_shown = true;
-        }
-        if is_all || new.contains(&bar) {
+        if new.is_none_or(|new| new.contains(&bar)) {
             if scene.has_bar {
                 let alone = Scene {
                     height: bar.height,
                     ..scene.clone()
                 };
-                show(above, face, &alone, None)?;
+                let paints = |dots: &mut [u32], area| face.draw(&alone, None, dots, area);
+                (self.above).draw((bar.width, bar.height), None, paints)?;
             } else {
-                clear(&self.above);
+                self.above.clear();
             }
+        }
+        if new.is_none() {
+            let ground = GROUND[usize::from(scene.is_dark)];
+            let share = |shift: u32| CGFloat::from((ground >> shift) as u8) / 255.0;
+            let ground = CGColor::new_srgb(share(16), share(8), share(0), 1.0);
+            quietly(|| {
+                self.fits(&self.below.layer, scene, face.room(scene));
+                self.below.layer.setBackgroundColor(Some(&ground));
+                self.fits(&self.above.layer, scene, bar);
+            });
         }
         Ok(())
     }
 
-    /// `softbuffer` gives it the size of the whole view each time that one gets another.
-    fn fits(&self, room: Area, scene: &Scene, ground: u32) {
+    /// Gives a layer this area of the view. Its measures are not in dots, and begin at the bottom if nobody has turned them.
+    fn fits(&self, layer: &CALayer, scene: &Scene, area: Area) {
         let all = self.view.bounds().size;
-        // Its measures are not in dots.
         let one = |dots: i32| f64::from(dots) * all.height / f64::from(scene.height.max(1));
-        let bar = one(room.y);
+        let (y, height) = (one(area.y), one(area.height));
         let y = if self.view.contentsAreFlipped() {
-            bar
+            y
         } else {
-            0.0
+            all.height - y - height
         };
-        self.layer.setFrame(CGRect::new(
-            CGPoint::new(0.0, y),
-            CGSize::new(all.width, all.height - bar),
-        ));
-        let share = |shift: u32| CGFloat::from((ground >> shift) as u8) / 255.0;
-        let colour = [share(16), share(8), share(0), 1.0];
-        // SAFETY: four numbers, as this space has three colours.
-        let colour =
-            unsafe { CGColor::new(CGColorSpace::new_device_rgb().as_deref(), colour.as_ptr()) };
-        self.layer.setBackgroundColor(colour.as_deref());
+        let (place, size) = (CGPoint::new(0.0, y), CGSize::new(all.width, height));
+        layer.setFrame(CGRect::new(place, size));
     }
-
-    /// The view draws all of it again, and this one keeps no memory.
-    pub fn clear(&mut self) {
-        if std::mem::take(&mut self.is_shown) {
-            clear(&self.layer);
-            quietly(|| self.layer.setBackgroundColor(None));
-        }
-    }
-}
-
-fn show(
-    to: &mut Dots,
-    face: &Face,
-    scene: &Scene,
-    picture: Option<&Picture>,
-) -> Result<(), SoftBufferError> {
-    let side = |length: i32| NonZeroU32::new(length.max(1) as u32).unwrap_or(NonZeroU32::MIN);
-    to.resize(side(scene.width), side(scene.height))?;
-    let mut dots = to.buffer_mut()?;
-    face.draw(scene, picture, &mut dots, scene.all());
-    dots.present()
-}
-
-fn clear(layer: &CALayer) {
-    // SAFETY: nothing is always good.
-    quietly(|| unsafe { layer.setContents(None) });
-}
-
-/// Otherwise macOS lets each change of a layer take a quarter of a second.
-fn quietly(does: impl FnOnce()) {
-    CATransaction::begin();
-    CATransaction::setDisableActions(true);
-    does();
-    CATransaction::commit();
 }
 
 pub fn was_pressed() -> bool {

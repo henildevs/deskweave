@@ -415,7 +415,7 @@ impl Face {
         }
     }
 
-    /// `dots` has `width` times `height`. All of them in this area are written, and no other one.
+    /// `dots` has `height` rows, each at least `width` long. All of them in this area are written, and no other one.
     pub fn draw(&self, scene: &Scene, picture: Option<&Picture>, dots: &mut [u32], only: Area) {
         let mode = usize::from(scene.is_dark);
         let all = Area {
@@ -425,7 +425,7 @@ impl Face {
             height: scene.height,
         };
         let mut sheet = Sheet {
-            width: scene.width,
+            row: dots.len() / scene.height.max(1) as usize,
             only: only.and(all),
             dots,
         };
@@ -572,7 +572,8 @@ fn mix(old: u32, new: u32, share: u32) -> u32 {
 }
 
 struct Sheet<'a> {
-    width: i32,
+    /// How long a row is.
+    row: usize,
     /// Nothing outside of it is touched. It is on the sheet.
     only: Area,
     dots: &'a mut [u32],
@@ -586,7 +587,7 @@ impl Sheet<'_> {
         if !(self.only.y..self.only.y + self.only.height).contains(&y) || to <= from {
             return (from, &mut []);
         }
-        let start = y as usize * self.width as usize;
+        let start = y as usize * self.row;
         (
             from,
             &mut self.dots[start + from as usize..start + to as usize],
