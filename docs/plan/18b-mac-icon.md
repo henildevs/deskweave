@@ -202,8 +202,26 @@ Before, this row did not exist on a Mac.
 - After the menu was opened once, the icon keeps 2 to 3 MB more. A hundred openings add 1.1 to 1.4 MB, most of it in the first
   twenty (R11: 9.1 MB own and 28 MB in all on macOS 26), and a hundred new states nothing (R10). After a thousand it has 8.4 MB of its own on
   macOS 15 and 9.8 MB on 26: 0.5 to 1.1 KB for each opening, and that is macOS's own (review).
-- On Intel, where CI looks. Set by the rule of plan 19: little more than what is measured, and one step more only with a reason.
+- These are the limits on Intel, where every pull request is measured. Set by the rule of plan 19: little more than what is measured, and one step more only with a reason.
 - `MAX_BYTES` of the disk image stayed at 4,560,000 for each kind of processor. With the icon it had 4.09 million. (Now 4,020,000 and 3.86 million, since the app has nothing any more that reads pictures for Slint.)
+
+**With Apple silicon** everything has limits of its own, so that those of Intel stay as low as they are. The full run checks them on macOS 26
+(`macos-arm-tests`). Measured on 31 December in 18 rounds on three machines:
+
+| With Apple silicon | Limit | Measured | Limit on Intel |
+|---|---|---|---|
+| Own memory of the service (footprint), at rest and with each part on | 2560 KiB | 2001 to 2321 | 6144 KiB, but of all its memory (RSS) |
+| Own memory of the icon | 7680 KiB | 6737 to 6913 | 5632 KiB |
+| All memory of the icon (RSS) | 45,056 KiB | 41,040 to 41,248 | 24,576 KiB |
+| Own memory of the app, at twice the scale | 33,792 KiB | 26,866 to 30,914 | 17,408 KiB |
+| Size of the service | 2,310,144 bytes | 2,287,248 | 2,658,304 bytes |
+| Size of the icon | 376,832 bytes | 355,568 | 360,448 bytes |
+| Size of the app | 5,029,888 bytes | 4,962,352 | 5,505,024 bytes |
+
+- **Why more memory:** see R12 above. The app also has three old pictures of itself that macOS does not take back there (`docs/plan/06-window.md`).
+- **Why the service by its own memory:** all its memory together is about 10 MB there, and three quarters of that are parts of macOS that all programs share.
+- **How much room:** about 10 % for memory, as on Intel. A program for Apple silicon grows in steps of 16 KiB, so each size has room for at
+  least one step. Else a change of a few bytes, which passes on Intel, could make the full run red.
 
 ## Tests
 

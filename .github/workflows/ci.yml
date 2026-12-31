@@ -553,7 +553,7 @@ jobs:
   macos-arm-tests:
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 35 # 24 were needed, 6 of them for the app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
@@ -568,8 +568,11 @@ jobs:
       - run: cargo test --lib --locked -- --nocapture --test-threads=1 kvm::macos_capture
         env:
           DESKWEAVE_TEST_KVM: "macos"
-      # The program for ARM has other texts of the libraries. No other job builds it before a release.
-      - run: cargo build --release --locked && python3 scripts/shipped.py target/release/deskweave{,d,-icon}
+      # The programs for ARM have other texts of the libraries and limits of their own. No other job builds them before a release.
+      - run: cargo build --release --locked
+      - run: scripts/budget.sh target/release
+      - run: cargo build -p deskweave-ui --bins --profile window --locked && cp target/release/deskweaved target/window/
+      - run: scripts/budget.sh target/window window
       # The tests before have looked for others in the network. Here macOS asks whether they may, and that would lie over the pictures.
       - run: |
           osascript <<'E'
