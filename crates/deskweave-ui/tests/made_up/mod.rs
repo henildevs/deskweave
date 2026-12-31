@@ -732,11 +732,14 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             Open::Map
         }
         "map-files-arrived" | "map-files-sent" => {
-            let is_there = name == "map-files-arrived";
-            let went = |of, files, folders| Early {
-                done: Some(is_there),
-                is_folder: folders == 1,
-                ..early(of, ["", &w::arrived(files, folders, is_there)], "", 0, "")
+            let went = |of, files, folders| {
+                // A phone never says that it has a file.
+                let is_there = name == "map-files-arrived" && of != "phone";
+                Early {
+                    done: Some(is_there),
+                    is_folder: folders == 1,
+                    ..early(of, ["", &w::arrived(files, folders, is_there)], "", 0, "")
+                }
             };
             known.early = vec![went("mac", 3, 0), went("imac", 1, 1), went("phone", 1, 0)];
             Open::Map
