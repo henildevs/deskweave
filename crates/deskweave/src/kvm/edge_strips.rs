@@ -1043,6 +1043,13 @@ impl Desk {
         }
     }
 
+    /// Only what was given on last tells that. Something older may still be on its way.
+    fn came_back(&mut self, time: u32) {
+        if self.ours.first() == Some(&time) {
+            self.has_followed();
+        }
+    }
+
     /// The desktop has heard of us: what comes from now on is no part of that way.
     fn has_followed(&mut self) {
         self.follow();
@@ -1085,12 +1092,15 @@ impl Desk {
         let (from, to) = (self.pressed_from, self.pointer_at());
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let place = self.on_the_screen(from);
+        // What was given on last has let the pointer go already, so the program would hear one release more. A list that is
+        // open there may close by that.
+        let is_free = self.is_given && self.down.is_empty();
         // It may have crossed since.
         if self.is_resting()
             && let Some(hand) = self.let_through()
         {
             // So all are let go before.
-            for button in &pressed {
+            for button in pressed.iter().filter(|_| !is_free) {
                 hand.button(ours, *button, ButtonState::Released);
                 hand.frame();
             }
@@ -1193,9 +1203,7 @@ impl Desk {
                 surface_y,
             } => {
                 // Not every desktop tells that we let go a button, and then this comes first.
-                if self.ours.contains(&time) {
-                    self.has_followed();
-                }
+                self.came_back(time);
                 if let Some(inside) = &mut self.inside {
                     inside.at = (surface_x, surface_y);
                 }
@@ -1212,8 +1220,8 @@ impl Desk {
                 ..
             } => {
                 let pressed = state == ButtonState::Pressed;
+                self.came_back(time);
                 if self.ours.contains(&time) {
-                    self.has_followed();
                     // Another one was pressed here before the desktop heard of us, so it came back. Now both can go. If there
                     // is no other, `answered` sees to it.
                     if pressed && (self.asked == 0 || self.is_explained()) {
@@ -1698,6 +1706,53 @@ pub(super) mod tests {
             enter(desk);
             desk.left();
             assert_eq!(asked_of_the_hand(desk, &asked), []);
+        }
+    }
+
+    /// A double click that is heard at once: the pointer is in the program with the first one. Where another button is held it
+    /// may still be here.
+    #[tokio::test]
+    async fn a_double_click_is_let_go_as_often_as_it_is_pressed() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        for (time, state) in [
+            (100, ButtonState::Pressed),
+            (101, ButtonState::Released),
+            (102, ButtonState::Pressed),
+            (103, ButtonState::Released),
+        ] {
+            desk.on_pointer(button(time, 272, state));
+        }
+        // Only the first one is let go before, as the second may be held already.
+        let wanted = [(272, 0), (272, 1), (272, 0), (272, 1), (272, 0)];
+        assert_eq!(given_on(desk, &asked), wanted);
+        desk.on_pointer(button(104, 273, ButtonState::Pressed));
+        desk.on_pointer(button(105, 272, ButtonState::Pressed));
+        desk.on_pointer(button(106, 272, ButtonState::Released));
+        let wanted = [(273, 0), (272, 0), (273, 1), (272, 1), (272, 0)];
+        assert_eq!(given_on(desk, &asked), wanted);
+    }
+
+    /// Two buttons, one after the other: what comes back of the first says nothing about the second.
+    #[tokio::test]
+    async fn the_way_goes_on_until_the_last_comes_back() {
+        let motion = |time, surface_x| wl_pointer::Event::Motion {
+            time,
+            surface_x,
+            surface_y: 300.0,
+        };
+        let let_go = |time| button(time, 272, ButtonState::Released);
+        for older in [let_go(99), motion(99, 10.0)] {
+            let (mut strips, asked) = that_gave_a_press().await;
+            let desk = &mut strips.desk;
+            desk.on_pointer(button(110, 273, ButtonState::Pressed));
+            desk.on_pointer(button(111, 273, ButtonState::Released));
+            asked_of_the_hand(desk, &asked);
+            desk.on_pointer(motion(112, 10.0));
+            desk.on_pointer(older);
+            desk.on_pointer(motion(113, 20.0));
+            desk.on_pointer(let_go(109));
+            assert_eq!(asked_of_the_hand(desk, &asked), [(5120, 0)]);
         }
     }
 

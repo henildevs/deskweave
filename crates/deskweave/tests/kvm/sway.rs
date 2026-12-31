@@ -1798,6 +1798,7 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                 "click",
                 "at once",
                 "twice",
+                "twice, and Weave hears it late",
                 "late",
                 "held",
                 "drag",
@@ -1843,21 +1844,33 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                         desk.sent();
                     }
                     _ => {
-                        for _ in 0..if what == "twice" { 2 } else { 1 } {
+                        let is_late = what == "twice, and Weave hears it late";
+                        if is_late {
+                            desk.daemon.signal("-STOP");
+                        }
+                        for _ in 0..if what.starts_with("twice") { 2 } else { 1 } {
                             desk.click(true);
                             desk.click(false);
+                        }
+                        if is_late {
+                            desk.daemon.signal("-CONT");
                         }
                     }
                 }
                 let want = match what {
                     "wheel" => tick.repeat(3),
-                    "twice" => vec![down, up, down, up],
+                    _ if what.starts_with("twice") => vec![down, up, down, up],
                     _ => vec![down, up],
                 };
                 let mut got = desk.used(&want);
                 if gives_late() && what == "wheel" {
                     // The same in another order, which means nothing within one turn.
                     got.chunks_mut(3).for_each(|turn| turn.rotate_left(1));
+                }
+                if what == "twice" {
+                    // The second one may be let go in the program itself while Weave still gives the first one on. Nobody can
+                    // know that in time, so the program hears one release more.
+                    got.dedup_by(|next, last| next == last && last == up);
                 }
                 assert_eq!(got, want, "{edge}, {what}, round {round}");
                 assert_eq!(desk.status()["state"], "home", "{edge}, {what}");
