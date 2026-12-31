@@ -154,8 +154,9 @@ impl Desk {
         }
     }
 
-    /// `again`: the rest of an earlier transfer. It stays if it cannot be sent this time either.
-    pub(super) fn send(&mut self, id: String, files: Vec<Chosen>, again: bool) {
+    /// `again`: the rest of an earlier transfer, and whether it is `unsure`. It stays if it cannot be sent this time
+    /// either, and the doubt with it.
+    pub(super) fn send(&mut self, id: String, files: Vec<Chosen>, again: Option<bool>) {
         if files.is_empty() {
             return;
         }
@@ -173,7 +174,7 @@ impl Desk {
             to: id,
             files,
             stopped: false,
-            unsure: false,
+            unsure: again == Some(true),
         };
         self.press(steps, move |desk, said| {
             match said.into_iter().next() {
@@ -183,7 +184,7 @@ impl Desk {
                 }
                 Some(Err(no)) => {
                     desk.explain_files(&no.why, &no.text);
-                    if again {
+                    if again.is_some() {
                         desk.sent.push(sent);
                     }
                 }
@@ -721,7 +722,7 @@ mod tests {
             ] });
             desk.hears("files", files);
             if is_gone {
-                // What was known last can be old. That it goes a second time changes nothing.
+                // What was known last can be old. To lose the service once more leaves the doubt as it is.
                 desk.lose(Away::Stopped);
                 desk.lose(Away::Starting);
                 desk.away = None;
@@ -734,6 +735,44 @@ mod tests {
             }
             let rest = json!({ "id": "b", "paths": ["/x/b", "/x/c"] });
             assert_eq!(desk.tried, [("send", rest)]);
+        }
+    }
+
+    /// The file in doubt goes again, and only when it is there the doubt is over.
+    #[test]
+    fn a_doubt_outlives_the_next_try() {
+        let failed = |id: u64, done: u64, unsure: bool| {
+            json!({ "id": id, "state": "failed", "why": "no_answer", "filesDone": done,
+                "unsure": unsure })
+        };
+        for (said, line) in [
+            (Err("not_connected"), w::may_be_missing(2)),
+            (Ok(failed(8, 0, false)), w::may_be_missing(2)),
+            (Ok(failed(8, 1, false)), w::not_sent(1)),
+            (Ok(failed(8, 1, true)), w::may_be_missing(1)),
+        ] {
+            let mut desk = beside_with_files();
+            desk.open = Open::Device("b".into());
+            let files = ["/x/a", "/x/b"].map(|path| (path.into(), Some(5)));
+            desk.sent = vec![Sent {
+                number: Some(json!(7)),
+                to: "b".into(),
+                files: files.into(),
+                stopped: false,
+                unsure: false,
+            }];
+            let first = failed(7, 0, true);
+            desk.hears("files", json!({ "transfers": [first] }));
+            assert_eq!(seen(&desk).said.running, w::may_be_missing(2));
+            desk.act(Act::Rest, "");
+            match said {
+                Err(why) => answer(&mut desk, no(why)),
+                Ok(second) => {
+                    answer(&mut desk, Ok(json!({ "transfer": 8 })));
+                    desk.hears("files", json!({ "transfers": [second, first] }));
+                }
+            }
+            assert_eq!(seen(&desk).said.running, line);
         }
     }
 }

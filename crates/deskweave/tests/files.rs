@@ -5488,21 +5488,51 @@ fn a_device_that_breaks_off_again_and_again_gets_nothing_more() {
     );
 }
 
-/// It had left as a whole, but the device has asked for it once more.
+/// It is deleted there, but not if the stop comes too late.
 #[test]
-fn a_file_that_begins_again_is_surely_not_there() {
-    let computer = Computer::sending(&[SHORT_PAUSE]);
+fn a_folder_that_is_stopped_while_it_is_saved_may_be_there() {
+    let computer = Computer::sending(&[]);
     let other = computer.one_that_asks(0);
-    let id = computer.send(&other.peer.id, &three_files(&computer)[..1]);
+    let folder = computer.folder("photos", 2);
+    let id = computer.send(&other.peer.id, &[&folder]);
     let mut stream = other.fetch(&other.share_number(0));
     stream.0.read_to_end(&mut Vec::new()).expect("the end");
-    drop(stream);
-    let mut stream = other.says(&other.question(0), 1);
-    stream.read(1);
-    drop(stream);
-    let _stream = other.says(&other.question(1), 2);
-    computer.wait_for_failure(id);
-    assert_eq!(computer.transfer(id)["unsure"], false);
+    wait_until("only the answer is missing", || {
+        computer.transfer(id)["saving"] == true
+    });
+    assert_eq!(computer.transfer(id)["unsure"], false, "it can be stopped");
+    computer.cancel(id);
+    let stopped = computer.transfer(id);
+    assert_eq!(
+        (&stopped["state"], &stopped["unsure"]),
+        (&json!("cancelled"), &json!(true))
+    );
+}
+
+/// It had left as a whole, but the device has asked for it once more.
+#[test]
+fn what_begins_again_is_not_there_yet() {
+    for is_folder in [false, true] {
+        let computer = Computer::sending(&[SHORT_PAUSE]);
+        let other = computer.one_that_asks(0);
+        let mut path = three_files(&computer)[0].clone();
+        if is_folder {
+            let folder = computer.folder("photos", 0);
+            fs::copy(path, Path::new(&folder).join("a")).expect("copy");
+            path = folder;
+        }
+        let id = computer.send(&other.peer.id, &[&path]);
+        let mut stream = other.fetch(&other.share_number(0));
+        stream.0.read_to_end(&mut Vec::new()).expect("the end");
+        drop(stream);
+        let mut stream = other.says(&other.question(0), 1);
+        stream.read(1);
+        assert_eq!(computer.transfer(id)["saving"], false, "{is_folder}");
+        drop(stream);
+        let _stream = other.says(&other.question(1), 2);
+        computer.wait_for_failure(id);
+        assert_eq!(computer.transfer(id)["unsure"], false, "{is_folder}");
+    }
 }
 
 /// All of it has left, nobody said that it is saved, and then the job ends for one of these reasons.

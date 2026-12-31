@@ -103,7 +103,8 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 - `deskweave files` shows `arrived`, `sent` and `waits for the device`. The answer of `files` gets `confirmed`; a job that waits for the device has the state `waiting`, as
   one that waits its turn, and the `why` `away`.
 - `unsure` in the answer of `files`: all of a file has left, and nobody has said whether it is there. It stays when the job ends without that word, also after
-  a "no", as that can mean that Weave was started again there. The app and the pop-up say then that something may be missing, and not that it was not sent.
+  a "no", as that can mean that Weave was started again there. A folder that is stopped here while it is saved there counts, too. The app says then that
+  something may be missing, also after one more try that failed before anything arrived. The pop-up says how many arrived, and that one more may be there.
   The app says the same when Weave ends here while files go: what it knew last can be old.
 
 ## If the other computer is hostile

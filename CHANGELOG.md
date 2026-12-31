@@ -61,8 +61,8 @@
 
 **Files**
 
-- When sending ends early and the other computer could not say whether a file is there, the app says "This may be missing there", and
-  the pop-up "Not sure if 1 file arrived". "Not sent" stands only where no file is in doubt.
+- When sending ends early and nobody can say whether a file is there, the app says "This may be missing there", and the pop-up
+  "Not sure if 1 file arrived".
 
 **On a weak Wi-Fi**
 

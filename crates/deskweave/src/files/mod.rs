@@ -333,8 +333,8 @@ struct Batch {
     sent_folders: u64,
     /// All of a folder or of the last file is on the way, and the other side still saves it.
     is_saving: bool,
-    /// All of a file has left, and nobody knows yet whether it is there. Of a folder only if its answer is lost: before that
-    /// it can still be stopped.
+    /// All of a file has left, and nobody knows yet whether it is there. Of a folder only when its answer is lost, or when it
+    /// is stopped before that: the stop may come too late.
     is_unanswered: bool,
     /// The other side has said of each sent one that it is saved there.
     is_confirmed: bool,
@@ -616,6 +616,8 @@ impl State {
                 batch.name = None;
                 batch.waiting = 0;
                 batch.last_end = Instant::now();
+                // A stop of a folder that has left as a whole can come too late.
+                batch.is_unanswered |= batch.is_saving;
                 (batch.folders, batch.is_saving) = (Vec::new(), false);
             }
             // The last one that ended is the last one that is forgotten.

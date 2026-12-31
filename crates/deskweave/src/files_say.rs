@@ -150,13 +150,26 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         _ => WRONG,
     };
     let title = match dropped.files {
-        1 if dropped.is_unsure => format!("Not sure if {all} arrived"),
-        _ if dropped.is_unsure => format!("Not sure if all {all} arrived"),
-        files if files == 1 || dropped.done == 0 => none(files, &all, false),
-        _ if dropped.is_confirmed => format!("{} of {all} arrived", dropped.done),
+        // Nothing else is missing.
+        files if dropped.is_unsure && files == dropped.done + 1 => {
+            let of = if files == 1 { "" } else { "all " };
+            return (
+                format!("Not sure if {of}{all} arrived"),
+                format!("To {to}. {why}"),
+            );
+        }
+        files if files == 1 || dropped.done == 0 && !dropped.is_unsure => none(files, &all, false),
+        _ if dropped.is_confirmed && dropped.done > 0 => {
+            format!("{} of {all} arrived", dropped.done)
+        }
         _ => format!("Not all of the {all} were sent"),
     };
-    (title, format!("To {to}. {why}"))
+    let more = match (dropped.is_unsure, dropped.done) {
+        (false, _) => "",
+        (true, 0) => " One may be there.",
+        (true, _) => " One more may be there.",
+    };
+    (title, format!("To {to}. {why}{more}"))
 }
 
 /// The title when `all` of it did not get there.
@@ -361,21 +374,24 @@ pub mod tests {
             (ours.files, ours.error) = (files, Some(Reason::new("no_answer", "x")));
             assert_eq!(say(&ours), pair(title, &format!("To Studio. {it} {body}")));
         }
-        ours.is_unsure = true;
-        for (why, body) in [
+        (ours.is_unsure, ours.is_confirmed) = (true, true);
+        let away = "To Studio. It did not come back.";
+        for (files, done, title, more) in [
+            (1, 0, "Not sure if 1 file arrived", ""),
+            (3, 2, "Not sure if all 3 files arrived", ""),
+            (3, 1, "1 of 3 files arrived", " One more may be there."),
             (
-                "unanswered",
-                "The connection broke off before the last answer.",
+                3,
+                0,
+                "Not all of the 3 files were sent",
+                " One may be there.",
             ),
-            ("stayed_away", "It did not come back."),
         ] {
-            ours.error = Some(Reason::new(why, "x"));
-            let body = format!("To Studio. {body}");
-            assert_eq!(say(&ours), pair("Not sure if all 3 files arrived", &body));
-            ours.files = 1;
-            assert_eq!(say(&ours), pair("Not sure if 1 file arrived", &body));
-            ours.files = 3;
+            (ours.files, ours.done) = (files, done);
+            ours.error = Some(Reason::new("stayed_away", "x"));
+            assert_eq!(say(&ours), pair(title, &format!("{away}{more}")));
         }
+        (ours.files, ours.is_confirmed) = (3, false);
         ours.is_unsure = false;
         // Nothing of it went: it was refused.
         ours.done = 0;
