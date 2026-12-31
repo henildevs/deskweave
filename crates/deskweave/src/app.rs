@@ -50,8 +50,8 @@ pub struct AppState {
     pub features: Rc<Features>,
     /// Held while something is being changed: one change at a time.
     pub changing: tokio::sync::Mutex<()>,
-    /// The end of a pause waits for the disk. A new pause sets it back.
-    pub unpausing: Cell<bool>,
+    /// How often everything was turned off. Who turns it on again sees by it whether somebody turned it off meanwhile.
+    pub pauses: Cell<u32>,
     /// Each watcher has a copy.
     pub watchers: Rc<()>,
     /// Tells the watcher that is a window to come to the front. Gone with that watcher.
@@ -333,16 +333,16 @@ pub async fn set_paused(app: &Rc<AppState>, paused: bool) -> Result<Option<Reaso
     if paused {
         // Who turns everything off does not want more of it by the choice of another computer.
         (app.link_ctx.registry.borrow_mut()).changed_by_hand(&devices, &[]);
-        app.unpausing.set(false);
+        app.pauses.update(|n| n.wrapping_add(1));
     } else {
-        app.unpausing.set(true);
+        let pauses = app.pauses.get();
         // What turning it off took away is on the disk before that is on again there.
         let _ = saving::all_until(Turn::Later).await;
-        if app.unpausing.get() {
+        if app.pauses.get() == pauses {
             let saving = save_section(&app.config_dir, &store(), "paused");
             saving.await.or_else(|e| not_saved(true, &e).map(drop))?;
         }
-        if !app.unpausing.get() {
+        if app.pauses.get() != pauses {
             // Somebody paused it again while the disk was slow.
             return Ok(None);
         }
