@@ -144,9 +144,11 @@ impl Files {
         }
         let answer = self.answer(stream, link).await?;
         job.since = None;
-        // Only now somebody knows whether it had arrived.
-        self.set_unanswered(id, false);
         self.set_away(id, false);
+        // Only these two say whether it had arrived. A "no" can also mean that nobody there remembers.
+        if answer.is_none_or(|answer| answer == GO_ON) {
+            self.set_unanswered(id, false);
+        }
         match answer {
             Some(GO_ON) => Ok(()),
             None => {

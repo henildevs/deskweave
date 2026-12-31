@@ -71,7 +71,7 @@ dbus-run-session -- bash -euo pipefail -c '
       --method org.freedesktop.DBus.NameHasOwner \
       org.kde.kdeconnect 2>/dev/null | grep -q "true"
   }
-  wait_for "org.kde.kdeconnect D-Bus name" 10 kde_bus_ready
+  wait_for "org.kde.kdeconnect D-Bus name" 60 kde_bus_ready
 
   KDE_ID=""
   get_kde_id() {
@@ -200,11 +200,12 @@ dbus-run-session -- bash -euo pipefail -c '
     x14_ready() {
       [[ -S /tmp/.X11-unix/X93 && -S /tmp/.X11-unix/X94 ]]
     }
-    wait_for "Xvfb :93 and :94 for step 14" 10 x14_ready
+    # Xvfb has its socket before it has read all of its files. On a machine whose disk is slow today, that took more than 10 s.
+    wait_for "Xvfb :93 and :94 for step 14" 60 x14_ready
 
     env -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb DISPLAY=:93 "$KDE_BIN" >>"$KDE_LOG" 2>&1 &
     KDE_PID=$!
-    wait_for "org.kde.kdeconnect D-Bus name (xcb)" 10 kde_bus_ready
+    wait_for "org.kde.kdeconnect D-Bus name (xcb)" 60 kde_bus_ready
     wait_for "kdeconnect-cli --my-id (xcb)" 10 get_kde_id
 
     rm -rf "${TMP_ROOT}/dw-cfg" "${TMP_ROOT}/dw-data" "${TMP_ROOT}/dw-rt"
