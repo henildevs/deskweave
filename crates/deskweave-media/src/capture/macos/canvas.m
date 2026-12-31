@@ -46,6 +46,15 @@ static uint32_t *pixels;
 }
 @end
 static NSWindow *window;
+static CGDirectDisplayID under;
+
+// When a display comes or goes, macOS puts the others elsewhere, at times seconds later. The window would stay where it was.
+static void follow(void) {
+  CGRect area = CGDisplayBounds(under);
+  // AppKit counts from the lower edge of the main display.
+  double top = CGDisplayBounds(CGMainDisplayID()).size.height;
+  if (CGDisplayIsActive(under)) [window setFrameOrigin:NSMakePoint(area.origin.x, top - NSMaxY(area))];
+}
 
 // The same as `drawn` in the tests.
 static uint32_t colour(uint32_t x, uint32_t y, uint32_t kind) {
@@ -111,7 +120,7 @@ static void obey(char *order) {
   } else if (!strcmp(what, "gone")) {
     display = nil;
   } else if (!strcmp(what, "canvas")) {
-    CGDirectDisplayID here = display ? display.displayID : CGMainDisplayID();
+    CGDirectDisplayID here = under = display ? display.displayID : CGMainDisplayID();
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(here);
     width = CGDisplayModeGetPixelWidth(mode), height = CGDisplayModeGetPixelHeight(mode);
     CGDisplayModeRelease(mode);
@@ -149,6 +158,8 @@ static void obey(char *order) {
 
 int main(void) {
   [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil
+      usingBlock:^(NSNotification *is) { follow(); }];
   [NSThread detachNewThreadWithBlock:^{
     char order[200];
     while (fgets(order, sizeof order, stdin)) {

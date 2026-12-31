@@ -1919,7 +1919,7 @@ fn who_looks_has_a_name_also_without_a_font_for_it() {
         assert!(is_lost || name.len() > 4 || !cfg!(target_os = "linux"));
         let mut all = vec![
             words::wants_to_see(&name),
-            words::sees(&name),
+            words::sees(&name, 1),
             words::leave_open(&name),
             words::is_asking(&name),
             words::looks_at(&name),

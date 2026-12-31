@@ -192,7 +192,7 @@ mod tests {
                 desk.open = open.clone();
                 let view = shown(&desk);
                 let signs = [&view.sight, &view.right.said.sight].map(|it| it.title.to_string());
-                let sign = w::sees("laptop");
+                let sign = w::sees("laptop", 1);
                 assert!(
                     signs.iter().filter(|it| **it == sign).count() == 1,
                     "{signs:?} {stage}"
@@ -226,9 +226,9 @@ mod tests {
         );
         desk.open = Open::Device("b".into());
         desk.first()["connected"] = json!(false);
-        assert_eq!(shown(&desk).sight.title, w::sees("laptop"));
+        assert_eq!(shown(&desk).sight.title, w::sees("laptop", 1));
         desk.all["devices"] = json!({ "devices": [] });
-        assert_eq!(shown(&desk).sight.title, w::sees(""));
+        assert_eq!(shown(&desk).sight.title, w::sees("", 1));
         // Without a time zone there is no time, and the sign stands all the same.
         let mut desk = with(
             "on",
@@ -238,8 +238,17 @@ mod tests {
         let sign = shown(&desk).sight;
         assert_eq!(
             (sign.title, sign.text),
-            (w::sees("laptop").into(), w::leave_open("laptop").into())
+            (w::sees("laptop", 1).into(), w::leave_open("laptop").into())
         );
+        for (screens, says) in [(2, " sees both screens"), (3, " sees all 3 screens")] {
+            let mut desk = with(
+                "on",
+                json!({ "shows": true, "seen": true, "screens": screens }),
+            );
+            desk.open = Open::Map;
+            let title = shown(&desk).sight.title;
+            assert!(title.contains("laptop") && title.ends_with(says), "{title}");
+        }
         // Just over: the same sign, until the service says no more of it. Older ones never do.
         let sign = json!({ "number": 7, "device": "b", "shows": true, "stage": "ends", "seen": true, "since": "10:38", "leaveOpen": false });
         let ended = json!({ "number": 7, "device": "b", "shows": true, "why": "closed" });
@@ -251,7 +260,7 @@ mod tests {
         let said = shown(&desk).sight;
         assert_eq!(
             (&*said.title, &*said.text, &*said.press.of),
-            (&*w::sees("laptop"), &*w::since("10:38"), "stop 7 b")
+            (&*w::sees("laptop", 1), &*w::since("10:38"), "stop 7 b")
         );
         assert!(!desk.asks_to_stay(), "nobody looks any more");
         // Its name stays, also if it is not in the list any more, or has another name there.
@@ -262,14 +271,14 @@ mod tests {
         };
         for device in ["b", "gone"] {
             desk.hears("screen", named(device));
-            assert_eq!(shown(&desk).sight.title, w::sees("Desk"), "{device}");
+            assert_eq!(shown(&desk).sight.title, w::sees("Desk", 1), "{device}");
         }
         // It looks again: no gap before that begins. A question comes first.
         desk.hears(
             "screen",
             json!({ "now": asks("starts"), "last": null, "sign": sign }),
         );
-        assert_eq!(shown(&desk).sight.title, w::sees("laptop"));
+        assert_eq!(shown(&desk).sight.title, w::sees("laptop", 1));
         desk.hears(
             "screen",
             json!({ "now": asks("question"), "last": null, "sign": sign }),

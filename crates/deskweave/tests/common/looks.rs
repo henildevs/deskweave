@@ -13,13 +13,13 @@ use super::peer::RawLinkPeer;
 use super::put_program::put_program;
 use super::{DaemonGuard, wait_until};
 
-/// It names a key, and has a picture as soon as it knows the other end.
+/// It names a key, and has a picture as soon as it knows the other end. With a file `media.screens` beside it, of three screens.
 const MEDIA: &str = r#"#!/bin/sh
 say() { echo "{\"say\":\"$1\"$2}" >&0; }
 say key ',"key":"S0VZ"'
 while read -r line; do
   case "$line" in
-    *'"do":"peer"'*) say connected; say drawing ;;
+    *'"do":"peer"'*) say connected; [ -e "$0.screens" ] && say screens ',"of":3'; say drawing ;;
     *'"do":"stop"'*) say ended ',"why":"stopped"'; exit ;;
   esac
 done

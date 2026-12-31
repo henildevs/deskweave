@@ -36,7 +36,7 @@ use winit::window::{CursorIcon, ResizeDirection, Theme, Window, WindowId};
 use crate::capture::Shape;
 use crate::end::End;
 use crate::look::{Newest, News, Say};
-use crate::message::{FromView, Note};
+use crate::message::{FromView, Note, Screens};
 use crate::tiles::{Decoder, Picture};
 use crate::{Mouth, View, process};
 use answers::Answers;
@@ -176,6 +176,7 @@ struct App {
     pointer: Seen,
     /// The word on the card before the first picture.
     before: &'static str,
+    screens: Choice,
     /// The word behind the name, while there is a picture.
     state: &'static str,
     screen: Option<(Rc<Window>, Dots)>,
@@ -206,6 +207,19 @@ struct App {
     hand: Hand,
     is_shift: bool,
     failed: Option<End>,
+}
+
+/// Which of several screens is shown.
+#[derive(Default)]
+struct Choice {
+    /// Counts from a picture that is not there yet.
+    news: Option<Screens>,
+    /// The other end has not answered yet. It shows that one or another, or it stays.
+    asked: Option<u8>,
+    /// Was pressed meanwhile. Only the last one counts.
+    wish: Option<u8>,
+    /// The last picture that is complete.
+    picture: u32,
 }
 
 /// The pointer of the other screen.
@@ -307,6 +321,7 @@ impl App {
             show_all: None,
             pointer: Seen::default(),
             before: "waiting",
+            screens: Choice::default(),
             state: "looking",
             screen: None,
             new: None,
@@ -582,6 +597,12 @@ impl App {
             (false, Some(_)) => (self.state, None),
             (false, None) => ("", Some(self.before)),
         };
+        // The mark changes together with the picture.
+        let last = self.screens.picture;
+        let is_there = |new: &mut Screens| last.wrapping_sub(new.picture) as i32 >= 0;
+        if let Some(new) = self.screens.news.take_if(is_there) {
+            self.scene.screens = Some((new.shown, new.of));
+        }
         let mut news = Some(Vec::new());
         let mut shown = None;
         if let Some(all) = picture {
@@ -618,6 +639,7 @@ impl App {
             Ok(Some(drawn)) => {
                 self.fit.hear(&drawn);
                 self.new = Some(drawn.picture);
+                self.screens.picture = drawn.picture;
                 if is_first {
                     self.fit();
                 }
@@ -664,6 +686,30 @@ impl App {
             Button::Close => self.end(End::Closed),
             Button::FullScreen => self.full_screen(!self.scene.is_full),
             Button::Size => self.look_closer(!self.fit.is_one),
+            Button::Screens => self.next_screen(),
+        }
+    }
+
+    /// Often one after the other: each press goes on by one, whatever is there already.
+    fn next_screen(&mut self) {
+        let Some((shown, of)) = self.scene.screens else {
+            return;
+        };
+        let all = &mut self.screens;
+        let coming = all.news.map(|news| news.shown);
+        let last = all.wish.or(all.asked).or(coming).unwrap_or(shown);
+        all.wish = Some(last % of + 1);
+        self.ask_for_screen();
+    }
+
+    /// Never two at once, so that the other end cannot have too many of them.
+    fn ask_for_screen(&mut self) {
+        let all = &mut self.screens;
+        if all.asked.is_none() {
+            all.asked = all.wish.take();
+            if let Some(number) = all.asked {
+                let _ = self.says.try_send(Say::Tell(FromView::Choose(number)));
+            }
         }
     }
 
@@ -983,6 +1029,11 @@ impl App {
             News::Pointer(newest) => {
                 self.pointer.newest = Some(newest);
                 self.pointer_moves(now);
+            }
+            News::Screens(new) => {
+                (self.screens.news, self.screens.asked) = (Some(new), None);
+                self.ask_for_screen();
+                self.redraw();
             }
             News::Note(note) => {
                 match note {

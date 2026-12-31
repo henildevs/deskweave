@@ -38,6 +38,8 @@ const SAME_BAND: usize = 32;
 const ROWS_AT_ONCE: usize = 128;
 /// So often a picture is fetched again because the displays changed meanwhile.
 const TRIES: usize = 10;
+/// More screens than this are not offered.
+const MOST: usize = crate::message::MOST_SCREENS as usize;
 /// While the desktop sets up its displays, one can be missing for a moment.
 const LOOK_AGAIN: [Duration; 3] = [
     Duration::ZERO,
@@ -101,6 +103,8 @@ pub struct X11 {
     /// The display that is shown, and where it lies.
     name: Atom,
     area: Rectangle,
+    /// All that there were at the beginning, from left to right, and the upper one first.
+    names: Vec<Atom>,
     memory: Memory,
     /// Until the display refuses: it has no MIT-SHM, or it is far away and the descriptor got lost.
     can_share: bool,
@@ -156,6 +160,13 @@ impl X11 {
             .or(monitors.first())
             .ok_or("no display")?;
         let (name, area) = (main.name, place(main));
+        let desk = Rectangle {
+            x: 0,
+            y: 0,
+            width: screen.width_in_pixels,
+            height: screen.height_in_pixels,
+        };
+        let names = in_order(&monitors, name, desk);
         // An older Xwayland has no such extension.
         let words = conn.get_atom_name(name).map_err(|e| text(e.into()))?;
         if words.reply().map_err(text)?.name.starts_with(b"XWAYLAND") {
@@ -191,6 +202,7 @@ impl X11 {
             root,
             name,
             area,
+            names,
             memory: Memory::Own(Vec::new()),
             can_share: true,
             damage,
@@ -203,15 +215,11 @@ impl X11 {
             new_shape: true,
             changes: Vec::new(),
         };
-        if !x11.fits() {
+        if !has_room(area) {
             return Err(format!("a display of {} x {}", area.width, area.height));
         }
         x11.make_room().map_err(|e| e.to_string())?;
         Ok(x11)
-    }
-
-    fn fits(&self) -> bool {
-        fits(self.area.width.into(), self.area.height.into())
     }
 
     fn stride(&self) -> usize {
@@ -280,21 +288,50 @@ impl X11 {
                 continue;
             };
             let area = place(ours);
-            let resized = (area.width, area.height) != (self.area.width, self.area.height);
-            if resized || (area.x, area.y) != (self.area.x, self.area.y) {
-                self.area = area;
-                // The pointer has another place on it now.
-                (self.all, self.moved) = (true, true);
-            }
-            if !self.fits() {
+            if !has_room(area) {
                 return Err(End::Broken(format!("now {} x {}", area.width, area.height)));
             }
-            if resized {
-                self.make_room()?;
-            }
-            return Ok(());
+            return Ok(self.go_to(area)?);
         }
         Err(End::Gone)
+    }
+
+    fn go_to(&mut self, area: Rectangle) -> Result<(), ConnectionError> {
+        let old = std::mem::replace(&mut self.area, area);
+        if numbers(old) != numbers(area) {
+            // The pointer has another place on it now.
+            (self.all, self.moved) = (true, true);
+        }
+        if (old.width, old.height) != (area.width, area.height) {
+            self.make_room()?;
+        }
+        Ok(())
+    }
+
+    /// Which one is shown, and how many there are to choose from, both from 1.
+    pub fn screens(&self) -> (u8, u8) {
+        let shown = self.names.iter().position(|name| *name == self.name);
+        (shown.map_or(1, |at| at as u8 + 1), self.names.len() as u8)
+    }
+
+    /// Shows this one from now on, or the next one that is still there. `false`: the old one stays.
+    pub fn choose(&mut self, number: u8) -> Result<bool, End> {
+        let first = usize::from(number).wrapping_sub(1);
+        if first >= self.names.len() {
+            return Ok(false);
+        }
+        let monitors = monitors(&self.conn, self.root)?;
+        let (before, from) = self.names.split_at(first);
+        let names = from.iter().chain(before);
+        let names = names.take_while(|name| **name != self.name);
+        let mut there = names.filter_map(|name| monitors.iter().find(|m| m.name == *name));
+        let Some(new) = there.find(|m| has_room(place(m))) else {
+            return Ok(false);
+        };
+        // Also if both have the same place by now: a picture has to say which one it is.
+        (self.name, self.all) = (new.name, true);
+        self.go_to(place(new))?;
+        Ok(true)
     }
 
     /// The picture as it is now, and where it may have changed since the last time. It can have another size than before.
@@ -447,6 +484,41 @@ fn is_usual(conn: &RustConnection, screen: &Screen) -> bool {
 
 fn monitors(conn: &RustConnection, root: Window) -> Result<Vec<randr::MonitorInfo>, ReplyError> {
     Ok(conn.randr_get_monitors(root, true)?.reply()?.monitors)
+}
+
+/// From left to right, and the upper one first.
+fn numbers(area: Rectangle) -> (i16, i16, u16, u16) {
+    (area.x, area.y, area.width, area.height)
+}
+
+fn has_room(area: Rectangle) -> bool {
+    fits(area.width.into(), area.height.into())
+}
+
+/// The names of those that can be shown. Two that show the same are one, and one that is not wholly on the desk has no picture.
+fn in_order(monitors: &[randr::MonitorInfo], main: Atom, desk: Rectangle) -> Vec<Atom> {
+    let at = |m: &randr::MonitorInfo| numbers(place(m));
+    let (mut names, mut last) = (Vec::new(), None);
+    // The sort of the library would cost 8 KB.
+    loop {
+        let rest = monitors
+            .iter()
+            .filter(|m| Some(at(m)) > last && has_room(place(m)))
+            .filter(|m| {
+                let part = inside(place(m), desk);
+                part.is_some_and(|part| (part.width, part.height) == (m.width, m.height))
+            });
+        let Some(next) = rest.min_by_key(|m| (at(m), m.name != main)) else {
+            break;
+        };
+        last = Some(at(next));
+        names.push(next.name);
+    }
+    if let Some(shown @ MOST..) = names.iter().position(|name| *name == main) {
+        names.swap(shown, MOST - 1);
+    }
+    names.truncate(MOST);
+    names
 }
 
 fn place(monitor: &randr::MonitorInfo) -> Rectangle {

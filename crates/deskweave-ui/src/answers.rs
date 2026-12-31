@@ -520,6 +520,7 @@ fn one_sight(now: &Value) -> Option<Sight> {
         stage,
         name: text(&now["name"]),
         since: text(&now["since"]),
+        screens: now["screens"].as_u64().unwrap_or(1),
         leave_open: now["leaveOpen"] == true,
     })
 }

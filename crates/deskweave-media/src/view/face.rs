@@ -26,6 +26,9 @@ const BETWEEN: f64 = 12.0;
 /// Around the sign or the word of a button, and around the sentence on the card.
 const IN_BUTTON: f64 = 14.0;
 const SIGN: f64 = 18.0;
+/// One small screen of the button for them, and the air to the next one.
+const SMALL: f64 = 16.0;
+const AIR: f64 = 2.0;
 const IN_CARD: f64 = 24.0;
 const ROUND: f64 = 8.0;
 const RING: f64 = 2.0;
@@ -58,6 +61,8 @@ const INK: [u32; 2] = [0x1c_1e1f, 0xf4_f4f2];
 pub enum Button {
     /// All of the picture, or dot for dot. Only while there is something to choose.
     Size,
+    /// The next one of several screens. It stands here so that it stays where it is when `Size` comes and goes.
+    Screens,
     FullScreen,
     Close,
 }
@@ -172,6 +177,8 @@ pub struct Scene {
     pub is_large: bool,
     /// It is shown dot for dot all the same.
     pub is_one: bool,
+    /// Which of several screens is shown, and how many there are, both from 1.
+    pub screens: Option<(u8, u8)>,
     pub focus: Option<Button>,
     pub hover: Option<Button>,
     /// Which dot of a picture that is too large stands first.
@@ -242,10 +249,10 @@ impl Face {
         }
         self.scale = scale;
         let share = scale / self.made.0;
-        let words = self.made.1.iter();
-        self.words = words
-            .map(|(name, word)| (name.clone(), word.at(share)))
-            .collect();
+        // Not with `collect`: that sorts them, which costs 5 KB.
+        for (name, word) in &self.made.1 {
+            self.words.insert(name.clone(), word.at(share));
+        }
     }
 
     pub fn scale(&self) -> f64 {
@@ -273,8 +280,14 @@ impl Face {
 
     /// From left to right.
     pub fn buttons(scene: &Scene) -> &'static [Button] {
-        let all = &[Button::Size, Button::FullScreen, Button::Close];
-        if scene.is_large { all } else { &all[1..] }
+        use Button::{Close, FullScreen, Screens, Size};
+        let all = &[Size, Screens, FullScreen, Close];
+        match (scene.is_large, scene.screens.is_some()) {
+            (true, true) => all,
+            (false, true) => &all[1..],
+            (true, false) => &[Size, FullScreen, Close],
+            (false, false) => &all[2..],
+        }
     }
 
     pub fn button(&self, scene: &Scene, button: Button) -> Area {
@@ -282,10 +295,16 @@ impl Face {
         let (gap, height) = (self.dots(GAP), self.dots(BUTTON));
         let between = self.dots(BETWEEN);
         let (close, sign) = (self.words["close"].width + around, self.dots(SIGN) + around);
+        let screens = scene.screens.map_or(0, |(_, of)| {
+            i32::from(of) * (self.dots(SMALL) + self.dots(AIR)) - self.dots(AIR) + around
+        });
+        let beside = close + gap + between + sign + between;
         let (width, right) = match button {
             Button::Close => (close, gap),
             Button::FullScreen => (sign, close + gap + between),
-            Button::Size => (sign, sign + close + gap + 2 * between),
+            Button::Screens => (screens, beside),
+            Button::Size if screens > 0 => (sign, beside + screens + between),
+            Button::Size => (sign, beside),
         };
         Area {
             x: scene.width - right - width,
@@ -369,7 +388,10 @@ impl Face {
             return None;
         }
         let mut areas = Vec::new();
-        let bar = |s: &Scene| (s.has_bar, s.is_large, s.is_one, s.focus, s.hover, s.says);
+        let bar = |s: &Scene| {
+            let looks = (s.has_bar, s.is_large, s.is_one, s.screens);
+            (looks, s.focus, s.hover, s.says)
+        };
         if bar(old) != bar(new) {
             areas.push(self.bar_area(new));
         }
@@ -504,6 +526,20 @@ impl Face {
                 Button::Close => {
                     let word = &self.words["close"];
                     sheet.word(area.x + self.dots(IN_BUTTON), area, word, ink);
+                }
+                Button::Screens => {
+                    let (shown, of) = scene.screens.unwrap_or_default();
+                    let size = self.dots(SMALL);
+                    let mut one = Area {
+                        x: area.x + self.dots(IN_BUTTON),
+                        y: area.y + (area.height - size) / 2,
+                        width: size,
+                        height: size,
+                    };
+                    for number in 1..=of {
+                        sheet.screen(one, number == shown, ink);
+                        one.x += size + self.dots(AIR);
+                    }
                 }
                 Button::FullScreen | Button::Size => {
                     let size = self.dots(SIGN);
@@ -640,6 +676,18 @@ impl Sheet<'_> {
             } else {
                 far
             }
+        });
+    }
+
+    /// A screen on its foot. The one that is shown is filled.
+    fn screen(&mut self, area: Area, is_shown: bool, ink: u32) {
+        self.stroke(area, ink, |x, y| {
+            let foot = ((x - 12.0).abs() - 3.5).max(0.0).hypot(y - 21.0);
+            // From a frame of 20 x 14 with round corners. Within it that is less than 0.
+            let (side, down) = ((x - 12.0).abs() - 8.0, (y - 10.0).abs() - 5.0);
+            let frame = side.max(0.0).hypot(down.max(0.0)) + side.max(down).min(0.0) - 2.0;
+            let frame = if is_shown { frame } else { frame.abs() };
+            frame.min(foot)
         });
     }
 

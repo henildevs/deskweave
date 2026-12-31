@@ -85,6 +85,8 @@ pub struct Walk {
     pub system: System,
     /// The other one.
     pub other: Other,
+    /// So many screens here it sees.
+    pub screens: u64,
     /// Another computer is connected already: there is a desk to go back to.
     pub more: bool,
     /// Beside the other one a third computer stands there, seen from here.
@@ -301,7 +303,8 @@ fn looks(walk: &Walk, step: Step) -> Scene {
         }
         (Step::Seen, _) => {
             let stop = vec![main(w::STOP_IT, "unseen"), back()];
-            say(w::is_seen(&walk.other.name), w::WOULD_SEE, stop)
+            let title = w::is_seen(&walk.other.name, walk.screens);
+            say(title, w::WOULD_SEE, stop)
         }
         _ => {
             let mut presses = Vec::from_iter(walk.late.then(|| press(w::IS_OPEN, "nothing")));

@@ -492,6 +492,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("screen-seen-map", &[STOP]),
+    ("screen-seen-three", &[STOP]),
     (
         "screen-seen-settings",
         &[
