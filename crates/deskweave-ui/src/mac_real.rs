@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! A real app on a Mac connects with a second computer that has only a service: once where macOS lets both control the
-//! computer, and once where it allows neither, until a person does. See `one_real`.
+//! computer, and twice where it allows neither, until a person does: with the button of the page, and without it. See
+//! `one_real`.
 use super::*;
 use crate::by_hand::*;
 use crate::one_real::*;
@@ -18,29 +19,43 @@ const REGISTERS: &str = "/System/Library/Frameworks/CoreServices.framework/Frame
 
 #[test]
 fn an_app_on_a_mac() {
-    connects_where("deskweave-ui", true);
+    connects_where("deskweave-ui", Allowed::Already);
     // Only on a computer that is thrown away afterwards: it writes to the list of macOS.
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
-        connects_where("deskweave-ui-asks", false);
+        connects_where("deskweave-ui-asks", Allowed::AfterTheButton);
+        // The last one: what we write to the list before macOS has asked for the first time, it may take back.
+        connects_where("deskweave-ui-by-itself", Allowed::WithoutIt);
     }
 }
 
-fn connects_where(name: &str, is_allowed: bool) {
+/// How both computers are allowed.
+#[derive(PartialEq)]
+enum Allowed {
+    Already,
+    AfterTheButton,
+    /// Somebody found Weave in the System Settings, and presses nothing in it.
+    WithoutIt,
+}
+
+fn connects_where(name: &str, allowed: Allowed) {
     let Some(both) = Both::new(name) else {
         return;
     };
     let mut service = Command::new(&both.program);
     let mut app = window_for(&both.app(), "mac_real::app");
-    if !is_allowed {
+    if allowed != Allowed::Already {
         // A program that runs sees a change of the list only if an app has started it, as it is with ours.
         let theirs = both.other.join("Other.app/Contents/MacOS/other");
         fs::create_dir_all(theirs.with_file_name("")).expect("a folder");
         fs::copy(both.app(), &theirs).expect("copied");
         fs::copy(&both.program, theirs.with_file_name("deskweaved")).expect("copied");
-        let ids = [&both.app(), &theirs].map(|program| is_an_app(program));
+        let ids = [&both.app(), &theirs].map(|program| is_an_app(program, name));
         service = alone(&window_for(&theirs, "mac_real::starts"));
         app = alone(&app);
         app.env("ASKS", ids.join(" "));
+        if allowed == Allowed::WithoutIt {
+            app.env("NO_BUTTON", "1");
+        }
     }
     let _other = Program(both.of(&both.other, &mut service).spawn().expect("starts"));
     let stops = [&both.home, &both.other].map(|home| both.stop(home));
@@ -79,8 +94,30 @@ extern "C" fn on_main(_: c_int) {
     window_that(|| {
         begins();
         let ids = std::env::var("ASKS").unwrap_or_default();
+        let presses = std::env::var_os("NO_BUTTON").is_none();
         connects(|chosen| match (ids.split_once(' '), chosen) {
+            (Some((app, _)), "share") if !presses => {
+                until("ours has to be allowed", |d| {
+                    step(d) == Some(Step::Allow) && !page(d).waits
+                });
+                allow(app);
+            }
+            (Some((_, other)), "side") if !presses => {
+                until("the other Mac has to allow it", |d| {
+                    step(d) == Some(Step::Allow) && page(d).waits
+                });
+                // The service there hears that an app is open, and looks from then on.
+                let app = tells_there(json!({ "cmd": "watch", "args": { "window": true } }));
+                allow(other);
+                until("it goes on", |d| step(d) != Some(Step::Allow));
+                drop(app);
+            }
             (Some((app, _)), "share") => {
+                until("ours has to be allowed", |d| step(d) == Some(Step::Allow));
+                // Weave looks each second now. That is no question: macOS would note its own "no". Only here it can be
+                // seen, as nothing is noted any more while a question is open.
+                sleep(Duration::from_secs(3));
+                assert!(notes(app).is_none(), "macOS was asked without a press");
                 go("system");
                 // Whoever says yes before that loses it. And without the question nobody finds Weave in the settings.
                 at_last("macOS has asked, and noted its own \"no\"", || notes(app));
@@ -109,11 +146,12 @@ extern "C" fn on_main(_: c_int) {
     ends.send(()).expect("the test waits");
 }
 
-/// Makes an app of the folder where this program lies, and gives its ID.
-fn is_an_app(program: &Path) -> String {
+/// Makes an app of the folder where this program lies, and gives its ID. In each walk it is another one: macOS goes on
+/// allowing that of the walk before.
+fn is_an_app(program: &Path, walk: &str) -> String {
     let name = program.file_name().and_then(OsStr::to_str);
     let name = name.expect("a text");
-    let id = format!("deskweave.test.{name}-{}", std::process::id());
+    let id = format!("deskweave.test.{walk}.{name}-{}", std::process::id());
     let about = format!(
         "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>{name}</string>\
          <key>CFBundleIdentifier</key><string>{id}</string>\
@@ -132,19 +170,28 @@ fn is_an_app(program: &Path) -> String {
 /// As the person at the other computer does it: "Open System Settings".
 fn presses_there() {
     let me = look(|d| d.all["status"]["device_id"].clone());
-    let ask = json!({ "id": 1, "cmd": "setup", "args": { "do": "ask", "id": me } });
+    tells_there(json!({ "cmd": "setup", "args": { "do": "ask", "id": me } }));
+}
+
+/// Gives the open line to the service of the other computer.
+fn tells_there(mut what: Value) -> BufReader<UnixStream> {
+    what["id"] = json!(1);
     let other = PathBuf::from(std::env::var_os("OTHER").expect("set"));
     let mut line = UnixStream::connect(other.join("run/ctl.sock")).expect("it runs");
-    writeln!(line, "{ask}").expect("written");
-    let mut answer = String::new();
-    let read = BufReader::new(line).read_line(&mut answer);
+    writeln!(line, "{what}").expect("written");
+    let (mut line, mut answer) = (BufReader::new(line), String::new());
+    let read = line.read_line(&mut answer);
     assert!(read.is_ok() && answer.contains("\"ok\":true"), "{answer}");
+    line
 }
+
+/// macOS writes to its list, too.
+const WAITS: &str = ".timeout 5000";
 
 /// Whether the app stands in the list of macOS.
 fn notes(app: &str) -> Option<()> {
     let row = format!("SELECT 1 FROM access WHERE client = '{app}'");
-    let rows = does("sudo", &["-n", "sqlite3", ALLOWED, &row]);
+    let rows = does("sudo", &["-n", "sqlite3", "-cmd", WAITS, ALLOWED, &row]);
     (!rows.is_empty()).then_some(())
 }
 
@@ -155,7 +202,7 @@ fn allow(app: &str) {
          indirect_object_identifier, flags) \
          VALUES ('kTCCServiceAccessibility', '{app}', 0, 2, 4, 1, 'UNUSED', 0)"
     );
-    does("sudo", &["-n", "sqlite3", ALLOWED, &row]);
+    does("sudo", &["-n", "sqlite3", "-cmd", WAITS, ALLOWED, &row]);
 }
 
 /// Returns what it writes.
