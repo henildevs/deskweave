@@ -157,6 +157,103 @@ fn is_seen(id: &str) {
     press(Act::Map, "");
 }
 
+fn stop_it() {
+    let stop = look(|d| view(&d.known(), &d.open).right.said.stop.of.to_string());
+    assert!(!stop.is_empty());
+    press(Act::Stop, &stop);
+}
+
+/// Its page is open. The service of the other one ends in the middle, once while files go there, and once while they come.
+fn breaks(home: &Path) {
+    let lines = |d: &Desk| {
+        d.known()
+            .early
+            .pop()
+            .map_or_else(Default::default, |it| it.lines)
+    };
+    let send = |names: &[&str]| {
+        let all = names.iter().map(|n| home.join(n).display().to_string());
+        tell("choose", &all.collect::<Vec<_>>().join("\n"));
+        press(Act::Send, "");
+    };
+    let moving = |d: &Desk| {
+        let all = answers::list(&d.all["files"]["transfers"]);
+        all.filter(|t| answers::moves(t)).count()
+    };
+    send(&["a b.txt", "big.bin"]);
+    until("one of two is there", second_moves);
+    send(&["a b.txt"]);
+    until("the next one stands behind it", move |d| moving(d) == 2);
+    tell("die", "");
+    until("both wait", move |d| {
+        lines(d) == [w::DISCONNECTED.into(), w::waiting("", 2, 0)]
+    });
+    stop_it();
+    until("both are stopped", move |d| {
+        moving(d) == 0 && lines(d)[0] == w::STOPPED
+    });
+    tell("live", "");
+    until("it is back", |d| d.it().is_some_and(|it| it.here));
+    until("nothing more is said", |d| d.known().early.is_empty());
+    let states = |d: &Desk| {
+        let all = answers::list(&d.all["files"]["transfers"]);
+        all.take(2)
+            .map(|t| answers::text(&t["state"]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        look(states),
+        ["cancelled", "cancelled"],
+        "none had its turn"
+    );
+    // That service has forgotten what it was sending.
+    tell("send and die", "");
+    let one_of_two = || w::so_far(1, 2, true);
+    until("one of two came", move |d| {
+        lines(d) == [w::DISCONNECTED.into(), one_of_two()]
+    });
+    tell("live again", "");
+    until("the other one may come", move |d| {
+        lines(d) == [String::new(), w::may_come(1)]
+    });
+    until("it does not come", move |d| {
+        lines(d) == [w::NOT_FINISHED.into(), one_of_two()]
+    });
+}
+fn second_moves(d: &Desk) -> bool {
+    let newest = &d.all["files"]["transfers"][0];
+    newest["state"] == "running" && newest["filesDone"] == 1
+}
+
+/// The other side of that.
+fn dies(home: &Path, id: &str) {
+    let die = || {
+        let pid = daemon_pid().to_string();
+        let end = Command::new("kill").args(["-KILL", &*pid]).status();
+        assert!(end.expect("kill").success());
+        until("its service has died", |d| d.away.is_some());
+    };
+    let live = || {
+        press(Act::Resume, "start");
+        until("it is there again", |d| d.it().is_some_and(|it| it.here));
+    };
+    wait_for("die");
+    die();
+    wait_for("live");
+    live();
+    wait_for("send and die");
+    let big = fs::File::create(home.join("big.bin")).expect("created");
+    big.set_len(1 << 30).expect("it is only a number");
+    let files = ["from b.txt", "big.bin"].map(|name| home.join(name).display().to_string());
+    let id = id.to_owned();
+    // It waits for the end, and there is none.
+    std::thread::spawn(move || cli(&["send", &id, &files[0], &files[1]]));
+    until("the second one goes", second_moves);
+    die();
+    wait_for("live again");
+    live();
+}
+
 /// The computer with the greater ID shows a number, whichever of the two it is. The first try is a wrong one.
 fn number(which: &str) {
     until("a number", |d| step(d) == Some(Step::Code));
@@ -382,18 +479,16 @@ fn one() {
                 && files[1].part > 0.0
                 && files[1].size == "1.1 GB"
         });
-        press(Act::Stop, "");
+        stop_it();
         let rest = move |d: &Desk| {
             let part = view(&d.known(), &d.open).right;
-            part.said.running == w::not_sent(1) && part.files.len() == 1
+            part.said.running == w::so_far(1, 2, true) && part.files.len() == 1
         };
-        until("the second one can be sent again", rest);
-        press(Act::Rest, "");
-        until("it moves again", move |d| {
-            !rest(d) && files(d).first().is_some_and(|file| file.part > 0.0)
+        // Whoever stops it gets no button, and after a moment nothing more is said.
+        until("it was stopped", move |d| {
+            rest(d) && view(&d.known(), &d.open).right.said.stop.text.is_empty()
         });
-        press(Act::Stop, "");
-        until("it was stopped again", rest);
+        until("that goes by itself", move |d| files(d).is_empty());
         choose(&["a b.txt"]);
         press(Act::Send, "");
         until("it arrived", move |d| {
@@ -446,6 +541,7 @@ fn one() {
         let came = look(move |d| received(d).remove(0));
         assert_eq!(came.name, "from b");
         assert!(came.icon == "folder" && came.text.starts_with("Folder, "));
+        breaks(&home);
         // This desktop cannot show it. Then the window says where it is, or that it is gone.
         tell("shows nothing", "");
         press(came.press.act, &came.press.of);
@@ -1084,6 +1180,7 @@ fn other() {
         fs::create_dir(&folder).expect("created");
         fs::write(folder.join("x"), "hello").expect("written");
         assert!(cli(&["send", &id, &folder.display().to_string()]));
+        dies(&home, &id);
 
         is_seen(&id);
         is_seen_in_earnest(&home);

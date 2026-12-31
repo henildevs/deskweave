@@ -52,6 +52,8 @@ export component App inherits Window {
     in property <string> note;
     in property <[Press]> notes;
     in property <bool> is-under;
+    in property <bool> long-above;
+    in property <bool> long-below;
     in property <string> offer;
     in property <bool> offers-first;
     in property <string> question;
@@ -228,6 +230,8 @@ export component App inherits Window {
                     note: root.note;
                     notes: root.notes;
                     is-under: root.is-under;
+                    long-above: root.long-above;
+                    long-below: root.long-below;
                     m: root.m;
                     narrow: root.narrow;
                 }
