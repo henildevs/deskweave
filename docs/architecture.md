@@ -415,7 +415,7 @@ The milestone that first needs a library pins its exact version. These are the d
 ## 9. Budgets (checked in CI)
 
 `scripts/budget.sh` measures every build on Linux and on Intel macOS and fails CI when a number
-goes over. `scripts/budget.ps1` does it on Windows. The numbers live only in these two scripts, those of the packages in `scripts/package-linux.sh`, `scripts/mac-app.sh` and `scripts/windows-installer.ps1`, and the one of `deskweave-media` for a Mac in `ci.yml`. Each plan says whether it changes them. A
+goes over. In the full run it does so on Apple silicon, too, with limits of its own. `scripts/budget.ps1` does it on Windows. The numbers live only in these two scripts, those of the packages in `scripts/package-linux.sh`, `scripts/mac-app.sh` and `scripts/windows-installer.ps1`, and the one of `deskweave-media` for a Mac in `ci.yml`. Each plan says whether it changes them. A
 budget is raised only by the architect, in the plan, with the reason.
 
 What only the development and the tests need is never in a program that people get: it exists only with
