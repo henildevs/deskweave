@@ -575,14 +575,12 @@ impl Desk {
                 continue;
             };
             let transfer = answers::transfer_of(&self.all, number);
-            let rest = sent.rest(transfer.unwrap_or(&Value::Null));
-            // Since that answer one more may have arrived.
-            self.sent
-                .extend(Some(rest).filter(|it| !it.is_done()).map(|rest| Sent {
-                    unsure: true,
-                    why: ["broken_off".into(), String::new()],
-                    ..rest
-                }));
+            let mut rest = sent.rest(transfer.unwrap_or(&Value::Null));
+            if !rest.is_done() {
+                // Since that answer one more may have arrived.
+                (rest.unsure, rest.why[0]) = (true, "broken_off".into());
+                self.sent.push(rest);
+            }
         }
         if away != Away::Starting {
             self.opens = false;

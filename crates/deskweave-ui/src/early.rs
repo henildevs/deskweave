@@ -330,8 +330,9 @@ impl Desk {
             }
         }
         if let Some(jobs) = jobs {
-            let newest = jobs.iter().filter_map(|t| t["id"].as_u64()).max();
-            self.last = self.last.max(newest).or(Some(0));
+            // The newest is the first.
+            let newest = jobs.first().and_then(|t| t["id"].as_u64());
+            self.last = self.last.max(Some(newest.unwrap_or(0)));
         }
         self.sending();
         let all = &self.all;

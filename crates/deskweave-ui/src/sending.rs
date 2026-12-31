@@ -50,14 +50,10 @@ impl Desk {
         for sent in std::mem::take(&mut self.sent) {
             let number = sent.number.as_ref();
             let transfer = number.and_then(|number| answers::transfer_of(&self.all, number));
-            let transfer = transfer.cloned().unwrap_or_default();
-            if !["done", "cancelled", "failed"]
-                .map(Some)
-                .contains(&transfer["state"].as_str())
-            {
+            let Some(transfer) = transfer.filter(|t| !answers::moves(t)).cloned() else {
                 self.sent.push(sent);
                 continue;
-            }
+            };
             // Not over something that went wrong. All else is said on the map and on its page.
             let skipped = transfer["skipped"].as_u64().unwrap_or(0);
             if skipped > 0 && self.bar.is_none() && !sent.files.is_empty() {
