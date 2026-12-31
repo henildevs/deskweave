@@ -44,6 +44,8 @@
 
 - While you control another computer and an app comes to the front on the Mac, the Mac's pointer is hidden again when you move the mouse. Before, it
   stood still in the middle of the screen until you came back.
+- When a Mac stands still for a moment while you control it from another computer, a click still lands where you moved the pointer. It could
+  land where the pointer was before.
 
 **Weave has moved**
 
