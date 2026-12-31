@@ -11,7 +11,7 @@ import time
 import gi
 from gi.repository import Gio, GLib
 
-from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, lines, log, pair, run, start,
+from desktop_test import (BIN, DIR, Daemon, FarMouse, check, comes, driving, far_screen, has_it_back, lines, log, pair, run, start,
                           takes_back, used_at_the_edge, wait)
 
 LEFT, RIGHT_ALT, LEFT_SHIFT, KEY_A = 0x110, 100, 42, 30
@@ -178,7 +178,7 @@ def go_home():
         for down in (True, False, True, False):
             mouse.key(RIGHT_ALT, down)
             time.sleep(0.03)
-        wait("way back", lambda: not driving())
+        wait("way back", lambda: not driving() and has_it_back())
 
 
 def bare():
