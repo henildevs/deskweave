@@ -256,6 +256,21 @@ fn open_socket(registry: &Registry, session: &Session) -> Option<(UdpSocket, u16
 }
 
 impl Session {
+    /// What stays of it when it is over: somebody here has to see it.
+    fn sign(&self) -> ScreenNow {
+        ScreenNow {
+            number: self.number,
+            device: self.device.clone(),
+            shows: true,
+            stage: "ends".to_owned(),
+            seen: true,
+            name: self.name.clone(),
+            since: self.since.clone(),
+            screens: self.screens,
+            leave_open: false,
+        }
+    }
+
     fn new(number: u64, device: &str, shows: bool, stage: Stage, limit: Duration) -> Self {
         Self {
             number,
@@ -850,18 +865,7 @@ impl Screen {
                 (self.registry.borrow_mut().trust).looked(&s.device, s.began, None);
                 self.changes.mark(changes::DEVICES);
                 if !s.is_known {
-                    let sign = ScreenNow {
-                        number: s.number,
-                        device: s.device.clone(),
-                        shows: true,
-                        stage: "ends".to_owned(),
-                        seen: true,
-                        name: s.name.clone(),
-                        since: s.since.clone(),
-                        screens: s.screens,
-                        leave_open: false,
-                    };
-                    state.sign = Some((sign, Instant::now() + SIGN));
+                    state.sign = Some((s.sign(), Instant::now() + SIGN));
                 }
                 if let Some(s) = &mut state.now {
                     s.has_shown = true;
