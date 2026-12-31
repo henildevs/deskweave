@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use deskweave_core::screen_line::FromMedia;
+use deskweave_core::screen_line::{ANSWERS, FromMedia};
 use quinn::{Connection, RecvStream, SendStream};
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::sync::oneshot;
@@ -17,7 +17,7 @@ use tokio::time::timeout;
 
 use crate::end::End;
 use crate::keys::Mine;
-use crate::line::{ANSWERS, Mouth, Orders};
+use crate::line::{Mouth, Orders};
 use crate::message::{FromView, Note, Pointer, part_head};
 use crate::pace::{GOOD_TIME, Network, Pace};
 use crate::tiles::{Coder, Frame, Offer, Part, Rect};
