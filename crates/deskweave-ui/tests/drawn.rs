@@ -304,13 +304,21 @@ fn when_it_last_looked_goes_on_with_the_row_above() {
         };
         assert!(near(above.bottom, row.y), "{}", c.what);
         assert!(near(names[0].1.x, words[0].1.x), "{}: not in line", c.what);
-        let button = c.buttons().into_iter().map(|b| b.1);
-        let button = button.filter(|b| b.y >= row.y && b.bottom <= row.bottom);
-        let needs = button.fold(words[0].1.bottom, |low, b| low.max(b.bottom)) - row.y;
-        assert!(row.bottom - row.y <= needs + 9.0, "{}: too high", c.what);
-        let picture = c.draw();
+        let buttons = c.buttons().into_iter().map(|b| b.1);
+        let mut inside: Vec<_> = buttons
+            .filter(|b| b.y >= row.y && b.bottom <= row.bottom)
+            .collect();
+        inside.push(words[0].1);
+        let top = inside.iter().map(|r| r.y).fold(row.bottom, f32::min);
+        let bottom = inside.iter().map(|r| r.bottom).fold(row.y, f32::max);
+        assert!(near(top, row.y), "{}: room above it", c.what);
+        assert!(near(bottom + 8.0, row.bottom), "{}: too high", c.what);
+        let shot = c.app.window().take_snapshot().unwrap();
         let has_line = |row: &Rect| {
-            let dots = [-2.0, 0.0].map(|down| picture.at(row.x + 20.0, row.y + down));
+            let dots = [-2.0, 0.0].map(|down| {
+                let (x, y) = (row.x + 20.0, row.y + down);
+                shot.as_slice()[y as usize * shot.width() as usize + x as usize]
+            });
             dots[0] != dots[1]
         };
         assert_eq!(
