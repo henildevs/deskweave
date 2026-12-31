@@ -164,6 +164,10 @@ impl Resized {
         }
     }
 
+    fn is_smaller(&self) -> bool {
+        self.from.0 > self.picture.width.into() || self.from.1 > self.picture.height.into()
+    }
+
     /// As `redraw`, but only with the mean of four dots. It takes a tenth of the time.
     fn redraw_quickly(&mut self, old: &[u32], what: Area) -> Area {
         let columns = self.across.of(what.x, what.width);
@@ -361,8 +365,10 @@ impl Fit {
             if !is_large && !is_soon {
                 news.extend(self.rough.take());
             }
+            // Making it larger takes long, up to half a second on a slow computer. So it is seen at once, and is sharp later.
+            let is_quick = is_large && (is_soon || !fitted.is_smaller());
             for area in &mut news {
-                *area = if is_large && is_soon {
+                *area = if is_quick {
                     self.rough = Some(self.rough.map_or(*area, |rough| rough.around(*area)));
                     fitted.redraw_quickly(&picture.pixels, *area)
                 } else {
@@ -508,6 +514,14 @@ mod tests {
         }
     }
 
+    /// Until it is sharp.
+    fn rests(fit: &mut Fit, now: &Picture, room: (i32, i32)) {
+        fit.prepare(now, room, Instant::now);
+        let later = Instant::now() + 2 * RESTS;
+        fit.prepare(now, room, || later);
+        assert_eq!(fit.sharp_at(), None);
+    }
+
     /// Only what is new is calculated, and it is as if all of it were.
     #[test]
     fn a_part_is_the_same_as_all_of_it() {
@@ -525,6 +539,7 @@ mod tests {
             let mut fit = fresh();
             assert_eq!(fit.prepare(&now, room, Instant::now), None);
             assert_eq!(fit.needs_the_system(), is_stretched);
+            rests(&mut fit, &now, room);
             for (n, (x, y, width, height)) in [
                 (0, 0, 64, 64),
                 (768, 448, 32, 2),
@@ -553,7 +568,7 @@ mod tests {
                 let before = fit.shown(&now).pixels.clone();
                 let areas = fit.prepare(&now, room, Instant::now).expect("only a part");
                 let mut fresh = fresh();
-                fresh.prepare(&now, room, Instant::now);
+                rests(&mut fresh, &now, room);
                 let (is, should) = (fit.shown(&now), fresh.shown(&now));
                 assert!(is.pixels == should.pixels, "{room:?}, {n}");
                 // And nothing outside of what it says.
@@ -662,8 +677,20 @@ mod tests {
                 is_stretched,
                 ..Fit::default()
             };
-            fresh.prepare(&now, room, || start);
+            rests(&mut fresh, &now, room);
             assert!(fit.shown(&now).pixels == fresh.shown(&now).pixels);
+        }
+    }
+
+    /// A page is turned after a long rest: nobody waits until all of it is made larger the slow way.
+    #[test]
+    fn a_new_page_is_seen_before_it_is_sharp() {
+        let start = Instant::now();
+        for (room, is_smaller) in [((1494, 840), false), ((400, 225), true)] {
+            let mut fit = Fit::default();
+            fit.prepare(&picture(800, 450, 1), room, || start);
+            let sharp = (!is_smaller).then_some(start + RESTS);
+            assert_eq!(fit.sharp_at(), sharp, "{room:?}");
         }
     }
 

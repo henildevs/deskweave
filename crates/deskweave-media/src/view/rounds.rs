@@ -182,6 +182,9 @@ fn is_sharp(app: &App) {
     let mut fresh = Fit::default();
     (fresh.is_one, fresh.is_stretched) = (app.fit.is_one, app.fit.is_stretched);
     fresh.prepare(all, (room.width, room.height), || now);
+    // Made larger, it is quick at first.
+    let later = now + Duration::from_secs(1);
+    fresh.prepare(all, (room.width, room.height), || later);
     let (is, should) = (app.fit.shown(all), fresh.shown(all));
     assert!((is.width, &is.pixels) == (should.width, &should.pixels));
 }
