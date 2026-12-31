@@ -9,6 +9,8 @@
   same, so somebody in between learns nothing from it. It is in the app, and in the command: `deskweave number` on both computers.
 - After three wrong numbers no number is shown until you ask for a new one, and then for 10 minutes each new one is good for
   one try only.
+- "Not this one" by mistake can be undone: the page says which computer was left out, and "Show … again" or its address brings it
+  back. Before, the two did not find each other until the app was closed, and nothing said why.
 - Between two computers with Weave the old way with an 8-character code is closed. Phones and older programs still pair that
   way, with `deskweave accept <code>`.
 - Right after two computers were connected with the number, one of them can choose for both what they share. It works for 10

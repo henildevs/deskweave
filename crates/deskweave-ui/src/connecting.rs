@@ -14,6 +14,8 @@ const LINK_BACK: Duration = Duration::from_secs(5);
 const LOOKS: u8 = 30;
 /// So many that show a number have room in the smallest app.
 const MOST: usize = 5;
+/// So many that were left out can be brought back at once: below them there are other buttons.
+const MOST_LEFT: usize = 4;
 /// Somebody else tries a number there. So long until this one is sent once more.
 const BUSY: Duration = Duration::from_secs(1);
 
@@ -30,7 +32,7 @@ pub(super) struct Going {
     looks: u8,
     /// Those that show a number. Who comes later stands behind the others, so that nobody moves away under the hand.
     many: Vec<String>,
-    /// All that were there since that page came: who, its name as it is seen, and what stands behind it, "(2)" at the second
+    /// All that were there since that page came, or since one was left out: who, its name as it is seen, and what stands behind it, "(2)" at the second
     /// one with this name. So nobody is called otherwise when another one goes.
     called: Vec<[String; 3]>,
     /// Several show a number, and this one was chosen.
@@ -69,14 +71,14 @@ pub(super) struct Going {
 }
 
 impl Going {
-    /// Tells those with the same name apart.
-    fn tell_apart(&mut self, all: &Value) {
+    /// Tells those with the same name apart. `left`: they were left out.
+    fn tell_apart(&mut self, all: &Value, left: &[String]) {
         let Going { many, called, .. } = self;
         // Somebody could come under one name after the other.
         if called.len() > 99 {
-            called.retain(|it| many.contains(&it[0]));
+            called.retain(|it| many.contains(&it[0]) || left.contains(&it[0]));
         }
-        for id in many {
+        for id in many.iter().chain(left) {
             let name = answers::seen(&answers::other(all, id).name);
             if called.iter().any(|it| it[0] == *id && it[1] == name) {
                 continue;
@@ -241,6 +243,16 @@ impl Desk {
         ready.map(|d| answers::text(&d["id"]))
     }
 
+    /// Those that were left out here with "Not this one", the last one first.
+    fn left_out(&self) -> Vec<String> {
+        let aside = answers::list(&self.all["devices"]["number"]["aside"]).map(answers::text);
+        let mut left: Vec<_> = aside
+            .filter(|id| entry(&self.all, id)["paired"] == false)
+            .collect();
+        left.reverse();
+        left
+    }
+
     /// Before anything is connected.
     fn looks(&mut self, step: Step) -> Step {
         if step == Step::First {
@@ -264,7 +276,8 @@ impl Desk {
             .cloned()
             .collect();
         many.extend(new);
-        self.going.tell_apart(&self.all);
+        let left = self.left_out();
+        self.going.tell_apart(&self.all, &left);
         // After "Show it here" the service goes on showing it, also when nobody is there any more to type it.
         let shows = number["shows"].is_string() && self.ready().next().is_some();
         // Nor does it matter what has stopped here while nobody is there.
@@ -280,7 +293,9 @@ impl Desk {
             (_, None, [_, ..]) => return Step::Many,
             _ => None,
         };
-        self.going.called.clear();
+        if left.is_empty() {
+            self.going.called.clear();
+        }
         let has_number = shows || stopped.is_some() || it.is_some();
         if shows {
             self.going.shown = number["shows"].as_str().map(str::to_owned);
@@ -590,6 +605,9 @@ impl Desk {
             taken: answers::taken_there(&self.all, id),
             late: self.turned.elapsed() >= time,
             many: going.many.iter().take(MOST).map(marked).collect(),
+            left: (self.left_out().iter().take(MOST_LEFT))
+                .map(marked)
+                .collect(),
             number: Number {
                 shows: match going.is_saved_now && going.typed.is_empty() {
                     true => going.shown.clone(),
@@ -813,6 +831,7 @@ impl Desk {
             "unseen" => self.sight(&walk.other.id, "stop"),
             "call" => self.call(rest),
             "aside" => self.aside(),
+            "again" => self.number(json!({ "do": "back", "id": rest })),
             "one" => self.going.chosen = Some(rest.into()),
             "new" => self.number(json!({ "do": "new" })),
             "show" => self.number(json!({ "do": "show" })),
@@ -893,7 +912,7 @@ impl Desk {
         later(FINDS, Desk::search_again);
     }
 
-    /// Not this one: it does not come back by itself.
+    /// Not this one: it does not come back by itself. "Show it again" and its address bring it back.
     fn aside(&mut self) {
         let it = Some(self.going.other.id.clone()).filter(|id| !id.is_empty());
         let these: Vec<_> = it.map_or_else(|| self.ready().collect(), |id| vec![id]);
@@ -1010,17 +1029,28 @@ impl Desk {
         self.open = Open::Pair(Step::Open);
         let steps = vec![("connect", json!({ "address": address }))];
         self.press(steps, move |desk, said| {
+            // It is refused as well when that computer is there already.
+            let (id, was_there) = match said.into_iter().next() {
+                Some(Ok(answer)) => (Some(answers::text(&answer["id"])), false),
+                _ => (answers::at(&desk.all, &address), true),
+            };
+            // Whoever types its address means it.
+            let aside = &desk.all["devices"]["number"]["aside"];
+            let is_aside = answers::list(aside).any(|it| it.as_str() == id.as_deref());
+            if is_aside {
+                desk.number(json!({ "do": "back", "id": id }));
+            }
             if desk.open != Open::Pair(Step::Open) {
                 return;
             }
-            // It is refused as well when that computer is there already.
-            let id = match said.into_iter().next() {
-                Some(Ok(answer)) => Some(answers::text(&answer["id"])),
-                _ => answers::at(&desk.all, &address),
-            };
             match id {
                 Some(id) if entry(&desk.all, &id)["paired"] == true => {
                     desk.open = Open::Device(id);
+                }
+                // Its page is closed, or this computer was left out there. The page says what to do.
+                Some(id) if was_there && !is_aside && entry(&desk.all, &id)["ready"] == false => {
+                    desk.going.other = answers::other(&desk.all, &id);
+                    desk.open = Open::Pair(Step::Gone);
                 }
                 Some(_) => {}
                 None => {
@@ -1461,6 +1491,119 @@ mod tests {
         let from = number(json!(null), json!(null), json!(["b"]));
         says(&mut desk, from, json!([one(json!({}))]));
         assert!(page_of(&desk) == Step::Code);
+    }
+
+    /// What the service says while these are left out here.
+    fn left(desk: &mut Desk, ids: &[(&str, &str)]) {
+        let all = ids
+            .iter()
+            .map(|(id, name)| one(json!({ "id": id, "name": name, "ready": false })));
+        let all = json!(all.collect::<Vec<_>>());
+        let aside: Vec<_> = ids.iter().map(|it| it.0).collect();
+        let mut nobody = number(json!(null), json!(null), json!([]));
+        nobody["aside"] = json!(aside);
+        says(desk, nobody, all);
+    }
+    fn buttons(desk: &Desk) -> Vec<String> {
+        let scene = shown(desk);
+        let marks = scene.marks.iter().map(|it| &**it).chain([""; 9]);
+        let presses = scene.presses.iter().zip(marks);
+        presses
+            .map(|(it, mark)| format!("{}: {}{mark}", it.of, it.text))
+            .collect()
+    }
+
+    /// "Not this one" by mistake, and nothing else is connected: the page says it, and one press brings it back.
+    #[test]
+    fn who_was_left_out_by_mistake_can_be_brought_back() {
+        let mut desk = types();
+        press(&mut desk, "aside");
+        // The answer brings what is new with it.
+        desk.all["devices"] = json!(null);
+        sent(&mut desk);
+        left(&mut desk, &[("b", "Laptop")]);
+        assert_eq!(page_of(&desk), Step::Open);
+        assert_eq!(shown(&desk).text, w::walk::LEFT_ONE);
+        assert_eq!(buttons(&desk), ["again b: Show Laptop again"]);
+        press(&mut desk, "again b");
+        let back = json!(["number", { "do": "back", "id": "b" }]);
+        assert_eq!(sent(&mut desk), [back]);
+        assert_eq!(desk.held, [(true, false)], "the page was never closed");
+        let from = number(json!(null), json!(null), json!(["b"]));
+        says(&mut desk, from, json!([one(json!({}))]));
+        assert_eq!(page_of(&desk), Step::Code);
+
+        // Paired in another way, or gone: there is nobody to bring back.
+        left(&mut desk, &[("b", "Laptop")]);
+        press(&mut desk, "back");
+        assert!(!buttons(&desk).is_empty());
+        let mut nobody = number(json!(null), json!(null), json!([]));
+        nobody["aside"] = json!(["b", "x"]);
+        says(&mut desk, nobody, json!([one(json!({ "paired": true }))]));
+        assert!(buttons(&desk).iter().all(|it| !it.starts_with("again")));
+        assert_eq!(shown(&desk).text, w::walk::LOOKING);
+    }
+
+    #[test]
+    fn several_that_were_left_out_are_told_apart() {
+        let mut desk = desk(Step::Open, json!({}));
+        let mac = |id| (id, "MacBook");
+        let long = ("d", "The computer below the stairs");
+        left(&mut desk, &[mac("b")]);
+        left(&mut desk, &[mac("b"), mac("c")]);
+        assert_eq!(shown(&desk).text, w::walk::LEFT_SOME);
+        let two = [
+            "again c: Show MacBook again(2)",
+            "again b: Show MacBook again",
+        ];
+        assert_eq!(buttons(&desk), two);
+        // One comes back, and the other one is called as before.
+        left(&mut desk, &[mac("c"), long]);
+        let name = "again d: Show The computer below the stairs";
+        assert_eq!(buttons(&desk), [name, two[0]]);
+        // The last one can always be brought back, and there is an end.
+        left(&mut desk, &[mac("b"), mac("c"), long, mac("e"), mac("f")]);
+        let of: Vec<_> = buttons(&desk).iter().map(|it| it[..7].to_owned()).collect();
+        assert_eq!(of, ["again f", "again e", "again d", "again c"]);
+        press(&mut desk, "again b");
+        assert!(sent(&mut desk).is_empty(), "it does not stand there");
+    }
+
+    #[test]
+    fn the_address_of_one_that_was_left_out_brings_it_back() {
+        let connect = json!(["connect", { "address": "192.0.2.7:1716" }]);
+        let back = json!(["number", { "do": "back", "id": "b" }]);
+        let there = json!({ "address": "192.0.2.7:40000", "ready": false });
+        for (answers, aside, sends, page) in [
+            // Its link was gone, or it is there still.
+            (
+                Ok(json!({ "connected": true, "id": "b" })),
+                true,
+                true,
+                Step::Open,
+            ),
+            (no("bad_state"), true, true, Step::Open),
+            // Left out by the other one: that is said.
+            (no("bad_state"), false, false, Step::Gone),
+            // It has just come, and says in a moment whether its page is open.
+            (
+                Ok(json!({ "connected": true, "id": "b" })),
+                false,
+                false,
+                Step::Open,
+            ),
+        ] {
+            let mut nobody = number(json!(null), json!(null), json!([]));
+            nobody["aside"] = json!(if aside { vec!["b"] } else { vec![] });
+            let mut desk = at(nobody, json!([one(there.clone())]));
+            desk.open = Open::Pair(Step::Address);
+            press(&mut desk, "call 192.0.2.7");
+            answer(&mut desk, answers);
+            let mut wanted = vec![connect.clone()];
+            wanted.extend(sends.then(|| back.clone()));
+            assert_eq!(sent(&mut desk), wanted, "{page:?} {aside}");
+            assert_eq!(page_of(&desk), page, "{aside}");
+        }
     }
 
     #[test]
