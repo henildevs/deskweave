@@ -13,6 +13,9 @@ use log::info;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+#[cfg(target_os = "macos")]
+mod mac;
+
 pub use system::Process;
 #[cfg(test)]
 pub(super) use system::from_std;
@@ -44,7 +47,7 @@ pub struct NotThere;
 
 /// Has to be called in the main thread: on Linux the program ends with the thread that started it.
 pub fn start(role: Role, socket: UdpSocket) -> Result<Started, NotThere> {
-    let Some(program) = program() else {
+    let Some(program) = program(role) else {
         info!("screen: the program with the picture is not there");
         return Err(NotThere);
     };
@@ -54,20 +57,26 @@ pub fn start(role: Role, socket: UdpSocket) -> Result<Started, NotThere> {
     })
 }
 
-/// On a Mac it has a bundle of its own, as the icon does (`mac_icon.rs`). Otherwise it lies beside us.
-fn program() -> Option<PathBuf> {
+/// On a Mac it has a bundle of its own, as the icon does (`mac_icon.rs`), and a link beside that for the end that films: started
+/// from inside of a bundle, macOS would take it for an app that shows itself. Otherwise it lies beside us.
+fn program(role: Role) -> Option<PathBuf> {
     // No test takes a real screen unless it says so.
     if deskweave_core::test_env::is_on() {
         return deskweave_core::test_env::var("DESKWEAVE_MEDIA_PROGRAM").map(PathBuf::from);
     }
     let here = std::env::current_exe().ok()?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = role;
     #[cfg(target_os = "macos")]
     {
-        let inner = concat!(
-            "Helpers/",
-            deskweave_core::name!(),
-            " Screen.app/Contents/MacOS/deskweave-media"
-        );
+        let inner = match role {
+            Role::Show => "Helpers/deskweave-media",
+            Role::View => concat!(
+                "Helpers/",
+                deskweave_core::name!(),
+                " Screen.app/Contents/MacOS/deskweave-media"
+            ),
+        };
         let bundled = here.parent()?.parent()?.join(inner);
         if bundled.is_file() {
             return Some(bundled);
@@ -84,11 +93,18 @@ fn beside(service: &Path) -> PathBuf {
 mod system {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
+    #[cfg(target_os = "macos")]
+    use super::mac::alone;
     use super::*;
 
     pub type Process = std::process::Child;
+
+    #[cfg(not(target_os = "macos"))]
+    fn alone(program: &Path, _: Role) -> io::Result<std::process::Command> {
+        Ok(std::process::Command::new(program))
+    }
 
     #[cfg(test)]
     pub fn from_std(child: std::process::Child) -> Process {
@@ -96,11 +112,11 @@ mod system {
     }
 
     /// The line is its standard input, in both directions, and the socket its standard output.
-    pub fn start(program: &Path, _: Role, socket: UdpSocket) -> io::Result<Started> {
+    pub fn start(program: &Path, role: Role, socket: UdpSocket) -> io::Result<Started> {
         let (ours, theirs) = UnixStream::pair()?;
         ours.set_nonblocking(true)?;
         let line = tokio::net::UnixStream::from_std(ours)?;
-        let process = Command::new(program)
+        let process = alone(program, role)?
             .stdin(Stdio::from(OwnedFd::from(theirs)))
             .stdout(Stdio::from(OwnedFd::from(socket)))
             .spawn()?;

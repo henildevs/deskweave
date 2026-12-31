@@ -25,6 +25,12 @@ mod on_x11;
 #[path = "session/real.rs"]
 mod real;
 
+#[cfg(target_os = "macos")]
+mod desktop;
+#[cfg(target_os = "macos")]
+#[path = "../src/made_up/inside.rs"]
+mod inside;
+
 const SECOND: Duration = Duration::from_secs(1);
 
 /// One end, and what a service does with it.
@@ -39,11 +45,39 @@ struct End {
 }
 
 /// On Windows it lies in a folder where somebody has put a wrong library for each one that Windows has. If it loads one of
-/// them, it does not start, or it shows nothing.
-fn program() -> &'static Path {
+/// them, it does not start, or it shows nothing. On macOS it lies in a bundle, as in the package: there macOS does more in it. The end that
+/// films is started through a link outside of that.
+fn program(role: Role) -> PathBuf {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
-    PROGRAM.get_or_init(|| {
+    let program = PROGRAM.get_or_init(|| {
         let program = PathBuf::from(env!("CARGO_BIN_EXE_deskweave-media"));
+        if cfg!(target_os = "macos") {
+            let outer = Path::new(env!("CARGO_TARGET_TMPDIR")).join("Outer.app");
+            let app = outer.join("Contents/Helpers/Screen.app");
+            // Written over in its place, macOS would stop it.
+            let _ = std::fs::remove_dir_all(&outer);
+            let there = app.join("Contents/MacOS/deskweave-media");
+            std::fs::create_dir_all(there.parent().expect("a folder")).expect("a folder");
+            let says = |id: &str, program: &str| {
+                format!(
+                    "<plist version=\"1.0\"><dict>\
+                    <key>CFBundleIdentifier</key><string>test.deskweave{id}</string>\
+                    <key>CFBundleExecutable</key><string>{program}</string>\
+                    <key>CFBundlePackageType</key><string>APPL</string></dict></plist>"
+                )
+            };
+            let inner = says(".screen", "deskweave-media");
+            std::fs::write(app.join("Contents/Info.plist"), inner).expect("written");
+            std::fs::write(outer.join("Contents/Info.plist"), says("", "none")).expect("written");
+            std::fs::copy(program, &there).expect("copied");
+            #[cfg(unix)]
+            {
+                let link = app.with_file_name("deskweave-media");
+                let to = "Screen.app/Contents/MacOS/deskweave-media";
+                std::os::unix::fs::symlink(to, link).expect("a link");
+            }
+            return there;
+        }
         if !cfg!(windows) {
             return program;
         }
@@ -62,7 +96,12 @@ fn program() -> &'static Path {
         let there = folder.join("deskweave-media.exe");
         std::fs::copy(program, &there).expect("copied");
         there
-    })
+    });
+    match role {
+        Role::Show if cfg!(target_os = "macos") => Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("Outer.app/Contents/Helpers/deskweave-media"),
+        _ => program.clone(),
+    }
 }
 
 /// What a program started by `start` gets from us goes through our own environment.
@@ -101,7 +140,7 @@ impl End {
             // SAFETY: Nobody else in this program changes or reads the environment meanwhile, but through `std`.
             unsafe {
                 std::env::set_var("DESKWEAVE_TEST_MODE", "1");
-                std::env::set_var("DESKWEAVE_MEDIA_PROGRAM", program());
+                std::env::set_var("DESKWEAVE_MEDIA_PROGRAM", program(role));
                 match moves {
                     "" => std::env::remove_var("MADE_UP"),
                     _ => std::env::set_var("MADE_UP", moves),
@@ -145,7 +184,7 @@ impl End {
                 socket: started.socket,
             },
         };
-        write(&mut hears, &first).await;
+        write(&mut hears, &first).await.expect("it listens");
         let mut end = Self {
             says: BufReader::new(says).lines(),
             hears,
@@ -171,7 +210,9 @@ impl End {
     }
 
     async fn tell(&mut self, what: &ToMedia) {
-        write(&mut self.hears, what).await;
+        if let Err(e) = write(&mut self.hears, what).await {
+            panic!("it ended: {} ({e})", self.ends().await);
+        }
     }
 
     /// As when the service crashes.
@@ -243,11 +284,11 @@ impl Drop for End {
     }
 }
 
-async fn write(line: &mut WriteHalf<Box<dyn Line>>, what: &ToMedia) {
+async fn write(line: &mut WriteHalf<Box<dyn Line>>, what: &ToMedia) -> std::io::Result<()> {
     let mut text = serde_json::to_vec(what).expect("JSON");
     text.push(b'\n');
-    line.write_all(&text).await.expect("it listens");
-    line.flush().await.expect("it listens");
+    line.write_all(&text).await?;
+    line.flush().await
 }
 
 fn number(line: &str) -> Option<u32> {
@@ -825,6 +866,194 @@ fn capture(ends: show::Ends) -> Result<Box<dyn show::Source>, deskweave_media::E
     })
 }
 
+/// In another fence macOS does not let it put up its own. Then it ends before it has said its key, so nobody can connect.
+#[cfg(target_os = "macos")]
+#[test]
+fn without_its_fence_it_does_not_begin() {
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::OwnedFd;
+    for role in [Role::Show, Role::View] {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a line");
+        let mut process = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)(allow default)"])
+            .arg(program(role))
+            // Another test may have put them there.
+            .env_remove("MADE_UP")
+            .env_remove("MADE_UP_VIEW")
+            .stdin(OwnedFd::from(theirs))
+            .stdout(OwnedFd::from(socket))
+            .spawn()
+            .expect("it starts");
+        let first = match role {
+            Role::Show => ToMedia::Show {
+                always: false,
+                token: None,
+                socket: 1.into(),
+            },
+            Role::View => ToMedia::View {
+                name: "Desk".to_owned(),
+                colour: "coral".to_owned(),
+                scale: 1.0,
+                dark: false,
+                words: json!({}),
+                socket: 1.into(),
+            },
+        };
+        let mut first = serde_json::to_vec(&first).expect("JSON");
+        first.push(b'\n');
+        ours.write_all(&first).expect("it listens");
+        // With a fence missing it would go on for ever.
+        let limit = Some(20 * SECOND);
+        ours.set_read_timeout(limit).expect("a limit");
+        let mut said = String::new();
+        let ends = ours.read_to_string(&mut said);
+        let _ = process.kill();
+        ends.expect("it ends by itself");
+        process.wait().expect("it ended");
+        let said: Vec<FromMedia> = (said.lines())
+            .map(|line| serde_json::from_str(line).expect("a word"))
+            .collect();
+        let why = "broken".to_owned();
+        assert_eq!(said, [FromMedia::Ended { why }], "{role:?}");
+    }
+}
+
+/// Whoever uses the desktop has it alone.
+#[cfg(target_os = "macos")]
+static DESKTOP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Each end tries from inside what the pictures do not need. We do the same without a fence, where all of it has to work: else
+/// a "no" would say nothing. What macOS remembers is looked at from here, too.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn from_inside_nothing_else_can_be_reached() {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::MetadataExt as _;
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("from inside: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    // Not in the folder of macOS for such: an app in there is never known.
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let listens = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let _control =
+        std::os::unix::net::UnixListener::bind(folder.path().join("control")).expect("a socket");
+    let secret = folder.path().join("secret");
+    std::fs::write(&secret, "secret").expect("written");
+    let left = std::fs::File::open(&secret).expect("a file");
+    // SAFETY: a plain call with a number. From now on each program that we start has it, too.
+    unsafe { libc::fcntl(left.as_raw_fd(), libc::F_SETFD, 0) };
+    let port = listens.local_addr().expect("a port").port();
+    let number = left.metadata().expect("a number").ino();
+    let numbers = format!("{port} {number} {}", folder.path().display());
+    // SAFETY: Nobody else in this program changes or reads the environment meanwhile, but through `std`.
+    unsafe { std::env::set_var("DESKWEAVE_SECRET", "secret") };
+    let old = folder.path().join("old");
+    std::fs::write(&old, "").expect("written");
+    // Each time another app that macOS has not seen.
+    let makes_app = |id: &str| {
+        let app = folder.path().join("Made up.app/Contents");
+        std::fs::create_dir_all(app.join("MacOS")).expect("a folder");
+        std::fs::copy("/usr/bin/true", app.join("MacOS/made-up")).expect("copied");
+        let says = format!(
+            "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string>\
+            <key>CFBundleExecutable</key><string>made-up</string>\
+            <key>CFBundlePackageType</key><string>APPL</string></dict></plist>"
+        );
+        std::fs::write(app.join("Info.plist"), says).expect("written");
+    };
+    let id = |of: &str| format!("test.deskweave.{of}-{}", std::process::id());
+    let address = |process: u32| format!("deskweave-test-{process}:");
+    let ours = address(std::process::id());
+    makes_app(&id("ours"));
+    let _alone = DESKTOP.lock().await;
+    inside::tries(&numbers, |what, worked| {
+        assert!(worked, "without a fence: {what}")
+    });
+    // macOS needs a moment for each. Now and then it says yes to a choice and does not keep it.
+    let begin = Instant::now();
+    while !(desktop::opens(&ours) && desktop::knows(&id("ours"))) {
+        let is = (desktop::opens(&ours), desktop::knows(&id("ours")));
+        assert!(begin.elapsed() < 20 * SECOND, "from outside: {is:?}");
+        if !is.0 {
+            assert!(inside::chooses("com.apple.TextEdit"));
+        }
+        tokio::time::sleep(SECOND / 4).await;
+    }
+    println!("from outside: seen after {:?}", begin.elapsed());
+    // Now and then macOS says yes and keeps it.
+    let begin = Instant::now();
+    loop {
+        assert!(inside::chooses(""));
+        tokio::time::sleep(SECOND / 4).await;
+        if !desktop::opens(&ours) {
+            break;
+        }
+        assert!(begin.elapsed() < 20 * SECOND, "it is not taken back");
+    }
+    println!("from outside: taken back after {:?}", begin.elapsed());
+    std::fs::write(&old, "").expect("written");
+    makes_app(&id("theirs"));
+
+    let moves = format!("inside {numbers}");
+    let mut show = End::new(Role::Show, &moves, &folder).await;
+    let seen = Some(folder.path().join("seen-View"));
+    let mut view = End::begin(Role::View, &moves, seen, None, 1.0, json!(blocks())).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    let begin = Instant::now();
+    while desktop::first() != Some(view.process.id()) {
+        assert!(begin.elapsed() < 10 * SECOND, "the view is not in front");
+        tokio::time::sleep(SECOND / 10).await;
+    }
+    // It hears of a file that somebody opens with it, and still may not read it.
+    assert!(opens_the_view(&[&secret]));
+    tokio::time::sleep(SECOND).await;
+    std::fs::write(view.seen.as_ref().expect("a file"), "now\n").expect("written");
+    let tried = |seen: &[String]| seen.iter().any(|line| line == "tried");
+    for end in [&show, &view] {
+        end.sees("what it tried", 20 * SECOND, tried).await;
+    }
+    tokio::time::sleep(2 * SECOND).await;
+    assert!(!desktop::opens(&ours), "an app for {ours}");
+    assert!(!desktop::knows(&id("theirs")), "an app was made known");
+    for end in [&show, &view] {
+        assert!(!desktop::opens(&address(end.process.id())));
+    }
+    // It films. What rests on a permission is looked at only for the view, which has none.
+    let of_show = ["finds com.apple.replayd", "finds com.apple.tccd.system"];
+    // The last two are what every app may.
+    let of_view = [
+        "Hide Weave Screen, Quit Weave Screen",
+        "the Dock has heard of it",
+        "it has left the Dock",
+        "finds com.apple.coreservices.appleevents",
+        "finds com.apple.coreservices.launchservicesd",
+        "finds com.apple.CARenderServer",
+        "lists apps",
+        "puts an app in front",
+    ];
+    for (name, end, needs, not_here) in [
+        (
+            "show",
+            &show,
+            &of_show[..],
+            &["moves the mouse", "films"][..],
+        ),
+        ("view", &view, &of_view[..], &[]),
+    ] {
+        let seen = end.seen();
+        let works = seen.iter().filter_map(|line| line.strip_suffix(": true"));
+        let works = works.filter(|what| !not_here.contains(what));
+        assert_eq!(works.collect::<Vec<_>>(), needs, "{name}: {seen:?}");
+    }
+    assert!(desktop::quit_from_outside(view.process.id()));
+    assert_eq!(view.ends().await, "closed");
+    assert_eq!(show.ends().await, "closed");
+}
+
 /// This Mac itself, alone and as the last one, with `DESKWEAVE_TEST_LOCK=macos`: nothing unlocks it again.
 #[cfg(target_os = "macos")]
 #[tokio::test]
@@ -895,6 +1124,154 @@ async fn when_macos_locks_everybody_hears_it() {
         let why = timeout(20 * SECOND, end.ends()).await;
         assert_eq!(why.as_deref(), Ok("locked"));
     }
+}
+
+/// As the Dock does it, and with these files.
+#[cfg(target_os = "macos")]
+fn opens_the_view(files: &[&Path]) -> bool {
+    let app = program(Role::View);
+    let app = app.ancestors().nth(3).expect("an app");
+    let mut opens = std::process::Command::new("open");
+    let opens = opens.arg("-a").arg(app).args(files).status();
+    opens.expect("it runs").success()
+}
+
+/// The real view behind its fence, as a person meets it: in front, with a picture, full by its green button, and back by Escape.
+/// At rest it does nothing.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_person_can_use_the_view() {
+    use std::time::Duration;
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("a person: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let _alone = DESKTOP.lock().await;
+    let mut show = End::begin(Role::Show, "still", None, None, 1.0, json!({})).await;
+    let mut view = End::begin(Role::View, "still", None, None, 1.0, json!(blocks())).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    let its = view.process.id();
+    let becomes = async |what: &str, is: &dyn Fn(desktop::Area) -> bool| {
+        let begin = Instant::now();
+        loop {
+            match desktop::in_front() {
+                Some((owner, area)) if owner == its && is(area) => return area,
+                other => assert!(
+                    begin.elapsed() < 10 * SECOND,
+                    "{what}: {other:?}, not {its}"
+                ),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let screen = desktop::screen();
+    becomes("in front", &|_| true).await;
+    // It is drawn a moment later, and takes the size that fits the picture.
+    tokio::time::sleep(2 * SECOND).await;
+    let was = becomes("still in front", &|_| true).await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let colours = desktop::colours(was, folder.path()).len();
+    println!("a person: {was:?} with {colours} colours");
+    assert!(colours > 20);
+    // Between the words and the buttons the bar has only the colour of the other computer, here coral.
+    let bar = desktop::Area(was.0 + 400.0, was.1 + 40.0, 400.0, 16.0);
+    let bar = desktop::colours(bar, folder.path());
+    assert!(
+        matches!(bar[..], [[blue, green, red]] if red > green && green > blue && red - blue > 60),
+        "the bar: {bar:?}"
+    );
+
+    let used = || {
+        let mut ps = std::process::Command::new("ps");
+        let said = ps.args(["-o", "time=", "-p", &its.to_string()]).output();
+        let said = String::from_utf8(said.expect("it runs").stdout).expect("a time");
+        let mut parts = said
+            .trim()
+            .split(':')
+            .map(|n| n.parse::<f64>().expect("a number"));
+        parts.next().expect("minutes") * 60.0 + parts.next().expect("seconds")
+    };
+    let before = used();
+    tokio::time::sleep(10 * SECOND).await;
+    let took = used() - before;
+    println!("a person: {took:.2} s of the processor in 10 s of rest");
+    assert!(took < 1.0);
+
+    // On the button in macOS 15 and in 26, where it is larger and further to the right.
+    desktop::click(was.0 + 58.0, was.1 + 15.0);
+    becomes("full by the green button", &|is| is == screen).await;
+    desktop::escape();
+    becomes("back by Escape", &|is| is == was).await;
+    // And once more: macOS may have made a new button.
+    desktop::click(was.0 + 58.0, was.1 + 15.0);
+    becomes("full again", &|is| is == screen).await;
+    desktop::escape();
+    becomes("back again", &|is| is == was).await;
+
+    desktop::hide();
+    let begin = Instant::now();
+    while desktop::in_front().is_some_and(|(owner, _)| owner == its) {
+        assert!(begin.elapsed() < 10 * SECOND, "it does not hide");
+        tokio::time::sleep(SECOND / 10).await;
+    }
+    assert!(opens_the_view(&[]));
+    becomes("there again", &|_| true).await;
+
+    desktop::quit();
+    assert_eq!(view.ends().await, "closed");
+    assert_eq!(show.ends().await, "closed");
+    view.is_gone_within(SECOND).await;
+}
+
+/// The Dock asks an app for "Quit", and offers only "Force Quit" for one that has never told it that it is there.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn the_dock_offers_to_quit_the_view() {
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("the Dock: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let _alone = DESKTOP.lock().await;
+    let mut show = End::begin(Role::Show, "still", None, None, 1.0, json!({})).await;
+    let mut view = End::begin(Role::View, "still", None, None, 1.0, json!(blocks())).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    let its = r#"UI element "deskweave-media" of list 1"#;
+    let begin = Instant::now();
+    while desktop::dock(&format!("exists {its}")) != "true" {
+        // On a rented Mac with macOS 26 it shows nothing once a new app is there. `LINE` is looked at there, too.
+        let names = desktop::dock("name of UI elements of list 1");
+        if names.contains("list 1") {
+            println!("the Dock: skipped (it shows nothing on this Mac: {names})");
+            return;
+        }
+        assert!(begin.elapsed() < 20 * SECOND, "{names}");
+        tokio::time::sleep(SECOND / 4).await;
+    }
+    // All at once: the menu closes as soon as something else happens. Now and then it does not open.
+    let quits = format!(
+        r#"tell {its}
+        perform action "AXShowMenu"
+        delay 2
+        set entries to name of menu items of menu 1
+        if entries contains "Quit" then click menu item "Quit" of menu 1
+        entries
+        end tell"#
+    );
+    let begin = Instant::now();
+    let menu = loop {
+        let menu = desktop::dock(&quits);
+        if menu.contains("Force Quit") || begin.elapsed() > 30 * SECOND {
+            break menu;
+        }
+    };
+    println!("the Dock: {menu}");
+    assert!(menu.split(", ").any(|entry| entry == "Quit"), "{menu}");
+    assert_eq!(view.ends().await, "closed");
+    assert_eq!(show.ends().await, "closed");
 }
 
 /// Both real programs, as people have them.

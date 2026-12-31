@@ -75,6 +75,10 @@ fi
 signed() { codesign --verify --deep --strict --all-architectures "$1" || no "the signature is broken"; }
 # Before the start: macOS answers a broken one with a question on the screen, and waits.
 signed "${apps[0]}"
+screen=$(echo "${apps[0]}"/Contents/Helpers/*" Screen.app")
+if [ "${RELEASED:-}" = true ] && [ -d "$screen" ]; then
+  fits "$(plutil -extract CFBundleIdentifier raw "${apps[0]}/Contents/Info.plist").screen" "$screen"
+fi
 
 echo "From the image: a window, and no daemon."
 opens "${apps[0]}" -n
@@ -94,10 +98,16 @@ ditto "${apps[0]}" "$app"
 limit 60 hdiutil detach -quiet "$volume" || limit 60 hdiutil detach -quiet -force "$volume" || no "the image does not close"
 volume=""
 signed "$app"
-inner="$app/Contents/Helpers/$(basename "$app" .app) Icon.app"
-for program in deskweave deskweaved deskweave-ui deskweave-icon; do
+helpers="$app/Contents/Helpers/$(basename "$app" .app)"
+inner="$helpers Icon.app"
+programs=(deskweave deskweaved deskweave-ui deskweave-icon)
+if [ -d "$helpers Screen.app" ]; then programs+=(deskweave-media); fi
+for program in "${programs[@]}"; do
   file="$app/Contents/MacOS/$program"
-  if [ $program = deskweave-icon ]; then file="$inner/Contents/MacOS/$program"; fi
+  case $program in
+    deskweave-icon) file="$inner/Contents/MacOS/$program" ;;
+    deskweave-media) file="$helpers Screen.app/Contents/MacOS/$program" ;;
+  esac
   its=$(lipo -archs "$file" | xargs -n 1 | sort | xargs)
   [ "$its" = "$kinds" ] || no "$program is for \"$its\", not for \"$kinds\""
   # What is built at home could carry somebody's name. This says only that there is one.

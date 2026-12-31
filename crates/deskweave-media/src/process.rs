@@ -149,16 +149,33 @@ fn no_core_dump() {
 /// Once before the call, with `may_open`, and once when everything is open. Without it there is no picture.
 #[cfg(target_os = "linux")]
 pub fn fence(may_open: bool) -> Result<(), End> {
-    crate::fence::close(may_open).map_err(|e| {
-        log(&format!("no fence: {e}"));
-        End::Broken
-    })
+    is_up(crate::fence::close(may_open))
 }
 
-/// Here there is none yet.
+/// Windows has none yet, and that of macOS is up already.
 #[cfg(not(target_os = "linux"))]
 pub fn fence(_may_open: bool) -> Result<(), End> {
     Ok(())
+}
+
+/// All of it, before anything else is opened. macOS puts it up only once, and it lets through what still has to be.
+#[cfg(target_os = "macos")]
+pub fn whole_fence(is_view: bool) -> Result<(), End> {
+    is_up(crate::fence::close(is_view))
+}
+
+/// From here on it keeps the Dock away, too. Before anything comes over the network: until then we have only what the service says.
+#[cfg(target_os = "macos")]
+pub fn leave_the_dock() -> Result<(), End> {
+    is_up(crate::fence::leave_the_dock())
+}
+
+#[cfg(unix)]
+fn is_up(fence: io::Result<()>) -> Result<(), End> {
+    fence.map_err(|e| {
+        log(&format!("no fence: {e}"));
+        End::Broken
+    })
 }
 
 /// To the log of the service, which hears it if somebody asked for that.
