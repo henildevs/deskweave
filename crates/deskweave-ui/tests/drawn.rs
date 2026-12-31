@@ -250,8 +250,13 @@ fn no_row_is_stretched() {
                 "picture" | "picture-tall" | "picture-tiny" => 240.0,
                 _ => 100.0,
             };
+            // When it last looked goes on with the row above.
+            let least = match c.name.starts_with("screen-") {
+                true => 20.0,
+                false => 52.0,
+            };
             assert!(
-                (52.0..most).contains(&row.size().height),
+                (least..most).contains(&row.size().height),
                 "{}: a row of {}",
                 c.what,
                 row.size().height

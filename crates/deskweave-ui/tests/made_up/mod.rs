@@ -105,7 +105,19 @@ pub fn sending(part: f32) -> Sending {
 fn looks(known: &mut Known, name: &str, it: &str) -> Open {
     use deskweave_ui::words as w;
     let device = &mut known.devices[0];
-    (device.other_system, device.always_sees) = (true, name == "screen-always");
+    device.other_system = true;
+    device.always_sees = ["screen-always", "screen-last", "screen-seen"].contains(&name);
+    if name == "screen-last-away" {
+        (device.here, device.last) = (false, "2 hours ago".into());
+    }
+    device.last_look = match name {
+        "screen-last" | "screen-seen" => "Last looked today at 10:38",
+        "screen-last-asks" => "Last looked yesterday at 10:38",
+        "screen-last-away" => "Last looked on Monday at 10:38",
+        "screen-last-old" => "Last looked on 12 December",
+        _ => "",
+    }
+    .into();
     let rights = ["screen-show", "screen-look"].map(|word| (word, Switch::On));
     device.choices.extend(rights);
     let sight = |shows, stage| {
@@ -131,7 +143,8 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
     };
     known.leaves = name == "screen-leaves";
     match name {
-        "screen" | "screen-always" => {}
+        "screen" | "screen-always" | "screen-last" | "screen-last-asks" | "screen-last-away"
+        | "screen-last-old" => {}
         "screen-asks" => known.sight = sight(false, Stage::Asks),
         "screen-looks" => known.sight = sight(false, Stage::On),
         "screen-question" => known.sight = sight(true, Stage::Asks),
@@ -334,6 +347,10 @@ pub const NAMES: &[&str] = &[
     "screen-permission",
     "screen-locked",
     "screen-always",
+    "screen-last",
+    "screen-last-asks",
+    "screen-last-old",
+    "screen-last-away",
 ];
 
 pub fn situation(name: &str) -> Option<(Known, Open)> {

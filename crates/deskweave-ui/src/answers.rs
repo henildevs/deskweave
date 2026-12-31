@@ -2,6 +2,7 @@
 //! What the daemon answers -> what is known. `all` is one object: each command with its last answer.
 //! What is missing or has another kind counts as nothing, so an answer of another version breaks
 //! nothing.
+use deskweave_core::clock::Clock;
 use deskweave_ui::{state::*, walk::Way, words as w};
 use serde_json::Value;
 use std::path::Path;
@@ -745,6 +746,17 @@ pub fn is_offline(all: &Value) -> bool {
     addresses.is_some_and(Vec::is_empty) && !entries(all).any(is_here)
 }
 
+/// When it began to look at this screen the last time. Empty: it never did.
+fn last_look(at: &Value, now: u64) -> String {
+    let Some(at) = at.as_i64() else {
+        return String::new();
+    };
+    match (Clock::at(at), Clock::at(now as i64)) {
+        (Some(then), Some(now)) => w::last_looked(&then, &now),
+        _ => w::looked(now.saturating_sub(at.unsigned_abs())),
+    }
+}
+
 /// `now`: the seconds since 1970.
 #[expect(
     clippy::too_many_lines,
@@ -804,6 +816,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             told: told(all, device),
             older: is_older(all, device),
             always_sees: device["screenAlways"] == true,
+            last_look: last_look(&device["lastLook"], now),
             ways: ["clipboard", "files"].map(|word| (word, way(device, word))),
             other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),

@@ -1066,6 +1066,7 @@ impl Registry {
                             last_seen: None,
                             follows,
                             always_sees: None,
+                            last_look: None,
                         };
                         let number = self.next_link_id; // each is used once
                         self.next_link_id += 1;
@@ -1585,6 +1586,9 @@ impl Registry {
             entry["mac"] = json!(device.is_mac);
             if device.always_sees.is_some() {
                 entry["screenAlways"] = json!(true);
+            }
+            if let Some(at) = device.last_look {
+                entry["lastLook"] = json!(at);
             }
             entry["setup"] = self.setup_json(d.setup.as_deref());
             entry["pairedAt"] = json!(device.paired_at);
@@ -2238,6 +2242,7 @@ mod tests {
             last_seen: None,
             follows: false,
             always_sees: None,
+            last_look: None,
         };
         trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());

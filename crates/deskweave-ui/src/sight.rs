@@ -497,4 +497,112 @@ mod tests {
             [("screen", json!({ "do": "forget", "id": "b" }))]
         );
     }
+
+    /// The one row without a name, and the row above it.
+    fn last_look(desk: &Desk) -> Option<(String, String, Press)> {
+        let rows = shown(desk).right.lines;
+        let nameless = rows.iter().filter(|row| row.name.is_empty()).count();
+        assert!(nameless < 2);
+        let at = rows.iter().position(|row| row.name.is_empty())?;
+        let above = at.checked_sub(1).map_or("", |above| &rows[above].name);
+        let row = &rows[at];
+        assert_eq!(row.icon, "");
+        Some((above.to_owned(), row.text.to_string(), row.press.clone()))
+    }
+
+    #[test]
+    fn when_it_last_looked_stands_below_what_it_may() {
+        let mut desk = with("on", json!({}));
+        desk.all["screen"] = Value::Null;
+        desk.open = Open::Device("b".into());
+        for nothing in [Value::Null, json!("today")] {
+            desk.first()["lastLook"] = nothing;
+            assert_eq!(last_look(&desk), None, "it never did");
+        }
+        // Of 1970, so it says the same on every day.
+        desk.first()["lastLook"] = json!(212_400);
+        let said = "Last looked on 3 January 1970";
+        let (this_screen, _) = w::choice("screen-look", true, false, None).expect("a row");
+        for (always, offers, above) in [
+            (false, json!(["screen-show", "screen-look"]), this_screen),
+            (false, json!(["screen-look", "screen-show"]), this_screen),
+            (true, json!(["screen-look", "screen-show"]), w::NEVER_ASKED),
+            (true, json!(["screen-show"]), w::NEVER_ASKED),
+        ] {
+            desk.first()["screenAlways"] = json!(always);
+            desk.first()["offers"] = offers;
+            let (row, text, press) = last_look(&desk).expect("a line");
+            assert_eq!((&*row, &*text, &*press.text), (above, said, ""));
+        }
+        // The administrator has locked it since then: the line is the last one.
+        desk.first()["screenAlways"] = json!(false);
+        desk.first()["offers"] = json!(["screen-show"]);
+        assert_eq!(last_look(&desk).expect("a line").1, said);
+        let last = shown(&desk).right.lines.pop().expect("rows");
+        assert_eq!(last.text, said);
+        desk.open = Open::Edit("b".into());
+        assert_eq!(last_look(&desk), None);
+    }
+
+    #[test]
+    fn who_looks_now_is_said_there_with_its_stop() {
+        let sign = json!({ "shows": true, "seen": true, "since": "10:38" });
+        for stage in ["starts", "on", "ends", "sign"] {
+            let mut desk = with(stage, sign.clone());
+            if stage == "sign" {
+                let sign = desk.all["screen"]["now"].clone();
+                desk.all["screen"] = json!({ "now": null, "last": null, "sign": sign });
+                desk.all["screen"]["sign"]["stage"] = json!("ends");
+            }
+            desk.first()["lastLook"] = json!(212_400);
+            desk.open = Open::Device("b".into());
+            let (_, text, press) = last_look(&desk).expect("a line");
+            let said = (&*text, &*press.text);
+            assert_eq!(said, ("Looks at it now", "Stop"), "{stage}");
+            desk.act(press.act, &press.of);
+            let stop = json!({ "do": "stop", "id": "b", "number": 7 });
+            assert_eq!(desk.tried, [("screen", stop)]);
+            // It has just gone, and the sign stands above its page.
+            desk.first()["connected"] = json!(false);
+            let page = shown(&desk);
+            assert!(
+                page.right.said.text.ends_with("\nLooks at it now"),
+                "{stage}"
+            );
+            assert_eq!(page.sight.press.text, "Stop");
+        }
+        // It asks, it shows its own, or another one looks: then the line is about the last time.
+        for (stage, more) in [
+            ("question", json!({ "shows": true })),
+            ("on", json!({ "shows": false })),
+            ("on", json!({ "shows": true, "seen": true, "device": "c" })),
+        ] {
+            let mut desk = with(stage, more);
+            desk.open = Open::Device("b".into());
+            assert_eq!(last_look(&desk), None);
+            desk.first()["lastLook"] = json!(212_400);
+            let line = last_look(&desk).expect("a line");
+            assert_eq!(line.1, "Last looked on 3 January 1970");
+        }
+    }
+
+    /// Whoever comes home and finds the other one off wants to know it.
+    #[test]
+    fn when_it_last_looked_is_said_of_one_that_is_away() {
+        let mut desk = with("on", json!({}));
+        desk.all["screen"] = Value::Null;
+        desk.open = Open::Device("b".into());
+        desk.first()["connected"] = json!(false);
+        desk.first()["screenAlways"] = json!(true);
+        let text = |desk: &Desk| {
+            let page = shown(desk).right;
+            assert!(page.lines.is_empty(), "no row comes back for it");
+            page.said.text.to_string()
+        };
+        let without = text(&desk);
+        assert!(without.starts_with("Not here.") && !without.contains("looked"));
+        desk.first()["lastLook"] = json!(212_400);
+        let line = "\nLast looked on 3 January 1970";
+        assert_eq!(text(&desk), without + line);
+    }
 }

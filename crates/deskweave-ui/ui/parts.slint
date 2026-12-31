@@ -465,16 +465,19 @@ component LineView inherits Rectangle {
     in property <Ink> ink;
     in property <bool> first;
     in property <image> picture;
+    // Without a name it goes on with the row above it.
+    property <bool> more: line.name == "";
     // A row with one line is as high as one with two. A longer text makes it higher.
-    min-height: Math.max(all.min-height, first ? 52px : 53px);
-    if !first: Rectangle { y: 0; height: 1px; background: root.ink.line; }
+    min-height: Math.max(all.min-height, more ? 0px : first ? 52px : 53px);
+    if !first && !more: Rectangle { y: 0; height: 1px; background: root.ink.line; }
     property <int> wanted;
     property <bool> wide: line.kind == LineKind.answer;
     if wide: TouchArea { mouse-cursor: text; clicked => { root.wanted += 1; } }
     all := HorizontalLayout {
         padding: 8px;
-        padding-top: root.first ? 8px : 9px;
-        padding-left: 14px;
+        padding-top: root.more ? 0px : root.first ? 8px : 9px;
+        // As far in as the names, which have an icon before them.
+        padding-left: root.more ? 45px : 14px;
         padding-right: 14px;
         spacing: 13px;
         if root.line.icon != "": VerticalLayout {
@@ -485,7 +488,7 @@ component LineView inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             if root.picture.width > 0: PictureView { picture: root.picture; ink: root.ink; }
-            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; height: Math.min(self.preferred-height, 40px); low: self.preferred-height > self.height + 0.5px; }
+            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; height: root.more ? 0px : Math.min(self.preferred-height, 40px); low: self.preferred-height > self.height + 0.5px; }
             if root.line.kind == LineKind.name: chip := HorizontalLayout {
                 alignment: start;
                 padding-top: 2px;

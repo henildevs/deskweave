@@ -15,7 +15,7 @@ use common::peer::RawLinkPeer;
 use common::put_program::put_program;
 use common::watcher::Watcher;
 use common::{DAEMON_BIN, DaemonGuard, DaemonOptions, wait_until};
-use deskweave::packet::TYPE_SCREEN_LOOK;
+use deskweave::packet::{TYPE_SCREEN_LOOK, now_secs};
 use serde_json::{Value, json};
 
 const ID: &str = "abcdefabcdefabcdefabcdefabcdefab";
@@ -233,6 +233,17 @@ fn always_begins_when_the_app_is_there() {
         (&now["seen"], &now["leaveOpen"]),
         (&json!(true), &json!(true))
     );
+
+    // When it began is on the page of that computer, and in its file.
+    let began = || daemon.find_device(ID).expect("listed")["lastLook"].as_i64();
+    wait_until("the look counts", || began().is_some());
+    let ago = now_secs() - began().expect("a look");
+    assert!((0..60).contains(&ago), "{ago}");
+    let saved = || {
+        let text = fs::read_to_string(daemon.trusted_path(ID)).expect("read");
+        serde_json::from_str::<Value>(&text).expect("JSON")["lastLook"].as_i64()
+    };
+    wait_until("it is saved", || saved() == began());
 
     // Who closes the sign ends the picture.
     drop(first);

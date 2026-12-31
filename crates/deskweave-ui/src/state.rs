@@ -177,6 +177,8 @@ pub struct Device {
     pub told: Place,
     /// It sees this screen without a question.
     pub always_sees: bool,
+    /// When it saw this screen last, in words. Empty: never.
+    pub last_look: String,
     /// It cannot be told where it stands.
     pub older: bool,
     /// One of the two is a Mac, and the other is not. An older version does not say it.
@@ -922,7 +924,11 @@ fn one(known: &Known, device: &Device) -> Part {
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
         let is_phone = device.kind == Kind::Phone;
-        let text = w::not_here(&device.last, known.no_network, is_phone);
+        let mut text = w::not_here(&device.last, known.no_network, is_phone);
+        // Whoever comes home and finds it off wants to know that. To stop it is above the page.
+        if let Some(last) = last_look(known, device) {
+            text = format!("{text}\n{}", last.text);
+        }
         let mut part = said(name, text);
         part.said.problem = device.problem.clone().unwrap_or_default();
         return Part { presses, ..part };
@@ -1025,7 +1031,26 @@ fn rows(known: &Known, device: &Device, place: Place) -> Vec<Line> {
             ..stands(place)
         });
     }
+    if let Some(line) = last_look(known, device) {
+        // Below the row that it is about: the newest of the two that can be there.
+        let row = rows.iter().rposition(|row| row.icon == "screen-look");
+        rows.insert(row.map_or(rows.len(), |row| row + 1), line);
+    }
     rows
+}
+
+/// Whether this one looks at the screen here, or when it last did. It has no name: it goes on with the row above.
+fn last_look(known: &Known, device: &Device) -> Option<Line> {
+    let sight = known.sight.as_ref();
+    let looks = sight.filter(|it| it.shows && it.stage == Stage::On && it.device == device.id);
+    if let Some(it) = looks {
+        return Some(Line {
+            press: it.press(w::STOP, "stop"),
+            ..line("", w::LOOKS_NOW, LineKind::Button)
+        });
+    }
+    let last = device.last_look.as_str();
+    (!last.is_empty()).then(|| line("", last, LineKind::Text))
 }
 
 /// Where a computer stands, to choose from.
