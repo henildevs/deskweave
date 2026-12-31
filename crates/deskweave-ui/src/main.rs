@@ -669,11 +669,7 @@ impl Desk {
             later(early::AT_ONCE, |_| ());
         }
         if let Some(failed) = failed.filter(|_| self.all["files"].is_object()) {
-            // Another computer can break off for ever, and the service forgets the old ones, too.
-            let now = answers::failed(&self.all).unwrap_or_default();
-            self.broken.retain(|id| now.contains(id));
-            let new = now.into_iter().filter(|id| !failed.contains(id));
-            self.broken.extend(new);
+            self.sees_broken(&failed);
             // The newest last: its path counts.
             for mut came in answers::came(&self.all).into_iter().rev() {
                 if old_came.iter().any(|old| old.id == came.id) {

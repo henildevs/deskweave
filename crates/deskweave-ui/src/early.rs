@@ -277,6 +277,15 @@ impl Desk {
         }
     }
 
+    /// `old`: what had failed before.
+    pub(super) fn sees_broken(&mut self, old: &[Value]) {
+        let now = answers::failed(&self.all).unwrap_or_default();
+        // Another computer can break off for ever, and the service forgets the old ones, too.
+        self.broken.retain(|id| now.contains(id));
+        let new = now.into_iter().filter(|id| !old.contains(id));
+        self.broken.extend(new);
+    }
+
     /// The daemon here does not know whether the other one has forgotten the rest. So once that is back, it has a moment.
     fn sees_rests(&mut self) {
         let is_open = |t: &&Value| {
