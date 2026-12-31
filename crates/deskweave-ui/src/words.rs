@@ -481,6 +481,24 @@ pub fn on_a_page(line: &str) -> Option<(&'static str, String)> {
     };
     Some((title, text.into()))
 }
+/// The same line in the bar, which has no room for every path. The middle of a long one goes: its end says which file it is.
+pub fn in_the_bar(line: &str) -> Option<String> {
+    let file = line.strip_prefix(SETTINGS_UNREAD)?;
+    let after = if file.ends_with(FILES_FIRST) {
+        FILES_FIRST
+    } else {
+        ""
+    };
+    let mut file = file[..file.len() - after.len()].trim().to_owned();
+    let count = file.chars().count();
+    if count > 60 {
+        let part = |from, many| file.chars().skip(from).take(many).collect::<String>();
+        file = format!("{}…{}", part(0, 20), part(count - 39, 39));
+    }
+    let file = file.replace('\\', "\\\u{200b}");
+    let line = format!("{SETTINGS_UNREAD} {file} {after}");
+    Some(line.trim_end().into())
+}
 pub const FILES_FIRST: &str = "That can be done when the files have arrived.";
 pub const ASK_AGAIN: &str = "Ask again";
 pub const DID_NOT_WORK: &str = "That did not work";
@@ -1202,6 +1220,10 @@ const STOP_KEYS: &str = if cfg!(windows) {
 } else {
     "Ctrl+Alt+Super+Esc"
 };
+/// A line may end after the "+" between two keys, and not in the middle of one.
+pub fn keys(text: &str) -> String {
+    text.replace('+', "+\u{200b}")
+}
 /// The keyboard of a Mac has no Scroll Lock.
 #[cfg(target_os = "macos")]
 pub const KEY_LIST: &[(&str, &str)] = &[

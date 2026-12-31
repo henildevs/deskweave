@@ -6,7 +6,9 @@ mod measure;
 
 use deskweave_core::screen_line;
 use deskweave_ui::state::{COLOURS, Known, Open, Theme, Undo, view};
-use deskweave_ui::{Act, App, Do, Drag, Look, Loom, Page, Place, Press, Switch, show, words};
+use deskweave_ui::{
+    Act, App, Do, Drag, Look, Loom, Page, Place, Press, Problem, Switch, show, words,
+};
 use i_slint_backend_testing::{ElementHandle, mock_elapsed_time};
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
 use slint::platform::{Key, WindowEvent};
@@ -2273,6 +2275,80 @@ fn a_long_path_does_not_reach_the_button() {
     let c = open("open-unread-windows", Theme::Light, (380, 480));
     let r = Rect::of(&c.by_id("Walk::text")[0]);
     assert!(near(r.bottom - r.y, 4.0 * 26.0), "{r:?}");
+}
+
+/// In the bar the end of the path stays: it says which file it is.
+#[test]
+fn the_bar_names_the_file_that_cannot_be_read() {
+    let files = [
+        "/home/ann/.config/deskweave/config.json".to_owned(),
+        r"C:\Users\Ann Example\AppData\Roaming\deskweave\config.json".to_owned(),
+        format!("/home/ann/{}deskweave/config.json", "a folder/".repeat(30)),
+        format!("/home/ann/{}/deskweave/config.json", "W".repeat(180)),
+    ];
+    for theme in [Theme::Light, Theme::Dark] {
+        for size in [(380, 480), (420, 640), (1060, 640)] {
+            for file in &files {
+                for after in ["", words::FILES_FIRST] {
+                    let (mut known, _) = made_up::situation("map-5").unwrap();
+                    known.bar = Some(Problem {
+                        text: format!("{} {file} {after}", words::SETTINGS_UNREAD)
+                            .trim_end()
+                            .into(),
+                        press: Press {
+                            text: if after.is_empty() {
+                                words::START_AGAIN
+                            } else {
+                                ""
+                            }
+                            .into(),
+                            ..Press::default()
+                        },
+                        ..Problem::default()
+                    });
+                    let c = open_this("unread", &known, &Open::Map, theme, size);
+                    let texts = c.texts();
+                    let (text, bar) = texts
+                        .iter()
+                        .find(|(text, _)| text.starts_with(words::SETTINGS_UNREAD))
+                        .unwrap();
+                    let is_low = bar.accessible_description().unwrap().contains("low");
+                    println!("{size:?} {} {text}", Rect::of(bar).bottom - Rect::of(bar).y);
+                    let end = format!("config.json {after}");
+                    assert!(
+                        text.ends_with(end.trim_end()) && !is_low,
+                        "{size:?}: {text}"
+                    );
+                    c.texts_are_whole(|_| false);
+                    // In the smallest app the map scrolls below so long a line.
+                    if size.1 > 480 {
+                        c.nothing_leaves();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The keys of a Mac are the longest. Drawn as if the line ended there by hand, it is the same picture.
+#[test]
+fn a_line_ends_between_two_keys() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for size in [(420, 640), (1060, 640)] {
+            let c = open("problem", theme, size);
+            let drawn = |text: &str| {
+                let mut right = c.app.get_right();
+                right.problem.text = text.into();
+                c.app.set_right(right);
+                c.app.window().take_snapshot().unwrap().as_bytes().to_vec()
+            };
+            let long = drawn(&words::keys("You pressed Control+Option+Command+Esc."));
+            assert!(
+                long == drawn("You pressed Control+Option+\nCommand+Esc."),
+                "{size:?}"
+            );
+        }
+    }
 }
 
 /// Several computers with one name: what tells them apart is never cut, however long the name is, and the way on is there.
