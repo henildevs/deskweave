@@ -14,8 +14,8 @@ OWN = set(
     " raised_here remote_here bad_request unknown_cmd too_large bad_args not_found not_connected bad_state"
     # The buttons of the walk.
     " thing unseen call without later side stands change"
-    # Of desktops: one of them, the endings of their settings, and a program that they start.
-    " niri lua kdl conf dex".split()
+    # A desktop.
+    " niri".split()
 )
 
 

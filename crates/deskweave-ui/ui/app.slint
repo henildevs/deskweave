@@ -110,7 +110,8 @@ export component App inherits Window {
         copied.copy();
         copied.text = "";
     }
-    copied := TextInput { visible: false; }
+    // Nobody sees these colours. Without them Slint puts in its own, and 5 kB of code for them.
+    copied := TextInput { visible: false; color: transparent; selection-background-color: transparent; selection-foreground-color: transparent; text-cursor-width: 0px; }
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
     rest := Timer { interval: 500ms; running: Do.wait || Do.rest; triggered => { Do.wait = false; Do.rest = false; } }

@@ -13,7 +13,7 @@ use std::net::Shutdown;
 #[cfg(unix)]
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -370,7 +370,7 @@ fn commands(topic: &Value) -> &'static [&'static str] {
 
 /// The daemon that lies beside this program. After an update Linux calls the file of this program
 /// "deskweave-ui (deleted)", which cannot be looked up, but its folder is still the right one.
-pub fn beside() -> io::Result<PathBuf> {
+fn beside() -> io::Result<PathBuf> {
     let me = std::env::current_exe()?;
     // Windows would answer with another way to write it, and a program there cannot be deleted while it runs.
     let me = match cfg!(windows) {
@@ -494,14 +494,13 @@ fn spawn(program: &Path) -> Result<Child, Away> {
     })
 }
 
-/// Why it ends at once. It gets nobody who listens when it starts for real: it lives longer than
-/// this window, and must be able to write its log. So it is started once more, only to hear it.
-fn last_words(program: &Path) -> Option<String> {
-    let mut command = Command::new(program);
-    command.stdin(Stdio::null()).stdout(Stdio::null());
-    let mut child = command.stderr(Stdio::piped()).spawn().ok()?;
-    let end = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().ok()?.is_none() {
+/// How it has ended. `None`: not in this time, and now it is killed.
+pub fn end_of(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
+        }
         if Instant::now() > end {
             child.kill().ok()?;
             child.wait().ok()?;
@@ -509,6 +508,15 @@ fn last_words(program: &Path) -> Option<String> {
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Why it ends at once. It gets nobody who listens when it starts for real: it lives longer than
+/// this window, and must be able to write its log. So it is started once more, only to hear it.
+fn last_words(program: &Path) -> Option<String> {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = command.stderr(Stdio::piped()).spawn().ok()?;
+    end_of(&mut child, Duration::from_secs(10))?;
     let mut said = String::new();
     child.stderr?.read_to_string(&mut said).ok()?;
     let last = said.lines().last()?;

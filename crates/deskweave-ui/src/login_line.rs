@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Hyprland, sway and niri start nothing at login by themselves: they need a line in their own settings. This says so,
-//! gives the line, and never writes there.
+//! gives the line, and never writes there. If it cannot tell whether the line is there, it asks for it: better once too
+//! often than a Weave that does not start.
 
 use super::{Desk, Open, Value, daemon, in_window, json, later, w};
 use deskweave_ui::state::LoginLine;
@@ -13,6 +14,10 @@ use std::{fs, io::Read, thread};
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
 /// How long the button says "Copied".
 const COPIED: Duration = Duration::from_secs(2);
+/// How long `systemctl` may take. Its own limit is 90 s.
+const ANSWERS: Duration = Duration::from_secs(5);
+/// Where the service puts the entry (login.rs), in the folder of the settings.
+const ENTRY: &str = "autostart/deskweave.desktop";
 
 /// What the last look has found.
 #[derive(Default)]
@@ -20,7 +25,8 @@ pub struct Found {
     line: Option<LoginLine>,
     looked: Option<Instant>,
     copied: Option<Instant>,
-    #[cfg(test)]
+    is_looking: bool,
+    /// Whoever pressed is not in the settings, and shall hear of it.
     says: bool,
 }
 
@@ -30,7 +36,8 @@ impl Desk {
         let steps = vec![("settings", json!({ "startAtLogin": on }))];
         self.press(steps, move |desk, said| {
             desk.complain(said);
-            desk.look_for_line(says);
+            desk.login.says = says && desk.starts_at_login();
+            desk.look_for_line();
         });
     }
 
@@ -38,21 +45,21 @@ impl Desk {
         self.all["settings"]["startAtLogin"] == Value::Bool(true)
     }
 
-    /// Whether this desktop needs a line. The answer comes later.
-    pub(super) fn look_for_line(&mut self, says: bool) {
-        if !cfg!(target_os = "linux") || !self.starts_at_login() {
+    /// Whether this desktop needs a line. The answer comes later, and one look at a time is enough.
+    pub(super) fn look_for_line(&mut self) {
+        if !cfg!(target_os = "linux") || self.login.is_looking || !self.starts_at_login() {
             return;
         }
         self.login.looked = Some(Instant::now());
+        self.login.is_looking = true;
         #[cfg(test)]
         if self.app.upgrade().is_none() {
-            self.login.says = says;
             return self.looked.set(self.looked.get() + 1);
         }
-        let Some(desktop) = desktop(&env) else { return };
-        thread::spawn(move || {
-            let line = needed(desktop);
-            in_window(move |desk| desk.found_line(line, says));
+        thread::spawn(|| {
+            let is_started = || starts_the_entry(Command::new("systemctl"), ANSWERS);
+            let line = needed(&env, &is_started);
+            in_window(|desk| desk.found_line(line));
         });
     }
 
@@ -60,12 +67,13 @@ impl Desk {
     pub(super) fn look_for_line_again(&mut self) {
         let is_old = |at: Instant| at.elapsed() >= LOOK_AGAIN;
         if self.open == Open::Settings && self.login.looked.is_none_or(is_old) {
-            self.look_for_line(false);
+            self.look_for_line();
         }
     }
 
-    fn found_line(&mut self, line: Option<LoginLine>, says: bool) {
-        if says && line.is_some() {
+    fn found_line(&mut self, line: Option<LoginLine>) {
+        self.login.is_looking = false;
+        if std::mem::take(&mut self.login.says) && line.is_some() {
             self.say(w::ONE_MORE_STEP.into());
         }
         self.login.line = line;
@@ -83,6 +91,8 @@ impl Desk {
         if let Some(app) = self.app.upgrade() {
             app.invoke_copy(line.into());
         }
+        // Whoever comes back from the settings has pasted it.
+        self.login.looked = None;
         let now = Instant::now();
         self.login.copied = Some(now);
         later(COPIED, move |desk| {
@@ -110,100 +120,81 @@ fn desktop(env: &dyn Fn(&str) -> String) -> Option<&'static str> {
     all.into_iter().find(is_it).map(|(name, _)| name)
 }
 
-/// `None`: it is sure that Weave starts, or nobody knows where the settings are.
-fn needed(desktop: &'static str) -> Option<LoginLine> {
-    if starts_the_entry() {
+/// `None`: another desktop, or Weave starts, or nobody knows.
+fn needed(env: &dyn Fn(&str) -> String, is_started: &dyn Fn() -> bool) -> Option<LoginLine> {
+    let desktop = desktop(env)?;
+    if is_started() {
         return None;
     }
     let folder = |name| Some(PathBuf::from(env(name))).filter(|dir| dir.is_absolute());
     let home = folder("HOME")?;
     let config = folder("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
-    let main = main_file(desktop, &home, &config, &env);
-    if files(&main).iter().any(|file| has_line(&read(file), &main)) {
+    // The service has written there where it lies. This app may be of another copy.
+    let entry = config.join(ENTRY);
+    let text = read(&entry);
+    let program = text.lines().find_map(|line| line.strip_prefix("Exec="))?;
+    let program = program.trim_matches('"');
+    let main = match env("HYPRLAND_CONFIG") {
+        named if desktop == "Hyprland" && !named.is_empty() => named.into(),
+        _ => main_file(desktop, &home, &config),
+    };
+    let is_there = |file: &PathBuf| has_line(&read(file), program);
+    if files(&main).iter().any(is_there) {
         return None;
     }
-    // As the service names it, in login.rs.
-    let entry = match config == home.join(".config") {
-        true => "~/.config/autostart/deskweave.desktop".into(),
-        false => config.join("autostart/deskweave.desktop"),
-    };
-    let program = daemon::beside().ok();
-    let line = program.and_then(|program| line(desktop, &main, &entry, &program));
-    let copied = false;
     Some(LoginLine {
         desktop,
-        line,
-        copied,
+        line: line(desktop, &main, &entry, Path::new(program)),
+        copied: false,
     })
 }
 
 /// Where systemd leads the session it starts what lies in the autostart folder: with uwsm, `niri-session`, and what
-/// some people have added to sway.
-fn starts_the_entry() -> bool {
-    let mut ask = Command::new("systemctl");
-    ask.args([
-        "--user",
-        "--quiet",
-        "is-active",
-        "xdg-desktop-autostart.target",
-    ]);
-    // In seconds. A bus that hangs must not keep it for long.
-    ask.env("SYSTEMD_BUS_TIMEOUT", "5");
-    ask.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    ask.status().is_ok_and(|status| status.success())
+/// some people have added to sway. Without systemd it does not. If it says nothing in time, nobody knows: then the app
+/// says nothing either.
+fn starts_the_entry(mut systemctl: Command, limit: Duration) -> bool {
+    systemctl.args(["--user", "is-active", "xdg-desktop-autostart.target"]);
+    systemctl.stdin(Stdio::null());
+    systemctl.stdout(Stdio::null()).stderr(Stdio::null());
+    systemctl.spawn().is_ok_and(|mut child| {
+        let end = daemon::end_of(&mut child, limit);
+        end.is_none_or(|end| end.success())
+    })
 }
 
 /// The main file of its settings: the first one that is there, in the order of each desktop.
-fn main_file(desktop: &str, home: &Path, config: &Path, env: &dyn Fn(&str) -> String) -> PathBuf {
-    let (named, order) = match desktop {
+fn main_file(desktop: &str, home: &Path, config: &Path) -> PathBuf {
+    let names: &[&str] = match desktop {
         // From 0.55 on Hyprland takes the first one if both are there. From 0.57 on it reads only that and makes one.
-        "Hyprland" => (
-            env("HYPRLAND_CONFIG"),
-            vec![
-                config.join("hypr/hyprland.lua"),
-                config.join("hypr/hyprland.conf"),
-            ],
-        ),
-        "niri" => (
-            env("NIRI_CONFIG"),
-            vec![
-                config.join("niri/config.kdl"),
-                "/etc/niri/config.kdl".into(),
-            ],
-        ),
-        _ => (
-            String::new(),
-            vec![
-                home.join(".sway/config"),
-                config.join("sway/config"),
-                home.join(".i3/config"),
-                config.join("i3/config"),
-                "/etc/sway/config".into(),
-            ],
-        ),
+        "Hyprland" => &["hypr/hyprland.lua", "hypr/hyprland.conf"],
+        "niri" => &["niri/config.kdl", "/etc/niri/config.kdl"],
+        _ => &[
+            ".sway/config",
+            "sway/config",
+            ".i3/config",
+            "i3/config",
+            "/etc/sway/config",
+        ],
     };
-    if !named.is_empty() {
-        return named.into();
-    }
-    let there = order.iter().find(|file| file.is_file());
-    there.unwrap_or(&order[0]).clone()
+    // A name that begins with "/" stays as it is.
+    let at = |name: &&str| match name.starts_with('.') {
+        true => home.join(name),
+        false => config.join(name),
+    };
+    let there = names.iter().map(at).find(|file| file.is_file());
+    there.unwrap_or_else(|| at(&names[0]))
 }
 
 /// The main file, and those in the same language in its folder and one level below.
 /// Nobody looks which of them are included. If the line lies elsewhere, the app asks for it although it is there. If it
 /// lies in a file here that is not included, the app says nothing.
 fn files(main: &Path) -> Vec<PathBuf> {
-    let (mut all, mut below) = (vec![main.to_owned()], Vec::new());
-    add_files(main.parent().unwrap_or(main), main, &mut all, &mut below);
-    for folder in below {
-        add_files(&folder, main, &mut all, &mut Vec::new());
-    }
+    let mut all = vec![main.to_owned()];
+    add_files(main.parent().unwrap_or(main), main, true, &mut all);
     all
 }
 
-fn add_files(folder: &Path, main: &Path, all: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+fn add_files(folder: &Path, main: &Path, goes_down: bool, all: &mut Vec<PathBuf>) {
     let Ok(list) = fs::read_dir(folder) else {
         return;
     };
@@ -216,7 +207,9 @@ fn add_files(folder: &Path, main: &Path, all: &mut Vec<PathBuf>, folders: &mut V
             (own, end) => own == end,
         };
         if file.is_dir() {
-            folders.push(file);
+            if goes_down {
+                add_files(&file, main, false, all);
+            }
         } else if is_same && file != main && all.len() < 100 {
             all.push(file);
         }
@@ -235,69 +228,46 @@ fn read(file: &Path) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
-/// Whether a line here starts the service, or `dex`, which starts what lies in the autostart folder. Of what is unclear
-/// it says no.
-fn has_line(text: &str, main: &Path) -> bool {
-    let language = main.extension().and_then(|it| it.to_str());
-    // What begins a comment, what begins and ends a longer one, and what starts a program.
-    let (comment, opens, closes, starts): (_, _, _, &[&str]) = match language {
-        Some("lua") => (
-            "--",
-            "--[",
-            "]]",
-            &["hl.exec_cmd(", "hl.on(\"hyprland.start\","],
-        ),
-        Some("kdl") => (
-            "//",
-            "/*",
-            "*/",
-            &["spawn-at-startup", "spawn-sh-at-startup"],
-        ),
-        Some("conf") => (
-            "#",
-            "\n",
-            "\n",
-            &["exec-once", "execr-once", "exec", "execr"],
-        ),
-        _ => ("#", "\n", "\n", &["exec", "exec_always"]),
-    };
+/// Whether a line here starts `program`, or `dex`, which starts what lies in the autostart folder.
+/// It does not read these languages: it knows only how such a line begins, in all of them, and what ends it.
+fn has_line(text: &str, program: &str) -> bool {
+    let starts = [
+        "exec-once",
+        "execr",
+        "exec_always",
+        "exec ",
+        "exec\t",
+        "exec=",
+        "spawn-at-startup",
+        "spawn-sh-at-startup",
+        "hl.exec_cmd(",
+        "hl.on(\"hyprland.start\"",
+    ];
     let mut is_off = false;
-    for line in text.lines() {
+    text.lines().any(|line| {
         let mut line = line.trim();
-        if is_off || line.contains(opens) {
-            is_off = !line.contains(closes);
-            continue;
+        // A comment of several lines.
+        is_off |= line.starts_with("/*") || line.starts_with("--[[");
+        if is_off {
+            is_off = !(line.contains("*/") || line.contains("]]"));
+            return false;
         }
-        let ends = |rest: &str| rest.starts_with([' ', '\t', '=']) || language == Some("lua");
-        if !starts
-            .iter()
-            .any(|it| line.strip_prefix(it).is_some_and(ends))
-        {
-            continue;
+        for comment in [" #", " //", " -- "] {
+            line = line.split(comment).next().unwrap_or(line);
         }
-        // What stands in quotes is no comment.
-        let mut is_quoted = false;
-        for (at, c) in line.char_indices() {
-            is_quoted ^= c == '"';
-            if !is_quoted && line[at..].starts_with(comment) {
-                line = &line[..at];
-                break;
-            }
-        }
-        let (mut dex, mut all) = (false, false);
-        for word in line.split(|c: char| !(c.is_alphanumeric() || "._-".contains(c))) {
-            match word {
-                "deskweaved" => return true,
-                "dex" => dex = true,
-                "-a" | "--autostart" => all = true,
-                _ => {}
-            }
-        }
-        if dex && all {
-            return true;
-        }
-    }
-    false
+        // Alone, and not the end of another path.
+        let ends = |c: char| c.is_whitespace() || "\"'=();&".contains(c);
+        let names = |word: &str| {
+            line.match_indices(word).any(|(at, _)| {
+                let after = &line[at + word.len()..];
+                line[..at].ends_with(ends) && (after.is_empty() || after.starts_with(ends))
+            })
+        };
+        starts.iter().any(|it| line.starts_with(it))
+            && (names(program)
+                || names("deskweaved")
+                || names("dex") && (names("-a") || names("--autostart")))
+    })
 }
 
 /// It starts Weave only while the entry is there. So the switch still turns it off, and nobody has to take the line away.
@@ -317,7 +287,7 @@ fn line(desktop: &str, main: &Path, entry: &Path, program: &Path) -> Option<Stri
 /// As a shell and all of these settings read it. `None`: one of them would read it as something else.
 fn word(path: &Path) -> Option<String> {
     let path = path.to_str()?;
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || "~/._+-".contains(c);
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._+-".contains(c);
     let is_bad = |c: char| c.is_control() || "'\"\\$%`#{}".contains(c);
     match () {
         () if path.chars().all(is_plain) => Some(path.into()),
@@ -330,29 +300,30 @@ fn word(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use crate::tests::*;
-    use crate::{Act, view};
+    use crate::{Act, App, DESK, view, with};
+    use slint::ComponentHandle;
     use std::collections::HashMap;
 
     const LINES: [(&str, &str, &str); 4] = [
         (
             "Hyprland",
             "hyprland.lua",
-            r#"hl.on("hyprland.start", function() hl.exec_cmd("test -e ~/.config/autostart/deskweave.desktop && /usr/bin/deskweaved") end)"#,
+            r#"hl.on("hyprland.start", function() hl.exec_cmd("test -e /home/me/.config/autostart/deskweave.desktop && /usr/bin/deskweaved") end)"#,
         ),
         (
             "Hyprland",
             "hyprland.conf",
-            "exec-once = test -e ~/.config/autostart/deskweave.desktop && /usr/bin/deskweaved",
+            "exec-once = test -e /home/me/.config/autostart/deskweave.desktop && /usr/bin/deskweaved",
         ),
         (
             "sway",
             "config",
-            "exec test -e ~/.config/autostart/deskweave.desktop && /usr/bin/deskweaved",
+            "exec test -e /home/me/.config/autostart/deskweave.desktop && /usr/bin/deskweaved",
         ),
         (
             "niri",
             "config.kdl",
-            r#"spawn-at-startup "sh" "-c" "test -e ~/.config/autostart/deskweave.desktop && /usr/bin/deskweaved""#,
+            r#"spawn-at-startup "sh" "-c" "test -e /home/me/.config/autostart/deskweave.desktop && /usr/bin/deskweaved""#,
         ),
     ];
 
@@ -392,6 +363,12 @@ mod tests {
             (&[("SWAYSOCK", "/run/x")], Some("sway")),
             (&[("NIRI_SOCKET", "/run/x")], Some("niri")),
             (&[("HYPRLAND_INSTANCE_SIGNATURE", "x")], Some("Hyprland")),
+            (&[("XDG_CURRENT_DESKTOP", "own:hyprland")], Some("Hyprland")),
+            // It may have been started from sway.
+            (
+                &[("SWAYSOCK", "x"), ("HYPRLAND_INSTANCE_SIGNATURE", "x")],
+                Some("Hyprland"),
+            ),
             (&[("XDG_CURRENT_DESKTOP", "KDE")], None),
             // Left over from the session before.
             (
@@ -405,95 +382,159 @@ mod tests {
 
     #[test]
     fn each_desktop_gets_its_own_line_and_finds_it_again() {
-        let entry = Path::new("~/.config/autostart/deskweave.desktop");
+        let entry = Path::new("/home/me/.config").join(ENTRY);
         for (desktop, main, expected) in LINES {
             let main = Path::new(main);
-            let made = line(desktop, main, entry, Path::new("/usr/bin/deskweaved"));
-            assert_eq!(made.as_deref(), Some(expected));
-            assert!(has_line(&format!("a\n  {expected}\nb"), main), "{expected}");
-            let made = line(desktop, main, entry, Path::new("/home/a b/deskweaved"));
-            let made = made.expect("a space is no problem");
-            assert!(made.contains("&& '/home/a b/deskweaved'") && has_line(&made, main));
-            for bad in ["/it's/x", "/a\"b", "/a$b", "/a\\b", "/a#b", "/a`b", "/a\nb"] {
-                assert_eq!(line(desktop, main, entry, Path::new(bad)), None, "{bad}");
-                assert_eq!(line(desktop, main, Path::new(bad), entry), None, "{bad}");
+            let line = |entry: &Path, program: &str| line(desktop, main, entry, program.as_ref());
+            let there = "/usr/bin/deskweaved";
+            assert_eq!(line(&entry, there).as_deref(), Some(expected));
+            assert!(has_line(&format!("a\n  {expected}\nb"), there));
+            // Weave was moved: this line starts nothing any more.
+            assert!(!has_line(expected, "/opt/usr/bin/deskweaved"));
+            assert!(!has_line(expected, "/bin/deskweaved"));
+            for odd in ["/home/a b/deskweaved", "/a;b/deskweaved", "/a&b/deskweaved"] {
+                let made = line(&entry, odd).expect("quotes are enough");
+                assert!(made.contains(&format!("&& '{odd}'")) && has_line(&made, odd));
+            }
+            for bad in [
+                "/it's", "/\"b", "/$b", "/\\b", "/#b", "/`b", "/\nb", "/%b", "/{b", "/b}",
+            ] {
+                assert_eq!(line(&entry, bad), None, "{bad}");
+                assert_eq!(line(Path::new(bad), there), None, "{bad}");
             }
         }
     }
 
     #[test]
     fn what_counts_as_the_line() {
-        let (lua, conf, sway, niri) = ("a.lua", "a.conf", "config", "a.kdl");
-        for (file, text, counts) in [
-            (conf, "exec-once=deskweaved", true),
-            (conf, "exec = /opt/x/deskweaved &", true),
-            (conf, "exec-once = dex -a", true),
-            (conf, "exec-once = dex ~/x.desktop", false),
-            (conf, "#exec-once = deskweaved", false),
-            (conf, "exec-once = waybar # not deskweaved", false),
-            (conf, "exec-shutdown = deskweaved", false),
-            (conf, "bind = SUPER, D, exec, deskweaved", false),
-            (conf, "exec-once = deskweave-ui", false),
-            (conf, "exec-once = tail deskweaved.log", false),
-            (sway, "exec_always deskweaved", true),
-            (sway, "exec dex --autostart --environment sway", true),
-            (sway, "  # exec deskweaved", false),
-            (sway, "bindsym $mod+w exec deskweaved", false),
-            (niri, "spawn-sh-at-startup \"deskweaved\"", true),
-            (niri, "/-spawn-at-startup \"deskweaved\"", false),
-            (niri, "// spawn-at-startup \"deskweaved\"", false),
-            (niri, "/*\nspawn-at-startup \"deskweaved\"\n*/", false),
-            (niri, "/* a */\nspawn-at-startup \"deskweaved\"", true),
-            (niri, "spawn-at-startup \"a//b\" \"deskweaved\"", true),
-            (
-                lua,
-                "hl.on(\"hyprland.start\", function ()\n  hl.exec_cmd(\"deskweaved\")\nend)",
-                true,
-            ),
-            (lua, "hl.exec_cmd(\"uwsm app -- deskweaved\")", true),
-            (lua, "-- hl.exec_cmd(\"deskweaved\")", false),
-            (lua, "hl.exec_cmd(\"waybar\") -- deskweaved", false),
-            (lua, "--[[\nhl.exec_cmd(\"deskweaved\")\n]]", false),
-            (
-                lua,
-                "hl.on(\"hyprland.shutdown\", function() hl.exec_cmd(\"deskweaved\") end)",
-                false,
-            ),
-            (
-                lua,
-                "hl.bind(\"X\", hl.dsp.exec_cmd(\"deskweaved\"))",
-                false,
-            ),
+        for text in [
+            "exec-once=deskweaved",
+            "exec = /opt/x/deskweaved &",
+            "execr-once = deskweaved",
+            "exec\tdeskweaved",
+            "exec-once = dex -a",
+            "exec_always deskweaved",
+            "exec dex --autostart --environment sway",
+            "exec --no-startup-id deskweaved",
+            "spawn-sh-at-startup \"deskweaved\"",
+            "/* a */\nspawn-at-startup \"deskweaved\"",
+            "spawn-at-startup \"a\" \"~/pictures/*\"\nspawn-at-startup \"deskweaved\"",
+            "hl.on(\"hyprland.start\", function ()\n  hl.exec_cmd(\"deskweaved\")\nend)",
+            "--[ a ]--\nhl.exec_cmd(\"deskweaved\") --[[ mine ]]",
         ] {
-            assert_eq!(has_line(text, Path::new(file)), counts, "{file}: {text}");
+            assert!(has_line(text, "/opt/x/deskweaved"), "{text}");
         }
+        for text in [
+            "exec-once = /old/deskweaved",
+            "exec-once = ~/opt/x/deskweaved",
+            "exec-once = dex ~/x.desktop",
+            "#exec-once = deskweaved",
+            "exec-once = waybar # not deskweaved",
+            "exec-shutdown = deskweaved",
+            "bind = SUPER, D, exec, deskweaved",
+            "exec-once = deskweave-ui",
+            "exec-once = tail deskweaved.log",
+            "  # exec deskweaved",
+            "bindsym $mod+w exec deskweaved",
+            "/-spawn-at-startup \"deskweaved\"",
+            "// spawn-at-startup \"deskweaved\"",
+            "spawn-at-startup \"a\" // deskweaved",
+            "/*\nspawn-at-startup \"deskweaved\"\n*/",
+            "-- hl.exec_cmd(\"deskweaved\")",
+            "hl.exec_cmd(\"waybar\") -- deskweaved",
+            "--[[\nhl.exec_cmd(\"deskweaved\")\n]]",
+            "hl.on(\"hyprland.shutdown\", function() hl.exec_cmd(\"deskweaved\") end)",
+            "hl.bind(\"X\", hl.dsp.exec_cmd(\"deskweaved\"))",
+        ] {
+            assert!(!has_line(text, "/opt/x/deskweaved"), "{text}");
+        }
+    }
+
+    /// From the desktop, its settings and systemd to what the app says.
+    #[test]
+    fn when_a_line_is_needed() {
+        let folder = Folder::new("needed");
+        let [home, own] = ["home", "own"].map(|name| folder.0.join(name));
+        let [home, own] = [&home, &own].map(|it| it.to_str().expect("a plain name"));
+        let written = "[Desktop Entry]\nName=Weave\nExec=\"/opt/a b/deskweaved\"\n";
+        folder.put(&format!("home/.config/{ENTRY}"), written);
+        folder.put(&format!("own/{ENTRY}"), written);
+        let look = |all: &[(&str, &str)], is_started: bool| {
+            needed(&from(all), &|| is_started).map(|it| (it.desktop, it.line))
+        };
+        let sway = [("SWAYSOCK", "x"), ("HOME", home)];
+        let asks = |config: &str| {
+            let line = format!("exec test -e {config}/{ENTRY} && '/opt/a b/deskweaved'");
+            Some(("sway", Some(line)))
+        };
+        let expected = asks(&format!("{home}/.config"));
+        assert_eq!(look(&sway, false), expected);
+        assert_eq!(look(&sway, true), None, "systemd starts it");
+        assert_eq!(look(&[("HOME", home)], false), None, "another desktop");
+        assert_eq!(look(&[("SWAYSOCK", "x")], false), None, "no folder");
+        let config = [sway[0], sway[1], ("XDG_CONFIG_HOME", own)];
+        assert_eq!(look(&config, false), asks(own));
+
+        let text = expected.and_then(|it| it.1).expect("a line");
+        folder.put("home/.config/sway/config", "include config.d/*");
+        folder.put("home/.config/sway/config.d/a.conf", &text);
+        assert_eq!(look(&sway, false), None, "it is there");
+        assert_eq!(look(&config, false), asks(own), "but not here");
+
+        let named = folder.put("named.conf", "");
+        let named = ("HYPRLAND_CONFIG", named.to_str().expect("a plain name"));
+        let hyprland = ("XDG_CURRENT_DESKTOP", "Hyprland");
+        let made = look(&[hyprland, sway[1], named], false).and_then(|it| it.1);
+        assert!(made.is_some_and(|line| line.starts_with("exec-once = ")));
+        assert_eq!(look(&[sway[0], sway[1], named], false), None, "of another");
+
+        fs::remove_dir_all(own).expect("gone");
+        assert_eq!(look(&config, false), None, "no entry");
+
+        let service = include_str!("../../deskweave/src/login.rs");
+        assert!(service.contains(&format!("config.join(\"{ENTRY}\")")));
+        assert!(service.contains(r#"\nExec=\"{program}\"\n"#));
+    }
+
+    #[test]
+    fn systemd_is_asked_and_not_waited_for_long() {
+        let ask = |script: &str, limit| {
+            let mut stand_in = Command::new("sh");
+            stand_in.args(["-c", script, "systemctl"]);
+            starts_the_entry(stand_in, limit)
+        };
+        let right = r#"[ "$*" = "--user is-active xdg-desktop-autostart.target" ]"#;
+        assert!(ask(right, ANSWERS));
+        assert!(!ask("exit 3", ANSWERS));
+        assert!(!starts_the_entry(Command::new("/nowhere"), ANSWERS));
+        let start = Instant::now();
+        assert!(ask("exec sleep 60", Duration::from_millis(100)), "unknown");
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
     fn the_settings_that_each_desktop_reads() {
         let folder = Folder::new("main");
         let (home, config) = (folder.0.join("home"), folder.0.join("config"));
-        let find = |desktop, all| main_file(desktop, &home, &config, &from(all));
+        let find = |desktop| main_file(desktop, &home, &config);
         // The newest Hyprland makes this one.
-        assert_eq!(find("Hyprland", &[]), config.join("hypr/hyprland.lua"));
+        assert_eq!(find("Hyprland"), config.join("hypr/hyprland.lua"));
         let old = folder.put("config/hypr/hyprland.conf", "");
-        assert_eq!(find("Hyprland", &[]), old);
+        assert_eq!(find("Hyprland"), old);
         let new = folder.put("config/hypr/hyprland.lua", "");
-        assert_eq!(find("Hyprland", &[]), new);
-        assert_eq!(
-            find("Hyprland", &[("HYPRLAND_CONFIG", "/x.conf")]),
-            Path::new("/x.conf")
-        );
+        assert_eq!(find("Hyprland"), new);
         let niri = folder.put("config/niri/config.kdl", "");
-        assert_eq!(find("niri", &[]), niri);
-        assert_eq!(
-            find("niri", &[("NIRI_CONFIG", "/x.kdl")]),
-            Path::new("/x.kdl")
-        );
-        let sway = folder.put("config/sway/config", "");
-        assert_eq!(find("sway", &[]), sway);
-        let first = folder.put("home/.sway/config", "");
-        assert_eq!(find("sway", &[]), first);
+        assert_eq!(find("niri"), niri);
+        // The first one last.
+        for name in [
+            "config/i3/config",
+            "home/.i3/config",
+            "config/sway/config",
+            "home/.sway/config",
+        ] {
+            let file = folder.put(name, "");
+            assert_eq!(find("sway"), file);
+        }
     }
 
     #[test]
@@ -526,7 +567,9 @@ mod tests {
         thread::spawn(move || tell.send(read(&pipe)));
         let text = heard.recv_timeout(Duration::from_secs(10));
         assert_eq!(text.as_deref(), Ok(""), "it waits for somebody who writes");
-        assert!(has_line(&read(&link), Path::new("config")));
+        assert!(has_line(&read(&link), "/x/deskweaved"));
+        fs::write(&away, b"# \xff\nexec deskweaved").expect("write");
+        assert!(has_line(&read(&link), "/x/deskweaved"));
 
         let lua = folder.put("hypr/hyprland.lua", "");
         folder.put("hypr/hyprland.conf", "exec-once = deskweaved");
@@ -564,7 +607,7 @@ mod tests {
         desk.open = Open::Settings;
         desk.all["settings"] = json!({ "startAtLogin": true, "icon": true });
         assert_eq!(row(&desk), None);
-        desk.found_line(line_of("niri"), false);
+        desk.found_line(line_of("niri"));
         assert!(desk.bar.is_none(), "whoever is in the settings sees it");
         let words = "niri needs one line in its own settings.".to_owned();
         assert_eq!(row(&desk), Some((words.clone(), "Copy the line".into())));
@@ -579,7 +622,7 @@ mod tests {
         desk.act(Act::CopyLine, "");
         assert_eq!(row(&desk), Some((words, String::new())));
         assert!(desk.login.copied.is_none());
-        desk.found_line(None, false);
+        desk.found_line(None);
         assert_eq!(row(&desk), None);
     }
 
@@ -603,11 +646,66 @@ mod tests {
                 (u32::from(saved), saved)
             );
             if saved {
-                desk.found_line(line_of("sway").filter(|_| needs), true);
+                desk.found_line(line_of("sway").filter(|_| needs));
             }
             let is_said = desk.bar.is_some_and(|bar| bar.text == w::ONE_MORE_STEP);
             assert_eq!(is_said, says);
+            assert!(!desk.login.says);
         }
+    }
+
+    /// From the switch to the row, and back.
+    #[test]
+    fn the_switch_looks_and_the_row_comes() {
+        let mut desk = beside();
+        desk.open = Open::Settings;
+        desk.all["settings"] = json!({ "startAtLogin": false, "icon": true });
+        desk.act(Act::AtLogin, "");
+        assert_eq!(desk.tried, [("settings", json!({ "startAtLogin": true }))]);
+        desk.all["settings"]["startAtLogin"] = json!(true);
+        answer(&mut desk, Ok(json!({})));
+        assert_eq!(desk.looked.take(), 1);
+        desk.look_for_line();
+        assert_eq!(desk.looked.take(), 0, "one look at a time");
+        desk.found_line(line_of("niri"));
+        assert!(row(&desk).is_some());
+        assert!(desk.bar.is_none(), "whoever is in the settings sees it");
+        // Whoever has copied it goes and pastes it, and comes back at once.
+        desk.look_for_line_again();
+        assert_eq!(desk.looked.take(), 0);
+        desk.act(Act::CopyLine, "");
+        desk.look_for_line_again();
+        assert_eq!(desk.looked.take(), 1);
+    }
+
+    #[test]
+    fn the_button_copies_the_line_and_says_so_for_a_moment() {
+        let mut desk = beside();
+        desk.open = Open::Settings;
+        desk.all["settings"] = json!({ "startAtLogin": true, "icon": true });
+        desk.found_line(line_of("niri"));
+        on_the_clock(desk);
+        let app = App::new().expect("a window");
+        DESK.with_borrow_mut(|desk| desk.as_mut().expect("a desk").app = app.as_weak());
+        let says = || ask(|desk| row(desk).expect("the row").1);
+        let wait = |ms| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+        with(|desk| desk.act(Act::CopyLine, ""));
+        let there = i_slint_core::with_global_context(
+            || panic!("the test has a platform"),
+            |it| {
+                it.platform()
+                    .clipboard_text(i_slint_core::platform::Clipboard::DefaultClipboard)
+            },
+        );
+        assert_eq!(there.ok().flatten().as_deref(), Some("exec x"));
+        wait(1500);
+        assert_eq!(says(), w::LINE_COPIED);
+        // The first press does not end what the second one says.
+        with(|desk| desk.act(Act::CopyLine, ""));
+        wait(1500);
+        assert_eq!(says(), w::LINE_COPIED);
+        wait(1000);
+        assert_eq!(says(), w::COPY_THE_LINE);
     }
 
     #[test]
@@ -622,9 +720,11 @@ mod tests {
         desk.open = Open::Settings;
         desk.entered(&Open::Map);
         assert_eq!(desk.looked.take(), 1);
+        desk.found_line(None);
         assert_eq!(looks(&mut desk), 0, "just looked");
         desk.login.looked = Instant::now().checked_sub(LOOK_AGAIN);
         assert_eq!((looks(&mut desk), looks(&mut desk)), (1, 0));
+        desk.found_line(None);
         desk.login.looked = None;
         desk.all["settings"]["startAtLogin"] = json!(false);
         assert_eq!(looks(&mut desk), 0, "it is off");

@@ -488,7 +488,7 @@ component LineView inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             if root.picture.width > 0: PictureView { picture: root.picture; ink: root.ink; }
-            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; height: root.more ? 0px : Math.min(self.preferred-height, root.line.text == "" ? 60px : 40px); low: self.preferred-height > self.height + 0.5px; }
+            name := Words { text: root.line.name; ink: root.ink.text; font-weight: 550; line-height-factor: 0.96; wrap: word-wrap; height: root.more ? 0px : Math.min(self.preferred-height, root.line.press.act == Act.copy-line ? 60px : 40px); low: self.preferred-height > self.height + 0.5px; }
             if root.line.kind == LineKind.name: chip := HorizontalLayout {
                 alignment: start;
                 padding-top: 2px;

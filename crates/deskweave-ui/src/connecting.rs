@@ -487,7 +487,7 @@ impl Desk {
             }
         }
         if self.open == Open::Settings {
-            self.look_for_line(false);
+            self.look_for_line();
         }
         self.hold();
     }
