@@ -66,9 +66,9 @@ impl Desk {
                     let Some(rest) = sent.rest(&transfer) else {
                         continue;
                     };
-                    if let Some(at) = rest.stopped {
+                    if let (true, at) = (rest.is_stopped, rest.ended) {
                         later(ARRIVED, move |desk| {
-                            desk.sent.retain(|sent| sent.stopped != Some(at));
+                            desk.sent.retain(|sent| sent.ended != at);
                         });
                     }
                     self.sent.push(rest);
@@ -375,6 +375,7 @@ mod tests {
         assert_eq!(part.said.stop.act, Act::Rest);
         assert_eq!((&*part.files[0].name, &*part.files[0].size), ("Photos", ""));
         desk.tried.clear();
+        looked_at(&mut desk);
         desk.act(Act::Rest, &part.said.stop.of);
         assert_eq!(desk.tried[0].1["paths"], json!(["/x/Photos"]));
         answer(&mut desk, Ok(json!({ "transfer": 8 })));
@@ -508,6 +509,7 @@ mod tests {
             let part = seen(&desk);
             assert_eq!(part.files.len(), 2);
             assert_eq!(part.said.running, line);
+            looked_at(&mut desk);
             for _ in 0..2 {
                 desk.act(part.said.stop.act, &part.said.stop.of);
             }
@@ -539,6 +541,7 @@ mod tests {
             let first = failed(7, 0, true);
             desk.hears("files", json!({ "transfers": [first] }));
             assert_eq!(seen(&desk).said.running, w::in_doubt(0, 2, false));
+            looked_at(&mut desk);
             desk.act(Act::Rest, "b");
             match said {
                 Err(why) => answer(&mut desk, no(why)),

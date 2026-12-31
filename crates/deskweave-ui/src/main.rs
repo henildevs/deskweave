@@ -669,8 +669,11 @@ impl Desk {
             later(early::AT_ONCE, |_| ());
         }
         if let Some(failed) = failed.filter(|_| self.all["files"].is_object()) {
-            let new = answers::failed(&self.all).into_iter().flatten();
-            self.broken.extend(new.filter(|id| !failed.contains(id)));
+            // Another computer can break off for ever, and the service forgets the old ones, too.
+            let now = answers::failed(&self.all).unwrap_or_default();
+            self.broken.retain(|id| now.contains(id));
+            let new = now.into_iter().filter(|id| !failed.contains(id));
+            self.broken.extend(new);
             // The newest last: its path counts.
             for mut came in answers::came(&self.all).into_iter().rev() {
                 if old_came.iter().any(|old| old.id == came.id) {
@@ -914,7 +917,10 @@ impl Desk {
             }),
             Act::Rest => {
                 // Taken away, so that a second press does not send it twice.
-                if let Some(at) = self.ended(of) {
+                // "Stop" was there until just now, and a press on that must not send it all again.
+                let is_seen =
+                    |at: &usize| self.sent[*at].ended.is_some_and(|at| at.elapsed() >= SEEN);
+                if let Some(at) = self.ended(of).filter(is_seen) {
                     let rest = self.sent.remove(at);
                     self.send_these(rest, true);
                 }
@@ -1261,6 +1267,12 @@ mod tests {
         desk.all["files"] = json!({ "transfers": [] });
         desk.first()["offers"] = json!(["files"]);
         desk
+    }
+
+    /// What ended early stands there for longer than a moment.
+    pub fn looked_at(desk: &mut Desk) {
+        let ended = desk.sent.iter_mut().filter_map(|sent| sent.ended.as_mut());
+        ended.for_each(|at| *at -= SEEN);
     }
 
     /// The daemon answers the oldest press.

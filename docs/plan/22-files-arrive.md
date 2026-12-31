@@ -79,9 +79,10 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 - **The rest** has its own totals, so that the receiver does not miss the files it has. The places count on. **A folder** counts as one file and begins again as a whole.
 - **How long:** 24 hours after the last break, or until the eleventh break in a row without one more file that arrived.
 - **What it holds:** paths, sizes and times. No open file, no buffer and no port. Later jobs for the same device stand behind it: the receiver remembers only the last one, so they would take its place. Dragged files wait, too.
-- **"Cancel" is on both sides** while the rest is missing. On the receiver it marks the job as stopped. It comes with 22c, which is not built without it.
+- **"Cancel" is on both sides** while files move. While a rest is only awaited, the sender has it, and the receiver sees what has arrived and has no button. The command `files cancel` can still stop it there: that marks the job as stopped.
 - **The receiver promises nothing.** It says "The rest may still come", which is always true, so it needs no timer to take that back. If the job ends at the sender, by a stop or an error, the sender says so with an
   empty packet `deskweave.files.rest`, and the receiver stops saying it. If the sender's computer was restarted, nobody says it.
+  So the app gives the sender 30 seconds after it is back. If nothing has begun by then, it says "Not finished".
 
 ## What people see
 
@@ -110,7 +111,8 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 
 In the app this stands below the device on the map, in two lines, with the button on its screen if that is large enough. The reason and
 the list are on its page, and no longer in the line on top. "Not finished" stays until something new goes to that device, or
-the app is closed. Then nothing offers the rest any more. All that waits for one device is counted together, and one "Stop" stops it.
+the app is closed. Then nothing offers the rest any more. All that waits for one device is counted together, and one "Stop" stops it,
+the last one first, so that none of them has its turn in between.
 What something else has sent, such as the menu of the file manager, is told the same way, but without "Send the rest": the app does not know where
 those files lie.
 

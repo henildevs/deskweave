@@ -103,10 +103,7 @@ impl Desk {
                 sending.how = w::left((rest / (done - before) * time).round() as u64);
             }
             // Of a transfer that this window did not start, only the sums are known.
-            let mut sent = self.sent.iter();
-            if let Some(Sent { files, .. }) = sent.find(|sent| {
-                sent.number.as_ref() == Some(&transfer["id"]) && !sent.files.is_empty()
-            }) {
+            if let Some(Sent { files, .. }) = self.sent_as(&transfer["id"]) {
                 sending.files = named(files, &transfer["folders"]);
             }
         }

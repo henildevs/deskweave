@@ -26,10 +26,10 @@ pub(super) struct Sent {
     pub is_there: bool,
     /// Nobody knows whether the first of `files` arrived, also from an earlier try.
     pub unsure: bool,
-    /// Somebody here has ended it, and when.
-    pub stopped: Option<Instant>,
+    /// Somebody here has ended it.
+    pub is_stopped: bool,
     /// When it ended early. What begins later takes its place.
-    pub ended: u64,
+    pub ended: Option<Instant>,
     /// Why it ended, as the daemon said it.
     pub why: [String; 2],
 }
@@ -44,24 +44,24 @@ impl Sent {
             done: 0,
             is_there: true,
             unsure: false,
-            stopped: None,
-            ended: 0,
+            is_stopped: false,
+            ended: None,
             why: Default::default(),
         }
     }
 
     /// What did not arrive, when the transfer has ended early.
     pub fn rest(mut self, transfer: &Value) -> Option<Self> {
-        let there = transfer["filesDone"].as_u64().unwrap_or(0);
+        let [_, there] = counts(transfer);
         self.files.drain(..(there as usize).min(self.files.len()));
         self.done += there;
         if there > 0 {
             self.is_there &= transfer["confirmed"] == true;
         }
-        (self.number, self.ended) = (None, now());
+        (self.number, self.ended) = (None, Some(Instant::now()));
         self.unsure = transfer["unsure"] == true || self.unsure && there == 0;
-        self.stopped = (transfer["state"] == "cancelled").then(Instant::now);
-        self.why = ["why", "error"].map(|key| answers::text(&transfer[key]));
+        self.is_stopped = transfer["state"] == "cancelled";
+        self.why = reason(transfer);
         (self.done < self.all).then_some(self)
     }
 }
@@ -82,139 +82,138 @@ pub(super) fn may_begin(t: &Value) -> bool {
     t["state"] == "waiting" && t["why"] != "away" && since < AT_ONCE.as_millis() as u64
 }
 
+/// How many files there are to be, and how many of them are there.
+fn counts(t: &Value) -> [u64; 2] {
+    ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0))
+}
+/// Why it ended: the word of the daemon, and its text.
+fn reason(t: &Value) -> [String; 2] {
+    ["why", "error"].map(|key| answers::text(&t[key]))
+}
+
 impl Desk {
     /// Below the devices, and on their pages.
     pub(super) fn early(&self, devices: &[Device]) -> Vec<Early> {
-        if self.away.is_some() {
-            return Vec::new();
-        }
-        let early = devices.iter().filter_map(|device| {
-            let waits = self.waits_for(device);
+        let mut all = Vec::new();
+        for device in devices.iter().filter(|_| self.away.is_none()) {
+            let mut it = Early::default();
             // Nothing old is said while files go there.
-            if waits.is_some() || answers::goes_to(&self.all, &device.id) {
-                return waits;
+            let is_told = self.waits_for(device, &mut it)
+                || !answers::goes_to(&self.all, &device.id)
+                    && (self.not_sent(device, &mut it) || self.not_got(device, &mut it));
+            if is_told {
+                it.of.clone_from(&device.id);
+                all.push(it);
             }
-            self.not_sent(device).or_else(|| self.not_got(device))
-        });
-        early.collect()
+        }
+        all
+    }
+
+    /// What this app has sent itself, so that it knows the files.
+    pub(super) fn sent_as(&self, number: &Value) -> Option<&Sent> {
+        let is_it = |s: &&Sent| s.number.as_ref() == Some(number) && !s.files.is_empty();
+        self.sent.iter().find(is_it)
+    }
+
+    /// Only its page lists the files, and there can be thousands.
+    fn lists(&self, device: &Device) -> bool {
+        self.open.device() == Some(&device.id)
     }
 
     /// All that waits for this device is one, and one press stops it.
-    fn waits_for(&self, device: &Device) -> Option<Early> {
-        let mut early = Early::default();
-        let (mut count, mut folders, mut name, mut numbers) = (0, 0, String::new(), Vec::new());
+    fn waits_for(&self, device: &Device, it: &mut Early) -> bool {
+        let (mut count, mut folders, mut name) = (0, 0, String::new());
+        let jobs = files(&self.all, "out", &device.id).filter(|t| waits(t));
         // The oldest goes first.
-        let jobs: Vec<_> = files(&self.all, "out", &device.id)
-            .filter(|t| waits(t))
-            .collect();
-        for t in jobs.into_iter().rev() {
-            let [files, done] = ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
+        for t in jobs.collect::<Vec<_>>().into_iter().rev() {
+            let [files, done] = counts(t);
             let left = files.saturating_sub(done);
             count += left;
             // It is stopped last: else the next one would have its turn for a moment.
-            numbers.insert(0, t["id"].to_string());
-            let number = Some(&t["id"]);
-            if let Some(sent) = self
-                .sent
-                .iter()
-                .find(|s| s.number.as_ref() == number && !s.files.is_empty())
-            {
-                let rest = &sent.files[(done as usize).min(sent.files.len())..];
-                folders += rest.iter().filter(|file| file.1.is_none()).count() as u64;
-                name = rest
-                    .first()
-                    .map(|file| file_name(&file.0))
-                    .unwrap_or_default();
-                let all = named(&sent.files, &t["folders"]);
-                early.files.extend(all.into_iter().skip(done as usize));
+            it.press.of = format!("{} {}", t["id"], it.press.of).into();
+            if let Some(sent) = self.sent_as(&t["id"]) {
+                let rest = sent.files.iter().skip(done as usize);
+                folders += rest.filter(|file| file.1.is_none()).count();
+                // Its name is said only if it is the last one.
+                name = sent.files.last().map_or(name, |file| file_name(&file.0));
+                if self.lists(device) {
+                    let all = named(&sent.files, &t["folders"]);
+                    it.files.extend(all.into_iter().skip(done as usize));
+                }
             } else {
-                // Of one that this app did not begin, only the sums are known.
-                // The last of several can be anything.
+                // Of one that this app did not begin, only the sums are known. The last of several can be anything.
                 if files == 1 || left > 1 {
                     let is_counted = !t["bytes"].is_null();
-                    folders += answers::list(&t["folders"])
-                        .count()
-                        .max(usize::from(!is_counted)) as u64;
+                    let listed = answers::list(&t["folders"]).count();
+                    folders += listed.max(usize::from(!is_counted));
                 }
                 name = answers::text(&t["name"]);
-                early
-                    .files
-                    .push((w::one_of(&name, done + 1, files), t["bytes"].as_u64()));
+                let all = w::one_of(&name, done + 1, files);
+                it.files.push((all, t["bytes"].as_u64()));
             }
         }
-        if numbers.is_empty() {
-            return None;
+        if it.press.of.is_empty() {
+            return false;
         }
-        early.is_folder = count == 1 && folders > 0;
+        it.is_folder = count == 1 && folders > 0;
         if !device.here {
-            (early.lines[0], early.why) = (w::DISCONNECTED.into(), w::GOES_ON.into());
+            (it.lines[0], it.why) = (w::DISCONNECTED.into(), w::GOES_ON.into());
         }
-        early.lines[1] = w::waiting(&name, count, folders);
-        early.press = Press {
-            main: false,
-            ..answers::press(w::STOP, Act::Stop, &numbers.join(" "))
-        };
-        early.of.clone_from(&device.id);
-        Some(early)
+        it.lines[1] = w::waiting(&name, count, folders as u64);
+        (it.press.text, it.press.act) = (w::STOP.into(), Act::Stop);
+        true
     }
 
     /// What has ended early and is told now: what was just stopped, then what can be sent again, the newest first.
     pub(super) fn ended(&self, to: &str) -> Option<usize> {
         let ended = self.sent.iter().enumerate();
         let ended = ended.filter(|(_, sent)| sent.number.is_none() && sent.to == to);
-        let last = ended.max_by_key(|(_, sent)| (sent.stopped, !sent.files.is_empty()));
+        let last = ended.max_by_key(|(_, sent)| (sent.is_stopped, !sent.files.is_empty()));
         last.map(|(at, _)| at)
     }
 
-    fn not_sent(&self, device: &Device) -> Option<Early> {
-        let sent = &self.sent[self.ended(&device.id)?];
-        let again = match sent.done {
-            _ if sent.unsure => w::SEND_AGAIN,
-            0 => w::SEND_AGAIN,
-            _ => w::SEND_REST,
+    fn not_sent(&self, device: &Device, it: &mut Early) -> bool {
+        let Some(at) = self.ended(&device.id) else {
+            return false;
         };
-        let stopped = sent.stopped.is_some();
-        let can_be_sent = !stopped && !sent.files.is_empty() && device.gets();
-        let press = answers::press(again, Act::Rest, &device.id);
-        let first = match device.here {
+        let sent = &self.sent[at];
+        let stopped = sent.is_stopped;
+        it.is_over = stopped || device.here;
+        it.lines[0] = match it.is_over {
             _ if stopped => w::STOPPED,
             true => w::NOT_FINISHED,
             false => w::DISCONNECTED,
-        };
-        let how = match sent.unsure {
+        }
+        .into();
+        it.lines[1] = match sent.unsure {
             true => w::in_doubt(sent.done, sent.all, stopped).into(),
             false => w::so_far(sent.done, sent.all, sent.is_there),
         };
-        Some(Early {
-            of: device.id.clone(),
-            lines: [first.into(), how],
-            is_over: first != w::DISCONNECTED,
-            is_folder: matches!(sent.files[..], [(_, None)]),
-            why: match stopped {
-                true => String::new(),
-                false => why_files(&sent.why[0], &sent.why[1]),
-            },
-            files: named(&sent.files, &Value::Null),
-            press: match can_be_sent {
-                true => Press {
-                    main: false,
-                    ..press
-                },
-                false => Press::default(),
-            },
-        })
+        it.is_folder = matches!(sent.files[..], [(_, None)]);
+        if self.lists(device) {
+            it.files = named(&sent.files, &Value::Null);
+        }
+        if !stopped {
+            it.why = why_files(&sent.why[0], &sent.why[1]);
+            if !sent.files.is_empty() && device.gets() {
+                let is_rest = sent.done > 0 && !sent.unsure;
+                it.press.text = if is_rest { w::SEND_REST } else { w::SEND_AGAIN }.into();
+                (it.press.act, it.press.of) = (Act::Rest, device.id.as_str().into());
+            }
+        }
+        true
     }
 
     /// Of files that come from there, as long as nothing newer does.
-    fn not_got(&self, device: &Device) -> Option<Early> {
+    fn not_got(&self, device: &Device, it: &mut Early) -> bool {
         let mut jobs = files(&self.all, "in", &device.id).peekable();
-        let ended = |t: &Value| t["state"] == "failed" || t["state"] == "done";
-        let count = |t: &Value| ["files", "filesDone"].map(|key| t[key].as_u64().unwrap_or(0));
-        let newest = jobs.next().filter(|t| ended(t))?;
-        let ([mut files, mut done], mut failed) = (count(newest), newest);
+        let Some(newest) = jobs.next().filter(|t| !answers::moves(t)) else {
+            return false;
+        };
+        let ([mut files, mut done], mut failed) = (counts(newest), newest);
         // For people it is one job, also if its rest came in a transfer of its own.
         while let Some(before) = jobs.next_if(|t| t["state"] == "failed") {
-            let [all, there] = count(before);
+            let [all, there] = counts(before);
             // Behind a file that failed the others go on, and both began at the same time.
             let is_behind = files + there + 1 == all && newest["at"] == before["at"];
             let is_one = files + there == all || is_behind;
@@ -226,48 +225,42 @@ impl Desk {
                 failed = before;
             }
         }
+        let id = &failed["id"];
         let may_come = newest["restMayCome"] == true;
-        if failed["state"] == "done"
-            || done >= files
-            || !(may_come || self.broken.contains(&failed["id"]))
-        {
-            return None;
+        if failed["state"] != "failed" || done >= files || !(may_come || self.broken.contains(id)) {
+            return false;
         }
-        let may_come = may_come && !self.rests.contains(&(newest["id"].clone(), None));
-        let so_far = w::so_far(done, files, true);
-        let (lines, why) = match (may_come, device.here) {
-            (true, true) => (
-                [String::new(), w::may_come(files - done)],
-                format!("{so_far}."),
-            ),
-            (true, false) => ([w::DISCONNECTED.into(), so_far], w::MAY_COME.into()),
-            (false, _) => {
-                let [why, said] = ["why", "error"].map(|key| answers::text(&failed[key]));
-                let why = match &*why {
-                    "no_answer" => "not_got",
-                    "broken_off" => "incomplete",
-                    why => why,
-                };
-                ([w::NOT_FINISHED.into(), so_far], explained(why, &said))
-            }
-        };
-        Some(Early {
-            of: device.id.clone(),
-            lines,
-            is_over: !may_come,
-            why,
-            ..Early::default()
-        })
+        let may_come = may_come && !self.rests.contains(&(id.clone(), None));
+        it.is_over = !may_come;
+        it.lines[1] = w::so_far(done, files, true);
+        if !may_come {
+            let [why, said] = reason(failed);
+            let why = match &*why {
+                "no_answer" => "not_got",
+                "broken_off" => "incomplete",
+                why => why,
+            };
+            (it.lines[0], it.why) = (w::NOT_FINISHED.into(), explained(why, &said));
+        } else if device.here {
+            it.why = format!("{}.", it.lines[1]);
+            it.lines[1] = w::may_come(files - done);
+        } else {
+            (it.lines[0], it.why) = (w::DISCONNECTED.into(), w::MAY_COME.into());
+        }
+        true
     }
 
     /// Of transfers that something else has begun, too, the end is told. Not before the answer to a press is here: it
     /// has the number of the one that this app has begun.
     pub(super) fn sees_all(&mut self) {
         let all = &self.all;
-        let is_newer = |t: &Value, sent: &Sent| t["at"].as_u64() > Some(sent.ended);
-        self.sent.retain(|sent| {
-            sent.number.is_some() || !files(all, "out", &sent.to).any(|t| is_newer(t, sent))
-        });
+        let is_old = |sent: &Sent| {
+            let ended = sent.ended.map_or(0, |at| at.elapsed().as_millis() as u64);
+            let ended = now().saturating_sub(ended);
+            files(all, "out", &sent.to).any(|t| t["at"].as_u64() > Some(ended))
+        };
+        self.sent
+            .retain(|sent| sent.number.is_some() || !is_old(sent));
         self.sees_rests();
         for t in answers::list(&self.all["files"]["transfers"]) {
             let is_new = self
@@ -333,6 +326,7 @@ pub(super) fn why_files(why: &str, said: &str) -> String {
 mod tests {
     use super::*;
     use crate::tests::*;
+    use std::thread::sleep;
 
     /// Two computers, "b" on the right and "c" without a place. Both take files.
     fn two() -> Desk {
@@ -486,6 +480,8 @@ mod tests {
         let mut job = with_why(job(7, "out", "b", "waiting", [1, 3]), "away");
         job["folders"] = json!([1000, 2000]);
         hear(&mut desk, &[&job]);
+        assert!(desk.known().early[0].files.is_empty(), "nobody sees them");
+        desk.open = Open::Device("b".into());
         let files = desk.known().early.remove(0).files;
         assert_eq!(
             files,
@@ -559,6 +555,7 @@ mod tests {
             ["Not finished", "1 of 3 sent", "cross", "Send the rest"]
         );
         // The second try gets one further. All of it is still one.
+        looked_at(&mut desk);
         desk.act(Act::Rest, "b");
         desk.act(Act::Rest, "b");
         assert_eq!(
@@ -632,9 +629,13 @@ mod tests {
             let failed = [(7, "b"), (8, "c")].map(|(id, to)| job(id, "out", to, "failed", [1, 3]));
             hear(&mut desk, &[&failed[1], &failed[0]]);
             assert_eq!(says(&desk, "b")[3], "Send the rest");
+            // The times count milliseconds.
+            sleep(Duration::from_millis(3));
+            let at = now();
+            sleep(Duration::from_millis(3));
             let begins = |id, to, state, files| {
                 let mut job = job(id, "out", to, state, files);
-                job["at"] = json!(now() + 1000);
+                job["at"] = json!(at);
                 job
             };
             if is_seen {
@@ -670,6 +671,7 @@ mod tests {
         desk.chooses.remove(0).1(&mut desk, Vec::new());
         let shown = ["Not finished", "1 of 3 arrived", "cross", "Send the rest"];
         assert_eq!(says(&desk, "b"), shown);
+        looked_at(&mut desk);
         desk.act(Act::Rest, "b");
         let rest = ("send", json!({ "id": "b", "paths": ["/x/b", "/x/c"] }));
         assert_eq!(desk.tried, [rest]);
@@ -683,6 +685,7 @@ mod tests {
         hear(&mut desk, &[&second]);
         assert_eq!(says(&desk, "b"), shown);
         // The service ends in the middle, and is there again.
+        looked_at(&mut desk);
         desk.act(Act::Rest, "b");
         answer(&mut desk, Ok(json!({ "transfer": 10 })));
         hear(&mut desk, &[&job(10, "out", "b", "running", [0, 2])]);
@@ -694,6 +697,56 @@ mod tests {
         );
         let why = w::why("broken_off").expect("words").0;
         assert!(desk.known().early[0].why.starts_with(why));
+    }
+
+    /// "Stop" was at the same place until just now, and a press on that must send nothing.
+    #[test]
+    fn a_late_press_on_stop_sends_nothing() {
+        for (side, is_open) in ["left", "right", "top", "bottom"]
+            .into_iter()
+            .flat_map(|side| [(side, false), (side, true)])
+        {
+            let mut desk = two();
+            desk.all["kvm"] = json!({ "neighbours": { side: "b" } });
+            ours(&mut desk, 7, "b", &["a", "b"]);
+            if is_open {
+                desk.open = Open::Device("b".into());
+            }
+            let button = |desk: &Desk| {
+                let view = view(&desk.known(), &desk.open);
+                let on_map = view.devices.into_iter().find(|d| d.id == "b");
+                let on_map = on_map.expect("it stands there").press;
+                if is_open {
+                    view.right.said.stop
+                } else {
+                    on_map
+                }
+            };
+            hear(&mut desk, &[&job(7, "out", "b", "waiting", [0, 2])]);
+            assert_eq!(button(&desk).act, Act::Stop);
+            hear(&mut desk, &[&job(7, "out", "b", "failed", [0, 2])]);
+            let press = button(&desk);
+            assert_eq!(press.act, Act::Rest);
+            sleep(Duration::from_millis(20));
+            desk.act(press.act, &press.of);
+            assert!(desk.tried.is_empty(), "{side} {is_open}");
+            assert_eq!(button(&desk).act, Act::Rest, "it is still there");
+            looked_at(&mut desk);
+            desk.act(press.act, &press.of);
+            assert_eq!(desk.tried.len(), 1);
+        }
+    }
+
+    #[test]
+    fn who_breaks_off_for_ever_fills_no_memory() {
+        let mut desk = two();
+        hear(&mut desk, &[]);
+        for id in 0..100 {
+            let mut broken = with_why(job(id, "in", "b", "failed", [0, 1]), "broken_off");
+            broken["restMayCome"] = json!(true);
+            hear(&mut desk, &[&broken]);
+        }
+        assert_eq!((desk.broken.len(), desk.rests.len()), (1, 1));
     }
 
     #[test]

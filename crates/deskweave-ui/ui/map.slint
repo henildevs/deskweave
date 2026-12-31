@@ -11,8 +11,9 @@ component Glass inherits Rectangle {
     // From here to the next one beside it, and to the one below: the ribbon goes on across the gap.
     in property <length> across;
     in property <length> down;
-    // What the button below the icon needs.
-    in property <length> button;
+    // There is a button below the sign.
+    in property <bool> has-press;
+    property <bool> small: root.height < 90px;
     property <bool> phone: device.runs == Course.phone;
     property <float> wide: phone ? 150 : 265;
     property <float> high: phone ? 300 : 163;
@@ -47,24 +48,30 @@ component Glass inherits Rectangle {
     Rectangle {
         border-radius: root.corner;
         border-width: root.frame;
+        // Files do not move here. It lies still over the ribbon.
+        background: root.device.sign != "" ? #14181cc8 : transparent;
         border-color: root.device.used ? Look.shades(root.device.by).dark : root.device.here ? Look.bezel : Look.metal-dark;
     }
-    // Files do not move here. It lies still over the ribbon.
-    if root.device.sign != "": Rectangle {
-        x: root.frame - 1px;
-        y: self.x;
-        width: root.width - 2 * self.x;
-        height: root.height - 2 * self.y;
-        border-radius: root.corner - 2px;
-        background: #14181cc8;
-    }
-    if root.device.gone || root.device.sign != "": Icon {
-        size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
-        y: (root.height - self.height - root.button) / 2;
-        thick: 2;
-        icon: root.device.sign == "" ? Icons.no-connection
-            : Icons.of(root.device.sign) + (!root.device.ended ? "" : root.device.sign == "folder" ? "M9.9 11.400l4.200 4.200M14.100 11.400l-4.200 4.200" : "M9.700 12l4.600 4.600M14.300 12l-4.600 4.600");
-        ink: root.device.sign == "" ? Look.plain.second : white;
+    if root.device.gone || root.device.sign != "": Rectangle {
+        Icon {
+            size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
+            y: (root.height - self.height - (!root.has-press ? 0px : root.small ? 26px : 31px)) / 2;
+            thick: 2;
+            icon: root.device.sign == "" ? Icons.no-connection
+                : Icons.of(root.device.sign) + (!root.device.ended ? "" : root.device.sign == "folder" ? "M9.9 11.400l4.200 4.200M14.100 11.400l-4.200 4.200" : "M9.700 12l4.600 4.600M14.300 12l-4.600 4.600");
+            ink: root.device.sign == "" ? Look.plain.second : white;
+        }
+        if root.has-press: Button {
+            y: root.height - self.height - (root.small ? 7px : 11px);
+            width: self.preferred-width;
+            tall: root.small ? 22px : 27px;
+            pad: root.small ? 9px : 12px;
+            letters: root.small ? 12px : 13px;
+            border-radius: 7px;
+            once: true;
+            press: root.device.press;
+            ink: root.device.sign == "" ? Look.plain : { text: #1e2022, main: white, button: #f4f4f2 };
+        }
     }
     if root.device.moving: Rectangle {
         property <bool> small: root.width < 60px;
@@ -164,8 +171,8 @@ component Standing inherits Rectangle {
     in property <length> free;
     property <length> screen: root.width * 0.625;
     // On a smaller screen it is only on the page. Once that is open the button is there, too, and one is enough.
-    out property <bool> has-press: device.press.text != "" && !device.open && !held && root.screen >= 46px && root.width >= (device.press.act == Act.stop ? 70px : 106px);
-    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; button: !root.has-press ? 0px : root.screen < 90px ? 26px : 31px; }
+    property <bool> has-press: device.press.text != "" && !device.open && !held && root.screen >= 46px && root.width >= (device.press.act == Act.stop ? 70px : 106px);
+    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; has-press: root.has-press; }
     // Only for what has to be seen from afar: where files go, and where the keyboard is.
     if (aimed || focused) && !held: ring := Rectangle {
         x: -5px;
@@ -399,19 +406,7 @@ export component Map inherits Rectangle {
         device: device;
         pull(first, x, y) => { root.grab(first, device, self.x + x, self.y + y); }
         let-go(aimed) => { root.drop(aimed); }
-        standing := Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: root.free; narrow: root.narrow; gap: root.gap; across: root.screen + root.gap; down: root.tall + root.gap-y; }
-        if standing.has-press && Do.held != device.id: Button {
-            property <bool> small: root.screen * 0.625 < 90px;
-            y: root.screen * 0.625 - self.height - (small ? 7px : 11px);
-            width: self.preferred-width;
-            tall: small ? 22px : 27px;
-            pad: small ? 9px : 12px;
-            letters: small ? 12px : 13px;
-            border-radius: 7px;
-            once: true;
-            press: device.press;
-            ink: device.sign == "" ? Look.plain : { text: #1e2022, main: white, button: #f4f4f2 };
-        }
+        Standing { visible: Do.held != device.id || device.place == Place.middle; device: device; hover: grab.hover; focused: grab.focused; aimed: grab.aimed; free: root.free; narrow: root.narrow; gap: root.gap; across: root.screen + root.gap; down: root.tall + root.gap-y; }
     }
 
     // Nobody else is here yet.
