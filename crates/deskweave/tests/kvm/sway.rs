@@ -1717,6 +1717,7 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                 "held",
                 "drag",
                 "drag, and Weave hears it late",
+                "drag, and the desktop hears Weave late",
                 "wheel",
             ] {
                 desk.move_to(1000, 200);
@@ -1744,7 +1745,9 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                         std::thread::sleep(Duration::from_millis(700));
                         desk.click(false);
                     }
-                    "drag" | "drag, and Weave hears it late" => {
+                    "drag"
+                    | "drag, and Weave hears it late"
+                    | "drag, and the desktop hears Weave late" => {
                         // The pointer goes from `place(0)` to `place(12)`. What it passes on a busy computer before Weave
                         // hears of the button, the program never knows.
                         let place = |moves: i32| match edge {
@@ -1763,6 +1766,17 @@ fn sway_an_edge_that_leads_somewhere_can_be_used() {
                         if what == "drag" {
                             desk.click(true);
                             drag(12);
+                        } else if what == "drag, and the desktop hears Weave late" {
+                            desk.daemon.signal("-STOP");
+                            desk.click(true);
+                            std::thread::sleep(Duration::from_millis(50));
+                            // The mouse comes first, and then what Weave does about the button.
+                            desk.sway.signal("STOP");
+                            drag(3);
+                            desk.daemon.signal("-CONT");
+                            std::thread::sleep(Duration::from_millis(200));
+                            desk.sway.signal("CONT");
+                            drag(9);
                         } else {
                             desk.daemon.signal("-STOP");
                             desk.click(true);
