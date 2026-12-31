@@ -30,6 +30,8 @@ pub(super) struct Sent {
     pub is_stopped: bool,
     /// When it ended early. What begins later takes its place.
     pub ended: Option<Instant>,
+    /// Since when its button can be there. `None`: something that moves has that place.
+    pub shown: Option<Instant>,
     /// Why it ended, as the daemon said it.
     pub why: [String; 2],
 }
@@ -46,6 +48,7 @@ impl Sent {
             unsure: false,
             is_stopped: false,
             ended: None,
+            shown: None,
             why: Default::default(),
         }
     }
@@ -261,6 +264,11 @@ impl Desk {
         };
         self.sent
             .retain(|sent| sent.number.is_some() || !is_old(sent));
+        let moving = answers::transfer(all).map(|t| answers::text(&t["device"]));
+        for sent in &mut self.sent {
+            let is_hidden = answers::goes_to(all, &sent.to) || moving.as_ref() == Some(&sent.to);
+            sent.shown = (!is_hidden).then(|| sent.shown.unwrap_or_else(Instant::now));
+        }
         self.sees_rests();
         for t in answers::list(&self.all["files"]["transfers"]) {
             let is_new = self
@@ -727,7 +735,10 @@ mod tests {
         let old = [failed(7, [0, 3]), failed(6, [1, 2])];
         hear(&mut desk, &[&old[0], &old[1]]);
         looked_at(&mut desk);
-        desk.act(Act::Rest, "b");
+        for _ in 0..2 {
+            desk.act(Act::Rest, "b");
+            assert_eq!(desk.tried.len(), 1, "a double press sends one");
+        }
         let begins = |id, state, files| {
             let mut job = job(id, "out", "b", state, files);
             job["at"] = json!(now());
@@ -743,6 +754,8 @@ mod tests {
             says(&desk, "b"),
             ["Not finished", "1 of 2 arrived", "cross", "Send the rest"]
         );
+        desk.act(Act::Rest, "b");
+        assert_eq!(desk.tried.len(), 1, "\"Stop\" was there until now");
         looked_at(&mut desk);
         desk.act(Act::Rest, "b");
         let rest = ("send", json!({ "id": "b", "paths": ["/x/y"] }));
@@ -789,6 +802,33 @@ mod tests {
             looked_at(&mut desk);
             desk.act(press.act, &press.of);
             assert_eq!(desk.tried.len(), 1);
+        }
+    }
+
+    /// It had ended long ago, but the page had "Stop" for another one.
+    #[test]
+    fn what_was_hidden_has_its_moment_when_it_is_back() {
+        for (way, state) in [("out", "running"), ("in", "running"), ("out", "waiting")] {
+            let mut desk = two();
+            desk.open = Open::Device("b".into());
+            ours(&mut desk, 6, "b", &["x", "y"]);
+            let failed = with_why(job(6, "out", "b", "failed", [1, 2]), "disk_full");
+            hear(&mut desk, &[&failed]);
+            looked_at(&mut desk);
+            let mut other = job(7, way, "b", state, [0, 1]);
+            if state == "waiting" {
+                other = with_why(other, "away");
+            }
+            hear(&mut desk, &[&other, &failed]);
+            assert_eq!(seen(&desk).said.stop.act, Act::Stop);
+            hear(&mut desk, &[&job(7, way, "b", "done", [1, 1]), &failed]);
+            for sent in 0..2 {
+                let press = seen(&desk).said.stop;
+                assert_eq!(press.act, Act::Rest);
+                desk.act(press.act, &press.of);
+                assert_eq!(desk.tried.len(), sent, "{way} {state}");
+                looked_at(&mut desk);
+            }
         }
     }
 

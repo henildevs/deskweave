@@ -915,9 +915,12 @@ impl Desk {
                 // Taken away, so that a second press does not send it twice.
                 // "Stop" was there until just now, and a press on that must not send it all again.
                 let is_seen =
-                    |at: &usize| self.sent[*at].ended.is_some_and(|at| at.elapsed() >= SEEN);
+                    |at: &usize| self.sent[*at].shown.is_some_and(|at| at.elapsed() >= SEEN);
                 if let Some(at) = self.ended(of).filter(is_seen) {
                     let rest = self.sent.remove(at);
+                    // The next one has its place now.
+                    let others = self.sent.iter_mut().filter(|sent| sent.to == rest.to);
+                    others.for_each(|sent| sent.shown = None);
                     self.send_these(rest, true);
                 }
             }
@@ -1267,8 +1270,10 @@ mod tests {
 
     /// What ended early stands there for longer than a moment.
     pub fn looked_at(desk: &mut Desk) {
-        let ended = desk.sent.iter_mut().filter_map(|sent| sent.ended.as_mut());
-        ended.for_each(|at| *at -= SEEN);
+        desk.follow();
+        let times = desk.sent.iter_mut();
+        let times = times.flat_map(|sent| [&mut sent.ended, &mut sent.shown]);
+        times.flatten().for_each(|at| *at -= SEEN);
     }
 
     /// The daemon answers the oldest press.
