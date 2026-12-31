@@ -242,11 +242,16 @@ async fn is_beside(bus: &mut dbus::Connection) -> bool {
     })
 }
 
-/// All that has to be there before the desktop asks: the portal, its version, the pointers that it can give, and the session.
-async fn made(bus: &mut dbus::Connection) -> Result<(String, u32, u32, OwnedObjectPath), NotOpen> {
-    let portal = find_portal(bus).await?;
+/// All that the desktop has to say yes to. Also gives the way to PipeWire, and the number of the pictures there. If `gone` is
+/// over before that, it is an error.
+async fn begin(
+    mut bus: dbus::Connection,
+    wish: &mut Ask,
+    mut gone: Pin<&mut impl Future<Output = ()>>,
+) -> Result<(Session, OwnedFd), NotOpen> {
+    let portal = find_portal(&mut bus).await?;
     for own in [GNOME, KDE] {
-        watch_name(bus, own).await?;
+        watch_name(&mut bus, own).await?;
     }
     for (of, what) in [
         (SHIELD, "ActiveChanged"),
@@ -255,30 +260,16 @@ async fn made(bus: &mut dbus::Connection) -> Result<(String, u32, u32, OwnedObje
     ] {
         let rule = format!("type='signal',interface='{of}',member='{what}'");
         let watch = dbus::to_bus("AddMatch", &rule).map_err(text)?;
-        ask(bus, &watch, CALL).await?;
+        ask(&mut bus, &watch, CALL).await?;
     }
-    must_be_open(bus).await?;
-    let version = portal_number(bus, &portal, CAST, "version").await?;
-    let pointers = portal_number(bus, &portal, CAST, "AvailableCursorModes").await?;
+    must_be_open(&mut bus).await?;
+    let version = portal_number(&mut bus, &portal, CAST, "version").await?;
+    let pointers = portal_number(&mut bus, &portal, CAST, "AvailableCursorModes").await?;
     // The first request, and the portal keeps what it finds out about this connection. No picture is here yet.
     process::can_be_seen(true);
-    let path = create_session(bus, &portal, CAST, "screen").await;
+    let path = create_session(&mut bus, &portal, CAST, "screen").await;
     process::can_be_seen(false);
-    Ok((portal, version, pointers, path.map_err(text)?))
-}
-
-/// All that the desktop has to say yes to. Also gives the way to PipeWire, and the number of the pictures there. If `gone` is
-/// over before that, it is an error.
-async fn begin(
-    mut bus: dbus::Connection,
-    wish: &mut Ask,
-    mut gone: Pin<&mut impl Future<Output = ()>>,
-) -> Result<(Session, OwnedFd), NotOpen> {
-    let (portal, version, pointers, path) = tokio::select! {
-        biased;
-        () = &mut gone => return Err(OVER.into()),
-        made = made(&mut bus) => made?,
-    };
+    let path = path.map_err(text)?;
     let wanted = if is_beside(&mut bus).await {
         [BESIDE, EMBEDDED]
     } else {
@@ -301,6 +292,9 @@ async fn begin(
             limit = ANSWERS;
         }
     }
+    if is_over(gone.as_mut()).await {
+        return Err(OVER.into());
+    }
     let select = call(&portal, PATH, CAST, "SelectSources", &(&path, &options));
     if let Err(e) = ask(&mut bus, &select, CALL).await {
         // One that the portal cannot read at all. Then it asks the person. The name of the refused request is still in use.
@@ -314,6 +308,10 @@ async fn begin(
     let selected = answer(&mut bus, &portal, &format!("/{request}"), Some(CALL)).await;
     selected.map_err(text)?;
 
+    // Without a token it would only ask, and nobody looks any more.
+    if limit.is_zero() && is_over(gone.as_mut()).await {
+        return Err(OVER.into());
+    }
     // Nobody can know before whether the desktop asks this time.
     (wish.tell)(Told::Asks(true));
     let started = start(&mut bus, &portal, &path, gone, limit).await;
@@ -391,8 +389,17 @@ async fn reason(bus: &mut dbus::Connection, portal: &str, session: &str, mut end
     end
 }
 
-/// Its answer, and why nothing may begin all the same. After `gone` or a lock the desktop has only `limit` for it: a question
-/// would still be there, and whoever unlocks it could say yes without a thought.
+async fn is_over(gone: Pin<&mut impl Future<Output = ()>>) -> bool {
+    tokio::select! {
+        biased;
+        () = gone => true,
+        () = std::future::ready(()) => false,
+    }
+}
+
+/// Its answer, and why nothing may begin all the same. After `gone` or a lock it is waited for only until `limit` from
+/// here: later than that the desktop asks a person, and that question goes at once. Nobody looks any more, and whoever unlocks
+/// the screen could say yes without a thought.
 async fn start(
     bus: &mut dbus::Connection,
     portal: &str,
@@ -403,25 +410,26 @@ async fn start(
     let options = Options::from([("handle_token", "start".into())]);
     let start = call(portal, PATH, CAST, "Start", &(session, "", options));
     ask(bus, &start, CALL).await?;
-    // Why nothing may begin any more, and until when it is waited for all the same.
-    let mut over: Option<(NotOpen, Instant)> = None;
+    let until = Instant::now() + limit;
+    // Why nothing may begin any more.
+    let mut over = None;
     loop {
         let message = tokio::select! {
             biased;
             () = &mut gone, if over.is_none() => {
-                over = Some((OVER.into(), Instant::now() + limit));
+                over = Some(OVER.into());
                 None
             }
             message = read(bus) => Some(message?),
-            () = sleep_until(over.as_ref().map_or_else(Instant::now, |over| over.1)), if over.is_some() => None,
+            () = sleep_until(until), if over.is_some() => None,
         };
         let is_locked = message
             .as_ref()
             .and_then(|message| reason_in(message, portal, session));
         if let (None, Some(End::Locked)) = (&over, is_locked) {
-            over = Some((NotOpen::Locked, Instant::now() + limit));
+            over = Some(NotOpen::Locked);
         }
-        if let Some((why, _)) = over.take_if(|over| over.1 <= Instant::now()) {
+        if let Some(why) = over.take_if(|_| until <= Instant::now()) {
             close(bus, portal, session).await;
             return Err(why);
         }
@@ -431,7 +439,7 @@ async fn start(
         }
         return match response(&message, "/start") {
             None => continue,
-            Some(Ok(started)) => Ok((started, over.map(|(why, _)| why))),
+            Some(Ok(started)) => Ok((started, over)),
             Some(Err(2)) => Err(text(Refused::BrokenOff).into()),
             // A lock may have taken the question away. That is no word of the person.
             Some(Err(_)) => Err(must_be_open(bus).await.err().unwrap_or(NotOpen::SaidNo)),

@@ -20,7 +20,7 @@ use crate::end::End;
 const LEAVES: Duration = Duration::from_millis(500);
 /// And so long the word may take that says the end in its place. Nobody may read the line any more.
 const LAST_WORD: Duration = Duration::from_millis(100);
-/// So long the desktop has to answer after the look is over, once it has the token of an earlier yes. From
+/// So long the desktop has to answer, once it has the token of an earlier yes, also when the look is over meanwhile. From
 /// then until its answer, which may bring a new one, that token is worth nothing: if the session ended before, the desktop would
 /// ask again the next time. It takes about 10 ms, and up to 0.2 s on a computer that is far too busy.
 pub const ANSWERS: Duration = Duration::from_millis(400);

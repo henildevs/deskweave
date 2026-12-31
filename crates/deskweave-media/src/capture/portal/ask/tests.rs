@@ -417,6 +417,29 @@ async fn no_question_stays_when_the_look_is_over() {
             assert_eq!(log[log.len() - 3..], last);
         }
     }
+    // It is not even asked.
+    let desk = Desk {
+        over_at: Some("SelectSources"),
+        ..Desk::default()
+    };
+    let (begun, log) = begins(desk, true, None).await;
+    assert!(
+        begun.is_err() && !log.iter().any(|one| one == "start"),
+        "{log:?}"
+    );
+    // By then it asks a person, whose yes is not wanted any more.
+    let desk = Desk {
+        is_late: Some(false),
+        ..Desk::default()
+    };
+    let (gone, begins) = (Arc::clone(&desk.gone), begins(desk, true, Some("old")));
+    let over = async {
+        tokio::time::sleep(ANSWERS * 2).await;
+        gone.notify_one();
+        Instant::now()
+    };
+    let ((begun, _), over) = tokio::join!(begins, over);
+    assert!(begun.is_err() && over.elapsed() < ANSWERS / 2, "{over:?}");
 }
 
 #[tokio::test]

@@ -906,10 +906,12 @@ impl Screen {
 
     /// The program of session `own` is gone.
     fn program_gone(&self, own: u64) {
-        self.state
-            .borrow_mut()
-            .now
-            .take_if(|s| s.own == own && s.stage == Stage::Ends);
+        let is_it = |s: &mut Session| s.own == own && s.stage == Stage::Ends;
+        let gone = self.state.borrow_mut().now.take_if(is_it);
+        // Here, whatever it did: whoever does not go is killed.
+        if gone.is_some_and(|s| s.shows) {
+            self.let_go();
+        }
         self.changed();
     }
 
@@ -1044,13 +1046,12 @@ impl Screen {
             why: why.to_owned(),
             again: None,
         });
-        if session.shows {
-            self.let_go();
-        }
-        // Until the program is gone the sign stays.
+        // Until the program is gone the sign stays, and a question of the desktop may still stand.
         if session.media.take().is_some() {
             session.go(Stage::Ends, None);
             state.now = Some(session);
+        } else if session.shows {
+            self.let_go();
         }
         drop(state);
         self.changed();
