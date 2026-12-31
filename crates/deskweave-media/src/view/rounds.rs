@@ -173,15 +173,18 @@ fn drawn_anew(app: &App) -> Vec<u32> {
     dots
 }
 
-/// No old dot and no quick one is left in the smaller picture.
+/// No old dot and no quick one is left in the picture of another size.
 fn is_sharp(app: &App) {
     let Some(all) = app.decoder.picture() else {
         return;
     };
     let (room, now) = (app.face.room(&app.scene), Instant::now());
     let mut fresh = Fit::default();
-    fresh.is_one = app.fit.is_one;
+    (fresh.is_one, fresh.is_stretched) = (app.fit.is_one, app.fit.is_stretched);
     fresh.prepare(all, (room.width, room.height), || now);
+    // Made larger, it is quick at first.
+    let later = now + Duration::from_secs(1);
+    fresh.prepare(all, (room.width, room.height), || later);
     let (is, should) = (app.fit.shown(all), fresh.shown(all));
     assert!((is.width, &is.pixels) == (should.width, &should.pixels));
 }
@@ -253,6 +256,8 @@ fn app() -> (App, tokio::sync::mpsc::Receiver<Say>) {
 fn runs(seed: u32) {
     let (mut app, mut said) = app();
     (app.is_x11, app.pointer.every) = (true, Duration::from_millis(8));
+    // Then the system would make it larger, which nobody does here.
+    app.can_stretch = seed.is_multiple_of(4);
     let mut dice = Dice(seed);
     let (newest, mut front) = (Arc::new(Newest::default()), Front::default());
     let mut other = Other {
@@ -353,12 +358,75 @@ fn a_button_that_is_gone_has_no_keys() {
     app.step(&|| now);
     app.key(&Key::Named(NamedKey::Tab), false);
     assert_eq!(app.scene.focus, Some(Button::Size));
-    // All of it is there now, so nothing can be larger.
-    app.resize(PhysicalSize::new(600, 400));
+    // It is as large as the view now, so there is nothing to choose.
+    app.resize(PhysicalSize::new(333, 217 + 48));
     app.step(&|| now);
     assert_eq!(app.scene.focus, None);
     app.key(&Key::Named(NamedKey::Enter), false);
     assert!(!app.fit.is_one);
+}
+
+/// Screens of different sizes one after the other, in a view that stays as it is.
+#[test]
+fn each_screen_fills_the_view() {
+    let (mut app, _said) = app();
+    let mut now = Instant::now();
+    app.resize(PhysicalSize::new(1000, 648));
+    let mut other = Other {
+        size: (1, 1),
+        bytes: Vec::new(),
+        coder: Coder::new(),
+        place: None,
+    };
+    for (size, shown, has_sizes, grows) in [
+        ((500, 300), (1000, 600), true, true),
+        ((1000, 600), (1000, 600), false, false),
+        ((300, 500), (360, 600), true, true),
+        ((2000, 1000), (1000, 500), true, false),
+        ((534, 320), (1000, 600), true, true),
+    ] {
+        now += Duration::from_secs(1);
+        other.size = size;
+        other.bytes = vec![9; usize::from(size.0) * usize::from(size.1) * 4];
+        other.sends(now, &mut app);
+        app.step(&|| now);
+        let fitted = app.fit.shown(app.decoder.picture().expect("one"));
+        assert_eq!((fitted.width, fitted.height), shown, "{size:?}");
+        assert_eq!((app.scene.has_sizes, app.scene.grows), (has_sizes, grows));
+        // Dot for dot and back.
+        app.look_closer(true);
+        app.step(&|| now);
+        let one = app.fit.shown(app.decoder.picture().expect("one"));
+        assert_eq!((one.width, one.height), size);
+        assert_eq!(app.scene.has_sizes, has_sizes, "the way back");
+        app.look_closer(false);
+        app.step(&|| now);
+    }
+}
+
+/// Where the system makes the picture larger, it would do so with the sentence on a card, too.
+#[test]
+fn under_a_card_the_view_makes_it_larger_itself() {
+    let (mut app, _said) = app();
+    let now = Instant::now();
+    app.can_stretch = true;
+    app.resize(PhysicalSize::new(1000, 648));
+    let mut other = Other {
+        size: (500, 300),
+        bytes: vec![9; 500 * 300 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    other.sends(now, &mut app);
+    for (is_quiet, width) in [(false, 500), (true, 1000), (false, 500)] {
+        app.hear(News::Quiet(is_quiet), now);
+        let (_, is_all) = app.step(&|| now).expect("it looks different");
+        assert!(is_all);
+        assert_eq!(app.fit.needs_the_system(), !is_quiet);
+        let fitted = app.fit.shown(app.decoder.picture().expect("one"));
+        assert_eq!(fitted.width, width);
+        app.has_shown(is_all, now);
+    }
 }
 
 /// On Wayland: the desktop does not answer, and then it does.

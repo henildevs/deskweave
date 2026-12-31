@@ -53,7 +53,7 @@ const TONES: [(&str, [u32; 4]); 6] = [
 ];
 const OTHER: [u32; 4] = [0xd5_d9de, 0x2a_3038, 0x2a_3036, 0xd3_dae1];
 /// Around the picture, the card, and the letters on it. Light and dark.
-const GROUND: [u32; 2] = [0xe4_e3df, 0x14_1617];
+pub const GROUND: [u32; 2] = [0xe4_e3df, 0x14_1617];
 const CARD: [u32; 2] = [0xfb_faf8, 0x1c_1e1f];
 const INK: [u32; 2] = [0x1c_1e1f, 0xf4_f4f2];
 
@@ -173,8 +173,10 @@ pub struct Scene {
     pub is_full: bool,
     /// In full screen the bar comes and goes. Otherwise it is always there.
     pub has_bar: bool,
-    /// The picture has no room as it is.
-    pub is_large: bool,
+    /// It is shown in another size than its own, or would be if it were not `is_one`.
+    pub has_sizes: bool,
+    /// That other size is the larger one.
+    pub grows: bool,
     /// It is shown dot for dot all the same.
     pub is_one: bool,
     /// Which of several screens is shown, and how many there are, both from 1.
@@ -282,7 +284,7 @@ impl Face {
     pub fn buttons(scene: &Scene) -> &'static [Button] {
         use Button::{Close, FullScreen, Screens, Size};
         let all = &[Size, Screens, FullScreen, Close];
-        match (scene.is_large, scene.screens.is_some()) {
+        match (scene.has_sizes, scene.screens.is_some()) {
             (true, true) => all,
             (false, true) => &all[1..],
             (true, false) => &[Size, FullScreen, Close],
@@ -389,7 +391,7 @@ impl Face {
         }
         let mut areas = Vec::new();
         let bar = |s: &Scene| {
-            let looks = (s.has_bar, s.is_large, s.is_one, s.screens);
+            let looks = (s.has_bar, s.has_sizes, s.grows, s.is_one, s.screens);
             (looks, s.focus, s.hover, s.says)
         };
         if bar(old) != bar(new) {
@@ -404,7 +406,7 @@ impl Face {
         Some(areas)
     }
 
-    fn bar_area(&self, scene: &Scene) -> Area {
+    pub fn bar_area(&self, scene: &Scene) -> Area {
         Area {
             x: 0,
             y: 0,
@@ -550,7 +552,7 @@ impl Face {
                         height: size,
                     };
                     if button == Button::Size {
-                        sheet.glass(sign, !scene.is_one, ink);
+                        sheet.glass(sign, scene.is_one == scene.grows, ink);
                     } else {
                         sheet.corners(sign, scene.is_full, ink);
                     }
@@ -657,7 +659,7 @@ impl Sheet<'_> {
         });
     }
 
-    /// A magnifying glass: with a plus for a closer look, with a minus for all of it.
+    /// A magnifying glass: with a plus where a press makes the picture larger, with a minus where it makes it smaller.
     fn glass(&mut self, area: Area, is_plus: bool, ink: u32) {
         // How far a place is from a line between two others.
         let line = |(x, y): (f32, f32), from: (f32, f32), to: (f32, f32)| {
