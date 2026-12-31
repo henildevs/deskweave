@@ -218,7 +218,7 @@ Before, this row did not exist on a Mac.
 | Size of the icon | 376,832 bytes | 355,568 | 360,448 bytes |
 | Size of the app | 5,029,888 bytes | 4,962,352 | 5,505,024 bytes |
 
-- **Why more memory:** see R12 above. The app also has three old pictures of itself that macOS does not take back there (`docs/plan/06-window.md`).
+- **Why more memory:** see R12 above. The app is likely to have old pictures of itself, too, which macOS keeps there (`docs/plan/06-window.md`, "Tried, not taken").
 - **Why the service by its own memory:** all its memory together is about 10 MB there, and three quarters of that are parts of macOS that all programs share.
 - **How much room:** about 10 % for memory, as on Intel. A program for Apple silicon grows in steps of 16 KiB, so each size has room for at
   least one step. Else a change of a few bytes, which passes on Intel, could make the full run red.

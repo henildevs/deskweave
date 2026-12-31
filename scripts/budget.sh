@@ -218,7 +218,7 @@ read_cpu_ms() {
   fi
 }
 # What macOS counts as the program's own memory, in bytes.
-footprint_of() { footprint -f bytes "$1" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p'; }
+footprint_of() { footprint -f bytes "$1" | sed -n 's/.*Footprint: \([0-9]*\) B.*/\1/p' | head -1; }
 proc_status() { awk -v k="$2:" '$1 == k {print $2}' "/proc/$1/status"; }
 
 failed=0
@@ -271,7 +271,7 @@ if [[ "$KIND" == "window" ]]; then
     echo $! > "${TMP}/window/pid"
     DAEMONS="${DAEMONS} window"
     look() { bytes="$(footprint_of "$(pid_of window)")"; }
-    # Without any picture it would need up to 7 MB, with Apple silicon 10.4, and look wonderfully light. With one at least 15.
+    # Without any picture it would need up to 7 MB, with Apple silicon 10.7, and look wonderfully light. With one at least 15.
     drawn() { look; (( ${bytes:-0} >= 12582912 )); }
     wait_for "the first picture of the window" drawn
     # 20 s after it, the window says that it has found nothing: that late picture must be given back, too.
