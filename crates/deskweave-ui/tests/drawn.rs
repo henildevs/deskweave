@@ -1488,7 +1488,8 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 None => {}
             }
             let walk = &mut known.walk;
-            for it in walk.many.iter_mut().chain([&mut walk.other]) {
+            let left = walk.left.iter_mut();
+            for it in walk.many.iter_mut().chain(left).chain([&mut walk.other]) {
                 it.name.clone_from(name);
             }
             let files = known.devices.iter_mut();
@@ -1530,7 +1531,9 @@ fn with_names_that_hurt(sizes: &[(u32, u32)]) {
                 // Only where a name stands on its own in one line, on the map or a button, it may end in dots.
                 c.texts_are_whole(|text| {
                     let used_by = words::used_by(name);
-                    [words::shown(name), words::stranger(name), used_by].contains(&text.to_owned())
+                    let again = words::walk::again(name);
+                    let all = [words::shown(name), words::stranger(name), used_by, again];
+                    all.contains(&text.to_owned())
                 });
             }
         }

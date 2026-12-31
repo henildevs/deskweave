@@ -102,6 +102,44 @@ fn the_right_number_pairs_both_and_a_wrong_one_none() {
     }
 }
 
+/// "Not this one" by mistake, with nothing connected: it does not come back by itself, its address is refused because it is
+/// there already, and one word brings it back.
+#[test]
+fn who_was_put_aside_by_mistake_comes_back() {
+    let (a, b) = (start("Alpha"), start("Beta"));
+    connect(&a, &b);
+    let _pages = (a.number_page(true), b.number_page(false));
+    let number = shown(&a);
+    let knows = |who: &DaemonGuard, of: &DaemonGuard| who.number()["from"] == json!([of.device_id]);
+    wait_until("B knows who shows", || knows(&b, &a));
+    assert_eq!(
+        why(&type_on(&b, &a.device_id, &other(&number))).as_deref(),
+        Some("wrong")
+    );
+
+    let to_a = |what: &str| a.ipc_call("number", json!({ "do": what, "id": b.device_id }));
+    assert!(to_a("aside").ok);
+    assert_eq!(a.number()["aside"], json!([b.device_id]));
+    wait_until("B hears it", || b.number()["from"] == json!([]));
+    let address = format!("127.0.0.1:{}", b.tcp_port);
+    let answer = a.ipc_call("connect", json!({ "address": address }));
+    assert!(!answer.ok, "it is linked");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(b.number()["from"], json!([]), "not by itself");
+    assert_eq!(a.find_device(&b.device_id).expect("listed")["ready"], false);
+
+    assert!(to_a("back").ok);
+    assert_eq!(a.number()["aside"], json!([]));
+    assert_eq!(a.number()["wrong"], 1);
+    wait_until("B knows who shows", || knows(&b, &a));
+    assert!(type_on(&b, &a.device_id, &shown(&a)).ok);
+    assert!(is_paired(&a, &b.device_id) && is_paired(&b, &a.device_id));
+    assert!(
+        !a.ipc_call("number", json!({ "do": "back" })).ok,
+        "without an id"
+    );
+}
+
 #[test]
 fn three_wrong_ones_stop_it_and_then_each_press_is_good_for_one() {
     let (a, b) = (start("Alpha"), start("Beta"));
