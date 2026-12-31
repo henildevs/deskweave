@@ -92,8 +92,8 @@ struct Peer {
     id: String,
     /// What it told last.
     state: State,
-    /// Not offered either, until it says `away`, its link ends, or our page opens anew. Closing our page alone does not
-    /// bring it back.
+    /// Not offered either, until it says `away`, its link ends, our page opens anew, or somebody here wants it back. Closing
+    /// our page alone does not bring it back.
     hidden: bool,
     /// It takes part only while not paired. What it tells is kept: a pairing can end while the link lives.
     paired: bool,
@@ -134,7 +134,7 @@ pub struct Number {
     stopped_at: Option<Instant>,
     /// Linked, and they name the number.
     peers: Vec<Peer>,
-    /// "Not this one", until the page here closes: also after a new link.
+    /// "Not this one", until the page here closes or somebody here wants it back: also after a new link.
     aside: Vec<String>,
     told: State,
     running: Option<Try>,
@@ -323,6 +323,7 @@ impl Number {
             "wrong": self.wrong,
             "stopped": stopped,
             "from": from,
+            "aside": self.aside,
         })
     }
 
@@ -401,6 +402,29 @@ impl Number {
         }
         out.push(Do::Send(id.to_owned(), ready(State::Away)));
         self.settle(&mut out);
+        out
+    }
+
+    /// "Not this one" was a mistake. What was counted stays.
+    pub fn back(&mut self, id: &str) -> Vec<Do> {
+        let mut out = Vec::new();
+        let Some(at) = self.aside.iter().position(|aside| aside == id) else {
+            return out;
+        };
+        self.aside.remove(at);
+        let Some(peer) = self.peers.iter_mut().find(|p| p.id == id) else {
+            return out;
+        };
+        peer.hidden = false;
+        if peer.paired {
+            return out;
+        }
+        // If both show a number now, the one that hears it gives way.
+        let told = self.told;
+        self.settle(&mut out);
+        if self.told == told {
+            out.push(Do::Send(id.to_owned(), ready(told)));
+        }
         out
     }
 

@@ -164,6 +164,13 @@ def driving(name="A"):
     return lines(name, "kvm: driving") > lines(name, "the pointer is back")
 
 
+def has_it_back(name="A"):
+    """Whether the desktop has the pointer back, too. Weave says first that it is back, and asks for it then: where it was
+    moved in between does not count."""
+    said = open(f"{DIR}/{name}.log", errors="replace").read()
+    return said.rfind("the desktop has the input back") > said.rfind("the pointer is back")
+
+
 def takes_back(far, hand):
     """The mouse here has this computer back while the other one never rests. `hand` moves it."""
     began = time.monotonic()

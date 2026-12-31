@@ -366,9 +366,9 @@ struct Transfer {
     id: u64,
     device: String,
     direction: Direction,
-    /// Unix time in ms.
+    /// Unix time in ms. What is left of a job that failed has that of the job, so the app knows that both are one.
     at: i64,
-    /// The same moment, for a clock that nobody sets. What is left of a job that failed has that of the job.
+    /// The same moment, for a clock that nobody sets.
     begin: Instant,
     progress: Progress,
     error: Option<Reason>,
@@ -585,10 +585,17 @@ impl State {
             first,
         });
         let id = self.add(device, In, Progress::Waiting, What::Files(batch));
-        if let Some(t) = self.transfers.back_mut() {
-            t.begin = at;
-        }
+        self.belongs_to(at);
         id
+    }
+
+    /// The newest one is of the job that began then. If something of that is in the list, both say the same time.
+    fn belongs_to(&mut self, begin: Instant) {
+        let at = self.transfers.iter().find(|t| t.begin == begin);
+        let at = at.map(|t| t.at);
+        if let Some(t) = self.transfers.back_mut() {
+            (t.begin, t.at) = (begin, at.unwrap_or(t.at));
+        }
     }
 
     #[cfg(all(feature = "icon", not(target_os = "macos")))]
@@ -910,8 +917,9 @@ impl State {
                     let mut rest = new_batch(missing, None);
                     (rest.waiting, rest.job) = (waiting, job);
                     let rest = self.add(&device, In, Progress::Waiting, What::Files(rest));
+                    self.belongs_to(begin);
                     if let Some(t) = self.transfers.back_mut() {
-                        (t.begin, t.is_told) = (begin, is_told);
+                        t.is_told = is_told;
                     }
                     if let Some(last) = self.last_job(&device).filter(|last| last.transfer == id) {
                         last.transfer = rest;
@@ -1766,7 +1774,9 @@ impl Files {
                 if state.transfers.iter().any(|t| t.id == id && has_begun(t)) {
                     self.say_over(&device);
                 }
-                let is_unsure = state.batch(id).is_some_and(|batch| batch.is_unanswered);
+                let is_unsure = state
+                    .batch(id)
+                    .is_some_and(|batch| batch.is_unanswered || batch.is_saving);
                 let text = "it was stopped, but one file may have arrived";
                 let unsure = is_unsure.then(|| Reason::new("unanswered", text));
                 state.end(id, Progress::Cancelled, unsure);

@@ -5,6 +5,8 @@
 mod common;
 
 use std::fs;
+#[cfg(feature = "screen")]
+use std::io::{BufRead, BufReader, Read};
 use std::time::{Duration, Instant};
 
 use common::peer::{RawLinkPeer, write_trusted};
@@ -164,6 +166,82 @@ fn a_right_comes_when_it_is_saved_and_goes_at_once() {
         taken.join().expect("taken away");
     });
     assert_eq!(d.saved_choice(ID), json!([]));
+}
+
+/// Turned off for all at once, no file keeps "Always", and whoever turns it on again waits for that: any moment could be the
+/// end.
+#[cfg(feature = "screen")]
+#[test]
+fn on_again_never_comes_before_off() {
+    let ids = ["a", "b", "c"].map(|id| id.repeat(32));
+    let start = || {
+        let tmp = DaemonGuard::new_temp();
+        for id in &ids {
+            write_trusted(&tmp.path().join("data"), id, "laptop", None);
+            let file = tmp.path().join("data/trusted").join(format!("{id}.json"));
+            let text = fs::read_to_string(&file).expect("read");
+            let mut always: Value = serde_json::from_str(&text).expect("JSON");
+            always["alwaysSees"] = json!("");
+            fs::write(&file, always.to_string()).expect("write");
+        }
+        // Less than elsewhere: the last answer comes after six files, and nobody waits longer than 5 s for one.
+        let env = vec![("DESKWEAVE_TEST_SYNC_MS", "200".to_owned())];
+        let options = DaemonOptions {
+            env,
+            ..DaemonOptions::default()
+        };
+        DaemonGuard::start_in(tmp, options)
+    };
+    let always = |d: &DaemonGuard| {
+        let has = |id: &&String| !saved(d, id)["alwaysSees"].is_null();
+        ids.iter().filter(has).count()
+    };
+    // They are asked in this order. The answer is read later.
+    let turn = |d: &DaemonGuard, on: bool| d.ipc_ask("pause", json!({ "on": !on }));
+    fn answer(asked: impl Read) {
+        let mut line = String::new();
+        let read = BufReader::new(asked).read_line(&mut line);
+        assert!(line.contains("result"), "{read:?} {line}");
+    }
+
+    let d = start();
+    assert_eq!(always(&d), 3);
+    answer(turn(&d, false));
+    assert_eq!(always(&d), 0, "off is answered");
+
+    let d = start();
+    let _off = turn(&d, false);
+    wait_until("it is off", || is_paused(&d));
+    answer(turn(&d, true));
+    assert_eq!(always(&d), 0, "on is answered");
+
+    // Off once more before that: the last one counts, also after the next start.
+    let mut d = start();
+    let _off = turn(&d, false);
+    wait_until("it is off", || is_paused(&d));
+    let on = turn(&d, true);
+    others_are_answered(&d);
+    let last = turn(&d, false);
+    answer(on);
+    answer(last);
+    assert!(is_paused(&d));
+    assert_eq!(d.stop().code(), Some(0));
+    let config = fs::read_to_string(d.config_dir.join("config.json")).expect("read");
+    let config: Value = serde_json::from_str(&config).expect("JSON");
+    assert_eq!((&config["paused"], always(&d)), (&json!(true), 0));
+
+    // It is on already, and somebody says so again. That one does not take the last one for itself.
+    let d = start();
+    let older = turn(&d, true);
+    others_are_answered(&d);
+    let _off = turn(&d, false);
+    wait_until("it is off", || is_paused(&d));
+    let last = turn(&d, true);
+    others_are_answered(&d);
+    answer(older);
+    assert!(is_paused(&d) || always(&d) == 0, "on too early");
+    answer(last);
+    assert_eq!((is_paused(&d), always(&d)), (false, 0));
 }
 
 /// What still waits for the disk must not bring it back.

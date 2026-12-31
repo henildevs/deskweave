@@ -11,6 +11,9 @@ component Glass inherits Rectangle {
     // From here to the next one beside it, and to the one below: the ribbon goes on across the gap.
     in property <length> across;
     in property <length> down;
+    // There is a button below the sign.
+    in property <bool> has-press;
+    property <bool> small: root.height < 90px;
     property <bool> phone: device.runs == Course.phone;
     property <float> wide: phone ? 150 : 265;
     property <float> high: phone ? 300 : 163;
@@ -45,13 +48,30 @@ component Glass inherits Rectangle {
     Rectangle {
         border-radius: root.corner;
         border-width: root.frame;
+        // Files do not move here. It lies still over the ribbon.
+        background: root.device.sign != "" ? #14181cc8 : transparent;
         border-color: root.device.used ? Look.shades(root.device.by).dark : root.device.here ? Look.bezel : Look.metal-dark;
     }
-    if root.device.gone: Icon {
-        size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
-        thick: 2;
-        icon: Icons.no-connection;
-        ink: Look.plain.second;
+    if root.device.gone || root.device.sign != "": Rectangle {
+        Icon {
+            size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
+            y: (root.height - self.height - (!root.has-press ? 0px : root.small ? 26px : 31px)) / 2;
+            thick: 2;
+            icon: root.device.sign == "" ? Icons.no-connection
+                : Icons.of(root.device.sign) + (!root.device.ended ? "" : root.device.sign == "folder" ? "M9.9 11.400l4.200 4.200M14.100 11.400l-4.200 4.200" : "M9.700 12l4.600 4.600M14.300 12l-4.600 4.600");
+            ink: root.device.sign == "" ? Look.plain.second : white;
+        }
+        if root.has-press: Button {
+            y: root.height - self.height - (root.small ? 7px : 11px);
+            width: self.preferred-width;
+            tall: root.small ? 22px : 27px;
+            pad: root.small ? 9px : 12px;
+            letters: root.small ? 12px : 13px;
+            border-radius: 7px;
+            once: true;
+            press: root.device.press;
+            ink: root.device.sign == "" ? Look.plain : { text: #1e2022, main: white, button: #f4f4f2 };
+        }
     }
     if root.device.moving: Rectangle {
         property <bool> small: root.width < 60px;
@@ -150,7 +170,9 @@ component Standing inherits Rectangle {
     // What is free between it and the margin of the window.
     in property <length> free;
     property <length> screen: root.width * 0.625;
-    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; }
+    // On a smaller screen it is only on the page. Once that is open the button is there, too, and one is enough.
+    property <bool> has-press: device.press.text != "" && !device.open && !held && root.width >= (device.press.act == Act.stop ? 74px : 106px);
+    glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; has-press: root.has-press; }
     // Only for what has to be seen from afar: where files go, and where the keyboard is.
     if (aimed || focused) && !held: ring := Rectangle {
         x: -5px;
@@ -202,8 +224,16 @@ component Standing inherits Rectangle {
             width: Math.min(self.preferred-width, root.width + root.gap);
             text: root.aimed ? Say.let-go : root.device.moving ? Now.left : root.device.line;
             font-size: root.small;
-            font-weight: root.device.needs-you || root.device.used ? 600 : 400;
-            ink: root.device.needs-you ? Look.plain.main : root.device.used || root.device.news ? Look.plain.text : Look.plain.second;
+            font-weight: root.device.needs-you || root.device.used || more.text != "" ? 600 : 400;
+            ink: root.device.needs-you ? Look.plain.main : root.device.used || root.device.news || more.text != "" ? Look.plain.text : Look.plain.second;
+        }
+        more := Words {
+            y: line.height;
+            // Nothing stands beside it there.
+            width: Math.min(self.preferred-width, root.width + 2 * root.gap + 12px);
+            text: root.aimed || root.device.moving ? "" : root.device.more;
+            font-size: root.small;
+            ink: Look.plain.second;
         }
     }
 }
@@ -285,24 +315,28 @@ export component Map inherits Rectangle {
     in property <[Press]> notes;
     // Somebody stands below this computer.
     in property <bool> is-under;
+    // Who stands above or below this computer has a second line there, which needs more room. Beside it there is enough.
+    in property <bool> long-above;
+    in property <bool> long-below;
     in property <length> m;
     in property <bool> narrow;
 
     // Every size hangs on this one, so the map fits any window: three screens, each with its name and a line below it.
     // The line at the bottom needs room of its own only where something can stand behind it.
     property <bool> is-full: narrow && root.height < 520px;
-    property <length> room: root.height - below.height - (note != "" && (is-full || is-under) ? asks.height + 24px : 0px);
+    property <length> room: root.height - below.height - (note != "" && (is-full || is-under) ? asks.height + 24px : 0px) - (long-below ? 16px : 0px);
     property <length> wide: root.width - 2 * m;
     property <length> loose: narrow ? 14px : m < 28px ? 22px : 30px;
-    property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - 3 * words - 9px) / 315px, narrow ? 9 : 1.4));
+    property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - 3 * words - lower - 9px) / 315px, narrow ? 9 : 1.4));
     property <length> screen: 168px * u;
     property <length> words: narrow ? 48px : 52px;
+    property <length> lower: long-above ? 16px : 0px;
     // If the row almost fills the width, it ends exactly on the margins. In a low narrow window the names need room.
     property <length> full: (wide - 3 * screen) / 2;
     // The screens of a low window are small, and the line below this computer needs more than one of them.
     property <length> gap: full < 48px ? full : Math.max(narrow ? 40px : loose * u, Math.min(full * 0.75, 150px - screen));
     property <length> tall: screen * 0.625 + words;
-    property <length> gap-y: Math.max(0px, (room - 8px - 3 * tall) / 4);
+    property <length> gap-y: Math.max(0px, (room - 8px - 3 * tall - lower) / 4);
 
     // While a computer is held, the free places show themselves.
     property <Device> held;
@@ -319,7 +353,7 @@ export component Map inherits Rectangle {
         return (root.width - 3 * screen - 2 * gap) / 2 - off-x + (place == Place.left ? 0 : place == Place.right ? 2 : 1) * (screen + gap);
     }
     pure function y-of(place: Place) -> length {
-        return gap-y - off-y + (place == Place.above ? 0 : place == Place.below ? 2 : 1) * (tall + gap-y);
+        return gap-y - off-y + (place == Place.above ? 0 : (place == Place.below ? 2 : 1) * (tall + gap-y) + lower);
     }
     property <length> free: Math.max(x-of(Place.left), root.width - x-of(Place.right) - screen) - m;
     pure function on(place: Place, x: length, y: length) -> bool {

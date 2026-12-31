@@ -223,6 +223,10 @@ the app.
 - macOS: `~/Library/LaunchAgents/io.github.withweave.weave.plist`
 - Windows: the value `Weave` in the registry, in `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`
 
+Hyprland, sway and niri read that folder only in a session that systemd leads, for example with `uwsm` or `niri-session`.
+Otherwise they need one line in their own settings. The app says so below the switch, and copies the line for you; Weave
+never writes into those settings itself. The line starts Weave only while the switch is on, so it can stay there.
+
 Windows has a switch of its own for this, in Settings, Apps, Startup, and in the Task Manager. If you have turned Weave
 off there, it stays off: Weave shows "off", and `deskweave login on` tells you where to turn it on.
 
