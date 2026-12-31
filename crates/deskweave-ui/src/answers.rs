@@ -747,11 +747,12 @@ pub fn is_offline(all: &Value) -> bool {
 }
 
 /// When it began to look at this screen the last time. Empty: it never did.
-fn last_look(at: &Value, now: u64) -> String {
+/// `calendar`: `Clock::at`, which gives nothing without a time zone.
+fn last_look(at: &Value, now: u64, calendar: fn(i64) -> Option<Clock>) -> String {
     let Some(at) = at.as_i64() else {
         return String::new();
     };
-    match (Clock::at(at), Clock::at(now as i64)) {
+    match (calendar(at), calendar(now as i64)) {
         (Some(then), Some(now)) => w::day_of(&then, &now),
         _ => w::ago(now.saturating_sub(at.unsigned_abs())),
     }
@@ -816,7 +817,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             told: told(all, device),
             older: is_older(all, device),
             always_sees: device["screenAlways"] == true,
-            last_look: last_look(&device["lastLook"], now),
+            last_look: last_look(&device["lastLook"], now, Clock::at),
             ways: ["clipboard", "files"].map(|word| (word, way(device, word))),
             other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),
@@ -933,6 +934,21 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_766_100_000;
+
+    #[test]
+    fn the_last_look_is_seen_from_now() {
+        let mut all = json!({ "devices": [{ "id": "mac", "paired": true, "lastLook": NOW }] });
+        for (days, said) in [(0, "today at "), (1, "yesterday at "), (2, "on ")] {
+            let known = known(&all, NOW + days * 86400);
+            let last = &known.devices[0].last_look;
+            assert!(last.starts_with(said), "{days}: {last}");
+        }
+        for (at, said) in [(NOW - 3 * 3600, "3 hours ago"), (NOW - 86400, "1 day ago")] {
+            assert_eq!(last_look(&json!(at), NOW, |_| None), said);
+        }
+        all["devices"][0]["lastLook"] = Value::Null;
+        assert_eq!(known(&all, NOW).devices[0].last_look, "");
+    }
 
     #[test]
     fn a_device_is_found_at_each_edge() {

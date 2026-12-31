@@ -340,8 +340,17 @@ mod tests {
             wHour: hour,
             ..Default::default()
         };
+        // Windows looks up by its name when the summer time of that year is.
+        let key = |name: &str| {
+            let mut key = [0; 128];
+            for (to, from) in key.iter_mut().zip(name.encode_utf16()) {
+                *to = from;
+            }
+            key
+        };
         let india = DYNAMIC_TIME_ZONE_INFORMATION {
             Bias: -330,
+            TimeZoneKeyName: key("India Standard Time"),
             ..Default::default()
         };
         let berlin = DYNAMIC_TIME_ZONE_INFORMATION {
@@ -349,6 +358,7 @@ mod tests {
             StandardDate: last_sunday(10, 3),
             DaylightDate: last_sunday(3, 2),
             DaylightBias: -60,
+            TimeZoneKeyName: key("W. Europe Standard Time"),
             ..Default::default()
         };
         // As in the test above.

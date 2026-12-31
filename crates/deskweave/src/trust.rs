@@ -866,11 +866,12 @@ pub(crate) mod tests {
         assert!(!file.exists(), "somebody has ended the trust by hand");
         let slow = || saving::slow(&tmp.path().join("slow"));
         let disk = slow();
-        store.set_allowed(&id, &[], true).expect("a turn");
+        let again = store.get(&id).expect("paired").clone();
+        drop(store.keep(again));
         store.looked(&id, 7);
         drop(disk);
         saving::all_until(Turn::Later).wait().expect("all");
-        assert_eq!(saved(), Some(7), "together with what somebody here did");
+        assert_eq!(saved(), Some(7), "a new pair is written, too");
         let disk = slow();
         store.looked(&id, 8);
         store.looked(&id, 9);

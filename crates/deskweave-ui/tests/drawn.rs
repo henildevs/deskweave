@@ -276,6 +276,52 @@ fn no_row_is_stretched() {
     assert!(rows.get() > 300);
 }
 
+/// It is about the row above it: no line between them, below the words there, and no higher than it needs.
+#[test]
+fn when_it_last_looked_goes_on_with_the_row_above() {
+    for (name, said) in [
+        ("screen-last", "Last looked today at 10:38"),
+        ("screen-last-asks", "Last looked yesterday at 10:38"),
+        ("screen-seen", "Looks at it now"),
+    ] {
+        let c = open(name, Theme::Light, (1060, 1100));
+        let words = |row: &ElementHandle| {
+            let words = row.query_descendants().match_inherits("Words").find_all();
+            let words = words.into_iter().filter_map(|e| {
+                let text = e.accessible_label()?.to_string();
+                (!text.is_empty()).then(|| (text, Rect::of(&e)))
+            });
+            words.collect::<Vec<_>>()
+        };
+        let mut rows: Vec<_> = (c.any("LineView").iter())
+            .map(|row| (Rect::of(row), words(row)))
+            .collect();
+        rows.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        let at = rows.iter().position(|(_, words)| words[0].0 == said);
+        let at = at.expect("the line");
+        let [(above, names), (row, words), (below, _)] = &rows[at - 1..=at + 1] else {
+            panic!("{}: no row on each side", c.what);
+        };
+        assert!(near(above.bottom, row.y), "{}", c.what);
+        assert!(near(names[0].1.x, words[0].1.x), "{}: not in line", c.what);
+        let button = c.buttons().into_iter().map(|b| b.1);
+        let button = button.filter(|b| b.y >= row.y && b.bottom <= row.bottom);
+        let needs = button.fold(words[0].1.bottom, |low, b| low.max(b.bottom)) - row.y;
+        assert!(row.bottom - row.y <= needs + 9.0, "{}: too high", c.what);
+        let picture = c.draw();
+        let has_line = |row: &Rect| {
+            let dots = [-2.0, 0.0].map(|down| picture.at(row.x + 20.0, row.y + down));
+            dots[0] != dots[1]
+        };
+        assert_eq!(
+            (has_line(row), has_line(below)),
+            (false, true),
+            "{}",
+            c.what
+        );
+    }
+}
+
 /// Each of its pixels is one of the screen, it stands above its words, and the room for it is really there.
 #[test]
 fn a_copied_picture_is_whole() {
