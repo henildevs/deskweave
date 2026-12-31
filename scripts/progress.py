@@ -283,12 +283,11 @@ def board(cells, today, mode):
     out = [f'<rect width="900" height="156" rx="14" fill="{back}"/>', f'<path d="M18 52H882" stroke="{soft}" stroke-opacity=".3"/>',
            words(18, 89, "Weave", ink, 16, 'font-weight="700"')]
     for x, (head, value, below, points) in zip((170, 414, 658), cells):
-        some = points[-20:]
-        low, most = min(v for _, v in some), max(v for _, v in some)
+        low, most = min(v for _, v in points), max(v for _, v in points)
         low -= max(.08 * most - (most - low), 0) / 2  # a small wobble stays small
         span = max(most - low, .08 * most) or 1
-        at = [(x + 210 - 4 * (len(some) - 1 - k), 102 - (v - low) / span * 28) for k, (_, v) in enumerate(some)]
-        way = f"M{at[0][0]} {at[0][1]:.1f}" + "".join(f"H{a}V{b:.1f}" for a, b in at[1:])
+        at = [(x + 134 + 76 * (k + 1) / len(points), 102 - (v - low) / span * 28) for k, (_, v) in enumerate(points)]
+        way = f"M{at[0][0]:.1f} {at[0][1]:.1f}" + "".join(f"H{a:.1f}V{b:.1f}" for a, b in at[1:])
         out += [words(x, 32, head, soft, 13), words(x, 89, value, ink, 21, 'font-weight="700"'), words(x, 110, below, soft, 12.5),
                 words(x, 127, trend(points, today), soft, 12.5), f'<path d="{way}" fill="none" stroke="{line}" stroke-width="2"/>'
                 f'<circle cx="{at[-1][0]}" cy="{at[-1][1]:.1f}" r="3.5" fill="{line}"/>']
@@ -296,18 +295,15 @@ def board(cells, today, mode):
 
 
 def together(title, tiles, times, today, mode):
-    """One chart for each question, one line for each system, over the last 40 changes. Below each other in pairs, or one over the whole width."""
+    """One chart for each question, one line for each system, from the first change on. Below each other in pairs, or one over the whole width."""
     ink, soft, back, _ = COLORS[mode]
     wide, high = (440 if len(tiles) > 1 else 900), 250
-    times = times[-40:]
     at = {t: n for n, t in enumerate(times)}
     out = []
     for k, (head, below, unit, series) in enumerate(tiles):
         left, top = k % 2 * 460, k // 2 * 270
         x0, x1, y0, y1 = left + 18, left + wide - 146, top + 74, top + high - 34
-        # A line starts with what was measured last before the first of these changes.
-        seen = {system: [p for p in points if p[0] <= times[0]][-1:] + [p for p in points if p[0] > times[0]] for system, points in series.items()}
-        most = (max((v for points in seen.values() for _, v in points), default=0) or 1) * 1.06
+        most = (max((v for points in series.values() for _, v in points), default=0) or 1) * 1.06
         out += [f'<rect x="{left}" y="{top}" width="{wide}" height="{high}" rx="14" fill="{back}"/>',
                 words(x0, top + 30, head, ink, 16, 'font-weight="700"'), words(x0, top + 50, below, soft, 13),
                 f'<path d="M{x0} {y0}H{x1}M{x0} {(y0 + y1) / 2}H{x1}" stroke="{soft}" stroke-opacity=".25"/>',
@@ -318,7 +314,7 @@ def together(title, tiles, times, today, mode):
             if not points:
                 ends.append((y1, system, "", "not measured now"))
                 continue
-            way = [(x0 + at.get(t, 0) / max(len(times) - 1, 1) * (x1 - x0), y1 - v / most * (y1 - y0)) for t, v in seen[system]]
+            way = [(x0 + at[t] / max(len(times) - 1, 1) * (x1 - x0), y1 - v / most * (y1 - y0)) for t, v in points]
             line = f"M{way[0][0]:.1f} {way[0][1]:.1f}" + "".join(f"H{a:.1f}V{b:.1f}" for a, b in way[1:]) + f"H{x1}"
             out.append(f'<path d="{line}" fill="none" stroke="{color}" stroke-width="2.2"/>'
                        f'<circle cx="{x1}" cy="{way[-1][1]:.1f}" r="4" fill="{color}" stroke="{back}" stroke-width="2"/>')
@@ -509,7 +505,7 @@ def page(steps, merged, entries, releases, now):
               "- **On your computer they can differ.** We measure on fresh computers at GitHub. The Mac there has an Intel chip.",
               "- **On a Mac the installed app takes about twice as much.** It holds two versions, for Intel and for Apple chips. We measure one.",
               "- **Do not compare the memory of two systems.** Each counts it in its own way. With the app open, two measurements are added, and what both parts share counts twice.",
-              "- **Small print of the measurements.** 0 ms means less than one step of the clock, on Linux 10 ms. \"Own memory\" leaves out the program file and what is shared with others. On Windows, all that is measured with a device that is away is measured without the icon. In the charts each change takes the same width; under \"Every measurement\" it is real time.",
+              "- **Small print of the measurements.** 0 ms means less than one step of the clock, on Linux 10 ms. \"Own memory\" leaves out the program file and what is shared with others. On Windows, all that is measured with a device that is away is measured without the icon. The charts begin with the first change, and each change takes the same width; under \"Every measurement\" it is real time.",
               "- **Tests cannot replace people.** Real mice, screens and networks are tried by hand.",
               *([f"- **Downloads of {clean(out['tag_name']).removeprefix('v')}:** {count}, our own trials included."] if out else [])), "",
         f"<sub>Written by itself on {now:%-d %B %Y, %H:%M} UTC, after every run of the checks. "
@@ -557,18 +553,19 @@ def self_test():
     assert 'd="M18.0 149.0H754.0V82.0H754"' in drawn and ">100</tspan> Linux" in drawn and ">99</tspan> Mac" in drawn and ">not measured now</text>" in drawn, drawn
     assert re.findall(r'<text x="772" y="([\d.]+)" font-size="12.5"', drawn) == ["83.0", "119.0", "213.0"]
     assert all(color in drawn for color in SYSTEMS["dark"][:2]) and SYSTEMS["dark"][2] not in drawn
-    # The value before the 40 changes gives the start of the line and stays in the picture, older ones do not count.
-    drawn = together("t", [("Size", "below", "bytes", {"Linux": [p for p in days(900, 10, *[5] * 40) if p[0] != day + timedelta(days=2)]})], [t for t, _ in days(*[0] * 42)], here, "dark")
-    assert re.search(r'd="M18\.0 82\.0H36\.9V149\.0', drawn), re.findall(r'd="M18.0 [^"]{0,40}', drawn)
+    # The first change of all is the start of the line, and what was measured only later begins there.
+    drawn = together("t", [("Size", "below", "bytes", {"Linux": days(10, *[5] * 80), "Mac": days(*[5] * 81)[40:]})], [t for t, _ in days(*[0] * 81)], here, "dark")
+    assert re.search(r'd="M18\.0 82\.0H27\.2V149\.0', drawn) and 'd="M386.0 149.0H' in drawn, re.findall(r'd="M[^"]{0,40}', drawn)
     four = together("t", [(str(n), "", "bytes", {"Linux": days(1)}) for n in range(4)], [day], here, "light")
     assert 'viewBox="0 0 900 520"' in four and all(f'<rect x="{x}" y="{y}"' in four for x in (0, 460) for y in (0, 270))
 
     drawn = board([("Size", "5 MB", "below", days(1, 1, 3))], here, "dark")
     assert ">5 MB</text>" in drawn
-    assert re.search(r'd="M\d+ 102.0H\d+V102.0H380V74.0"', drawn), drawn
+    assert re.search(r'd="M[\d.]+ 102.0H[\d.]+V102.0H380.0V74.0"', drawn), drawn
+    assert re.search(r'd="(M304\.9 [^"]*)"', board([("Size", "5 MB", "below", days(*range(81)))], here, "dark"))[1].count("H") == 80
     # A wobble of 1 % is not drawn as high as the tile.
     drawn = board([("Size", "5 MB", "below", days(100, 101))], here, "dark")
-    high = [float(v) for v in re.search(r'd="M\d+ ([\d.]+)H\d+V([\d.]+)"', drawn).groups()]
+    high = [float(v) for v in re.search(r'd="M[\d.]+ ([\d.]+)H[\d.]+V([\d.]+)"', drawn).groups()]
     assert 3 < high[0] - high[1] < 4
 
     # Each measurement has one place in the grid, and a new kind gets one, too.
@@ -741,7 +738,7 @@ def self_test():
                                   "Time to merge", "56.5 h", "usual time lately", "+2160 % since 2 Jan"], said["grows-dark"]
     assert "of 488.0 MB, +83 %" in said["every-linux-dark"], said["every-linux-dark"]
     # Lines of code grow evenly, so each part of their way is as high as the one before.
-    way = [float(y) for y in re.findall(r"V([\d.]+)", re.search(r'd="(M336[^"]*)"', charts["grows-dark"])[1])]
+    way = [float(y) for y in re.findall(r"V([\d.]+)", re.search(r'd="(M310[^"]*)"', charts["grows-dark"])[1])]
     assert len(way) == 11 and max(a - b for a, b in zip(way, way[1:])) - min(a - b for a, b in zip(way, way[1:])) < .3, way
     assert re.search(r'd="M240.0 [\d.]+H246.8V', charts["every-mac-dark"])  # the grid: one day of 12.4
     # Two changes, both of yesterday: the numbers say so, and not "today".
