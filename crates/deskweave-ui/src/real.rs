@@ -1000,10 +1000,13 @@ fn puts_it_away(window: &str, screen: &str) {
         atom.reply().expect("an answer").atom
     };
     let me: u32 = window.parse().expect("a number");
-    until("the page can be pressed", |d| {
-        let app = d.app.upgrade().expect("a window");
-        !app.global::<deskweave_ui::Do>().invoke_waits(true)
-    });
+    let can_be_pressed = || {
+        until("the page can be pressed", |d| {
+            let app = d.app.upgrade().expect("a window");
+            !app.global::<deskweave_ui::Do>().invoke_waits(true)
+        });
+    };
+    can_be_pressed();
     // Presses it with the mouse, and gives back what the app asks for then.
     let press = |which: usize, asks: &str| {
         let at = look(move |d| {
@@ -1058,6 +1061,12 @@ fn puts_it_away(window: &str, screen: &str) {
     until("it is remembered", |d| d.minimized);
     xdotool(&["windowfocus", window]);
     until("somebody looks at it again", |d| !d.minimized);
+    // Nothing here puts it away, and it keeps the keyboard. A question must be able to have its answer.
+    can_be_pressed();
+    press(0, "WM_CHANGE_STATE");
+    until("it is remembered again", |d| d.minimized);
+    in_window(|desk| desk.hear(News::Front));
+    until("it is there", |d| !d.minimized);
     xdotool(&["windowfocus", screen]);
 }
 

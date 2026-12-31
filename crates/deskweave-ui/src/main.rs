@@ -542,6 +542,8 @@ impl Desk {
                 return;
             }
             News::Front => {
+                // A desktop can ignore what the button asked for. Then it is there all the time.
+                self.minimized = false;
                 app.window().set_minimized(false);
                 app.window().with_winit_window(|window| {
                     window.focus_window();
