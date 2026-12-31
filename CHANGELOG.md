@@ -64,6 +64,11 @@
   "Accessibility", take Weave out of the list with "-", then turn sharing on again in Weave. If macOS asks whether Weave may find devices in the local
   network, allow it: without that Weave finds nobody.
 
+**Files**
+
+- When sending ends early and nobody can say whether a file is there, the app says "This may be missing there", and the pop-up
+  "Not sure if 1 file arrived".
+
 **On a weak Wi-Fi**
 
 - Keys, clicks and the wheel on another computer come late far less often when the Wi-Fi loses something. Before, a lost key could take

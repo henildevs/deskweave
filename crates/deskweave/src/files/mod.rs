@@ -216,6 +216,8 @@ pub struct Dropped {
     pub folders: u64,
     /// The other side has said that those of ours are saved there.
     pub is_confirmed: bool,
+    /// So many more of ours may be there, and nobody has said so: at most one of each job.
+    pub unsure: u64,
 }
 
 #[cfg(all(not(target_os = "macos"), feature = "icon"))]
@@ -238,6 +240,7 @@ impl Dropped {
                 Out => batch.sent_folders,
             },
             is_confirmed: batch.is_confirmed,
+            unsure: batch.is_unanswered.into(),
         })
     }
 
@@ -248,6 +251,7 @@ impl Dropped {
         self.bytes_done += next.bytes_done;
         self.folders += next.folders;
         self.is_confirmed &= next.is_confirmed;
+        self.unsure += next.unsure;
         self.error = next.error.or(self.error.take());
         self.paths.extend(next.paths);
         let old = self.paths.len().saturating_sub(MAX_LISTED_FILES);
@@ -329,7 +333,8 @@ struct Batch {
     sent_folders: u64,
     /// All of a folder or of the last file is on the way, and the other side still saves it.
     is_saving: bool,
-    /// All of a file has left, and nobody knows yet whether it is there. Not of a folder: that one can still be stopped.
+    /// All of a file has left, and nobody knows yet whether it is there. Of a folder only when its answer is lost, or when it
+    /// is stopped before that: the stop may come too late.
     is_unanswered: bool,
     /// The other side has said of each sent one that it is saved there.
     is_confirmed: bool,
@@ -611,6 +616,8 @@ impl State {
                 batch.name = None;
                 batch.waiting = 0;
                 batch.last_end = Instant::now();
+                // A stop of a folder that has left as a whole can come too late.
+                batch.is_unanswered |= batch.is_saving;
                 (batch.folders, batch.is_saving) = (Vec::new(), false);
             }
             // The last one that ended is the last one that is forgotten.
@@ -1958,6 +1965,7 @@ fn to_json(t: &Transfer) -> Value {
             entry["saving"] = json!(batch.is_saving);
             let is_confirmed = batch.is_confirmed && batch.files_done > 0;
             entry["confirmed"] = json!(t.direction == Out && is_confirmed);
+            entry["unsure"] = json!(batch.is_unanswered);
             entry["received"] = received.collect();
             entry["error"] = json!(t.error.as_ref().map(|e| &e.text));
             entry["why"] = json!(t.error.as_ref().and_then(|e| e.why));
@@ -2327,16 +2335,24 @@ mod tests {
             state.end(id, end, None);
             assert_eq!(said(&mut state), None);
         }
-        // Together they are confirmed only if each one is.
-        for (one, other) in [(true, true), (true, false), (false, true)] {
+        // Together they are confirmed only if each one is. The doubts are counted.
+        for (one, other) in [(true, true), (true, false), (false, true), (false, false)] {
             let of = |is_confirmed| Dropped {
                 is_confirmed,
+                unsure: u64::from(!is_confirmed),
                 ..crate::files_say::tests::dropped(1, 1, Progress::Done)
             };
             let mut both = of(one);
             both.add(of(other), false);
             assert_eq!(both.is_confirmed, one && other);
+            assert_eq!(both.unsure, u64::from(!one) + u64::from(!other));
         }
+        let files = What::Files(new_batch(1, None));
+        let id = state.add("a", Out, Progress::Running, files);
+        state.batch(id).expect("it").is_unanswered = true;
+        state.end(id, Progress::Failed, None);
+        let it = state.transfers.back().and_then(Dropped::of);
+        assert_eq!(it.expect("files").unsure, 1);
     }
 
     #[test]
