@@ -54,14 +54,12 @@ impl Desk {
                 self.sent.push(sent);
                 continue;
             };
-            // Not over something that went wrong. All else is said on the map and on its page.
-            let skipped = transfer["skipped"].as_u64().unwrap_or(0);
-            if skipped > 0 && self.bar.is_none() && !sent.files.is_empty() {
-                let it = answers::other(&self.all, &sent.to).name;
-                let arrived = transfer["confirmed"] == true;
-                self.say_for(w::sent_to(&it, arrived, skipped), Some(WARNED));
-            }
             let rest = sent.rest(&transfer);
+            // Not over something that went wrong. All else is said on the map and on its page.
+            if rest.skipped > 0 && rest.is_done() && self.bar.is_none() {
+                let it = answers::other(&self.all, &rest.to).name;
+                self.say_for(w::sent_to(&it, rest.is_there, rest.skipped), Some(WARNED));
+            }
             if let (true, at) = (rest.passes(), rest.ended) {
                 later(ARRIVED, move |desk| {
                     desk.sent.retain(|sent| sent.ended != at);

@@ -24,6 +24,8 @@ pub(super) struct Sent {
     pub all: u64,
     /// So many of all are folders.
     pub folders: u64,
+    /// What was left out of them, such as links, also in earlier tries.
+    pub skipped: u64,
     /// The other one has said that they are there.
     pub is_there: bool,
     /// Nobody knows whether the first of `files` arrived, also from an earlier try.
@@ -47,6 +49,7 @@ impl Sent {
             folders: files.iter().filter(|file| file.1.is_none()).count() as u64,
             files,
             done: 0,
+            skipped: 0,
             is_there: true,
             unsure: false,
             is_stopped: false,
@@ -73,10 +76,11 @@ impl Sent {
         self.folders = self
             .folders
             .max(answers::list(&transfer["folders"]).count() as u64);
+        self.skipped += transfer["skipped"].as_u64().unwrap_or(0);
         if transfer["state"] == "done" {
             there = self.all - self.done;
         } else if there > 0 && transfer["confirmed"] != true && broke_off(transfer) {
-            // A phone does not say that it has a file. It takes one after the other, so only the last one can be missing.
+            // A phone does not say that it has a file. It takes one after the other, so the last one can be missing. (And empty ones before it: nobody fetches those.)
             (there, unsure) = (there - 1, true);
         }
         self.files.drain(..(there as usize).min(self.files.len()));
@@ -116,17 +120,9 @@ fn reason(t: &Value) -> [String; 2] {
     ["why", "error"].map(|key| answers::text(&t[key]))
 }
 
-/// The connection went, or the service here did in the middle of it.
+/// It ended because of the other one, or the service here did in the middle of it: not because of a file here.
 fn broke_off(t: &Value) -> bool {
-    let why = t["why"].as_str().unwrap_or_default();
-    let breaks = [
-        "broken_off",
-        "breaks_off",
-        "stayed_away",
-        "timeout",
-        "no_answer",
-    ];
-    answers::moves(t) || breaks.contains(&why)
+    t["state"] != "cancelled" && t["why"] != "cannot_read" && t["why"] != "changed"
 }
 
 impl Desk {
@@ -336,9 +332,10 @@ impl Desk {
         }
         self.sending();
         let all = &self.all;
-        let moving = answers::transfer(all).map(|t| answers::text(&t["device"]));
+        let moving = answers::transfer(all);
         for sent in &mut self.sent {
-            let is_hidden = answers::goes_to(all, &sent.to) || moving.as_ref() == Some(&sent.to);
+            let is_hidden =
+                answers::goes_to(all, &sent.to) || moving.is_some_and(|t| t["device"] == *sent.to);
             sent.shown = (!is_hidden).then(|| sent.shown.unwrap_or_else(Instant::now));
         }
     }
@@ -1025,6 +1022,15 @@ mod tests {
         answer(&mut desk, Ok(json!({ "transfer": 8 })));
         hear(&mut desk, &[&done]);
         assert_eq!(says(&desk, "b")[0], "1 file arrived");
+        // Something in its folder was left out.
+        let mut desk = two();
+        hear(&mut desk, &[]);
+        for (id, state) in [(8, "failed"), (9, "cancelled"), (10, "done")] {
+            let mut folder = job(id, "out", "b", state, [1, 2]);
+            folder["skipped"] = json!(1);
+            hear(&mut desk, &[&folder]);
+            assert_eq!(desk.bar.is_some(), state == "done", "{state}");
+        }
         // It ended before the app was opened.
         let mut desk = two();
         hear(&mut desk, &[&failed]);
@@ -1091,11 +1097,34 @@ mod tests {
         });
     }
 
+    /// It is told with the end of all, also if the folder came with an earlier try.
+    #[test]
+    fn what_was_left_out_is_told_when_all_is_there() {
+        let mut desk = two();
+        ours(&mut desk, 7, "b", &["Photos", "Holiday"]);
+        let mut first = with_why(job(7, "out", "b", "failed", [1, 2]), "disk_full");
+        first["skipped"] = json!(4);
+        hear(&mut desk, &[&first]);
+        assert!(desk.bar.is_none(), "it is not over");
+        looked_at(&mut desk);
+        desk.act(Act::Rest, "b");
+        answer(&mut desk, Ok(json!({ "transfer": 8 })));
+        hear(&mut desk, &[&job(8, "out", "b", "done", [1, 1]), &first]);
+        assert_eq!(says(&desk, "b")[2], "tick");
+        let bar = desk.bar.expect("it says so").text;
+        assert_eq!(bar, w::sent_to("laptop", true, 4));
+    }
+
     /// It says nothing of a file. The last one can be lost with the connection, and then it goes again.
     #[test]
     fn the_last_file_to_a_phone_is_in_doubt() {
         for (why, line, paths) in [
             ("broken_off", "Some may be missing", json!(["/x/b", "/x/c"])),
+            (
+                "peer_refused",
+                "Some may be missing",
+                json!(["/x/b", "/x/c"]),
+            ),
             ("cannot_read", "2 of 3 sent", json!(["/x/c"])),
         ] {
             let mut desk = two();
