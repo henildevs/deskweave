@@ -685,7 +685,7 @@ export component SightView inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Button { once: true; press: root.sight.press; ink: { main: root.on, on-main: root.ink.text, text: root.on }; }
+            Button { once: true; quick: true; press: root.sight.press; ink: { main: root.on, on-main: root.ink.text, text: root.on }; }
         }
     }
 }

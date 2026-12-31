@@ -144,7 +144,13 @@ async fn handle_command(req: &ipc::Request, app: Rc<AppState>) -> Response {
             let devices = registry.list_devices_json();
             let paused = app.features.is_paused();
             let number = registry.number.view();
-            Ok(json!({ "devices": devices, "paused": paused, "number": number }))
+            #[cfg_attr(not(feature = "screen"), expect(unused_mut, reason = "nobody looked"))]
+            let mut all = json!({ "devices": devices, "paused": paused, "number": number });
+            #[cfg(feature = "screen")]
+            {
+                all["gone"] = json!(registry.trust.gone_json());
+            }
+            Ok(all)
         }
         "connect" => connect_command(req, &app).await,
         "device" => device_command(req, &app).await,

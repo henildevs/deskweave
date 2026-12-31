@@ -466,6 +466,10 @@ The memory on Windows and on a Mac was measured once each, so a difference that 
 and niri need to start Weave at login, and files on the map that wait or did not all arrive. The app has 9,130,416 bytes with both, and the limit is
 again close above it. The memory and the work at rest stay as they were, and so do their limits.
 
+**Raised once more on 1 January 2027, for the app on Linux:** from 9,138,176 to 9,150,464 bytes. That who was left out can be brought back made it
+9,136,304 bytes, and the note about a computer that ended the pair makes it 9,141,552. The limit is about 9 KB above that. The memory and the work at rest keep
+their limits. On Windows it goes from 5,424,128 to 5,429,248 bytes, so the limit there goes from 5,427,200 to 5,437,440.
+
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 
 **Tried, not taken: `MallocSpaceEfficient=1` for the app** (30 December, macOS 26 with Apple silicon, eight rounds in turns with the app as it is). The

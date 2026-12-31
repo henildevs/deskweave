@@ -643,11 +643,15 @@ impl Desk {
         }
         if !id.is_empty() && side(&self.open) && entry(&self.all, &id)["paired"] != true {
             self.open = Open::Map;
-            self.say_for(w::forgot_us(&was), Some(WARNED));
+            if !answers::is_noted(&self.all, &id) {
+                self.say_for(w::forgot_us(&was), Some(WARNED));
+            }
         } else if self.open == Open::Map {
             // Nobody has its page open, but it does not go without a word.
             let is_gone = |(id, _): &&(String, String)| {
-                entry(&self.all, id)["paired"] != true && !self.hidden.contains(id)
+                entry(&self.all, id)["paired"] != true
+                    && !self.hidden.contains(id)
+                    && !answers::is_noted(&self.all, id)
             };
             if let Some((_, name)) = paired.iter().find(is_gone) {
                 let says = w::forgot_us(name);
@@ -1486,6 +1490,21 @@ mod tests {
             (desk.open, desk.hidden) = (Open::Map, hidden);
             desk.hears("devices", json!({ "devices": [] }));
             assert_eq!(desk.bar.is_some(), says);
+            // The pair may have ended here, outside the app.
+            assert!(!desk.bar.is_some_and(|bar| bar.text.contains("removed")));
+        }
+        // A note says it until somebody has read it, also with its page open.
+        for open in [Open::Map, Open::Edit("b".into())] {
+            let mut desk = desk(Step::Open, device.clone());
+            desk.open = open;
+            let note = json!({ "id": "b", "name": "laptop", "lastLook": 5, "lastLookFor": null });
+            desk.hears("devices", json!({ "devices": [], "gone": [note] }));
+            assert!(desk.bar.is_none() && desk.open == Open::Map);
+            let note = desk.known().gone.expect("a note");
+            assert!(note.text.contains("removed this computer"));
+            desk.act(Act::Sight, "read 5 b");
+            let args = json!({ "do": "read", "id": "b", "number": 5 });
+            assert_eq!(desk.tried.last(), Some(&("screen", args)));
         }
     }
 

@@ -1145,6 +1145,81 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    async fn a_picture_that_is_only_heard_of_after_the_end_has_an_end(t) {
+        let mut program = t.is_seen(1).await;
+        t.looks(json!({ "do": "end", "number": 1, "why": "closed" })).await;
+        program.says(r#"{"say":"drawing"}"#).await;
+        sleep(s(6)).await;
+        let registry = t.registry.borrow();
+        let laptop = registry.trust.get(LAPTOP).expect("paired");
+        assert!(laptop.last_look.is_some() && laptop.last_look_for.is_some());
+    }
+}
+
+on_the_clock! {
+    async fn who_looked_and_ends_the_pair_leaves_a_note(t) {
+        let notes = |t: &Table| t.registry.borrow().trust.gone_json();
+        let no = json!({ "pair": false });
+        // It ends the pair while it looks, and the note gets the end, too.
+        let mut program = t.is_seen(1).await;
+        program.says(r#"{"say":"drawing"}"#).await;
+        sleep(s(10)).await;
+        t.gets(LAPTOP, crate::packet::TYPE_PAIR, no.clone()).await;
+        assert!(t.registry.borrow().trust.get(LAPTOP).is_none());
+        let first = notes(&t);
+        assert_eq!((first.len(), &first[0]["id"]), (1, &json!(LAPTOP)));
+        assert_eq!(first[0]["lastLookFor"], Value::Null);
+        sleep(s(6)).await;
+        let seconds = notes(&t)[0]["lastLookFor"].as_u64().expect("its end");
+        assert!((10..17).contains(&seconds), "{seconds}");
+        t.gets(LAPTOP, crate::packet::TYPE_PAIR, no).await;
+        assert_eq!(notes(&t).len(), 1);
+    }
+}
+
+on_the_clock! {
+    async fn the_note_tells_of_the_look_that_was_running(t) {
+        let notes = |t: &Table| t.registry.borrow().trust.gone_json();
+        {
+            let trust = &mut t.registry.borrow_mut().trust;
+            trust.looked(LAPTOP, 1000, None, None);
+            trust.looked(LAPTOP, 1000, None, Some(60));
+        }
+        let mut program = t.is_seen(1).await;
+        // To ask for a new pair ends this one, too.
+        let again = json!({ "pair": true, "timestamp": crate::packet::now_secs() });
+        t.gets(LAPTOP, crate::packet::TYPE_PAIR, again).await;
+        assert!(t.registry.borrow().trust.get(LAPTOP).is_none());
+        assert_eq!(notes(&t)[0]["lastLook"], 1000);
+        // The picture had left before that. The last word is read when the program is gone.
+        program.says(r#"{"say":"drawing"}"#).await;
+        sleep(s(6)).await;
+        let notes = notes(&t);
+        let note = &notes[0];
+        assert!(note["lastLook"].as_u64() > Some(1000), "{note}");
+        assert!(note["lastLookFor"].is_u64() && note["lastLookFor"] != 60);
+        assert_eq!(notes.len(), 1);
+    }
+}
+
+on_the_clock! {
+    async fn who_is_forgotten_here_leaves_no_note(t) {
+        let mut program = t.is_seen(1).await;
+        program.says(r#"{"say":"drawing"}"#).await;
+        let effects = {
+            let mut registry = t.registry.borrow_mut();
+            let entry = registry.devices.get_mut(LAPTOP).expect("a device");
+            entry.pairing.cmd_unpair("Laptop", LAPTOP).expect("paired")
+        };
+        drop(t.registry.borrow_mut().apply_effects(LAPTOP, effects));
+        t.gets(LAPTOP, crate::packet::TYPE_PAIR, json!({ "pair": false })).await;
+        sleep(s(6)).await;
+        let registry = t.registry.borrow();
+        assert!(registry.trust.get(LAPTOP).is_none() && registry.trust.gone_json().is_empty());
+    }
+}
+
+on_the_clock! {
     async fn in_the_five_seconds_all_else_goes_on(t) {
         let signs = |t: &Table| t.screen.seen_by().map(|it| it.device);
         let sees = |t: &Table| {

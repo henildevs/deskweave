@@ -245,7 +245,8 @@ def hidden(both, hide):
     check("and when it was away for a moment, too", not comes(lambda: stages()[1] != "on", 36), stages())
     hide("minimised")
     since = time.monotonic()
-    check("a view that nobody can see ends", comes(lambda: stages()[1] == "hidden", 40), stages())
+    # 30 s after it is noticed: at rest it draws every 10 s, and waits 3 s for the answer.
+    check("a view that nobody can see ends", comes(lambda: stages()[1] == "hidden", 50), stages())
     log(f"      after {time.monotonic() - since:.0f} s")
     check("and the other end hears why", comes(lambda: stages()[0] == "hidden", 3), stages())
 

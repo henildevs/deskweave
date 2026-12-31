@@ -46,6 +46,13 @@ pub async fn screen_command(req: &ipc::Request, app: &AppState) -> Result<Value,
         Some(Some("stop")) => saving = screen.stop_device(id()?),
         // Our own look at the other one.
         Some(Some("close")) => screen.close(id()?, number()?),
+        // Its last look, after it ended the pair. The number is when that began.
+        Some(Some("read")) => {
+            let mut registry = app.link_ctx.registry.borrow_mut();
+            let at = i64::try_from(number()?).unwrap_or(i64::MAX);
+            saving = registry.trust.has_read(id()?, at);
+            registry.changes.mark(changes::DEVICES);
+        }
         // It asks again the next time.
         Some(Some("forget")) => {
             let mut registry = app.link_ctx.registry.borrow_mut();

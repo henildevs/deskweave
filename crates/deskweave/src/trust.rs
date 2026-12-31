@@ -5,6 +5,8 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "screen")]
+use crate::json::json;
 use log::warn;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
@@ -66,6 +68,9 @@ pub struct TrustedDevice {
     /// `screen` keeps only the start.
     #[cfg(feature = "screen")]
     pub last_look_for: Option<u32>,
+    /// The name that stood in the sign of that look.
+    #[cfg(feature = "screen")]
+    pub last_look_name: Option<String>,
 }
 
 impl TrustedDevice {
@@ -116,6 +121,50 @@ struct TrustRecord<'a> {
     #[cfg(feature = "screen")]
     #[serde(rename = "lastLookFor", skip_serializing_if = "Option::is_none")]
     last_look_for: Option<u32>,
+    #[cfg(feature = "screen")]
+    #[serde(rename = "lastLookName", skip_serializing_if = "Option::is_none")]
+    last_look_name: Option<&'a str>,
+}
+
+/// How the name of such a note ends. The other files here are the pairs.
+#[cfg(feature = "screen")]
+const GONE: &str = "gone";
+
+/// It had looked at this screen, and ended the pair itself. It stays until somebody here has read it.
+#[cfg(feature = "screen")]
+#[derive(Debug, Clone, PartialEq)]
+struct Gone {
+    name: String,
+    at: i64,
+    seconds: Option<u32>,
+}
+
+#[cfg(feature = "screen")]
+impl Gone {
+    /// `None`: that is no such note.
+    fn read(path: &Path) -> Option<(String, Self)> {
+        let id = path.file_stem()?.to_str()?;
+        let note: Value = serde_json::from_slice(fs::read_to_string(path).ok()?.as_bytes()).ok()?;
+        let gone = Self {
+            name: note["name"].as_str()?.to_owned(),
+            at: i64::try_from(note["lastLook"].as_u64()?).ok()?,
+            seconds: seconds(&note["lastLookFor"]),
+        };
+        packet::is_valid_device_id(id).then(|| (id.to_owned(), gone))
+    }
+
+    fn bytes(&self, id: &str) -> io::Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&self.json(id))?)
+    }
+
+    fn json(&self, id: &str) -> Value {
+        json!({ "id": id, "name": self.name, "lastLook": self.at, "lastLookFor": self.seconds })
+    }
+}
+
+#[cfg(feature = "screen")]
+fn seconds(value: &Value) -> Option<u32> {
+    value.as_u64().and_then(|n| u32::try_from(n).ok())
 }
 
 pub struct TrustStore {
@@ -123,6 +172,11 @@ pub struct TrustStore {
     devices: FewMap<String, TrustedDevice>,
     /// What each may use as soon as it is saved, and not before.
     asked: FewMap<String, Vec<String>>,
+    #[cfg(feature = "screen")]
+    gone: FewMap<String, Gone>,
+    /// The last one that ended the pair itself: its first picture may be heard of only after that.
+    #[cfg(feature = "screen")]
+    ended: Option<String>,
     /// A `last_seen` from then on is not on the disk yet.
     loaded_at: i64,
 }
@@ -137,6 +191,8 @@ impl TrustStore {
         fsutil::ensure_private_dir(&dir)?;
 
         let mut devices = FewMap::default();
+        #[cfg(feature = "screen")]
+        let mut gone = FewMap::default();
         for entry in fs::read_dir(&dir)? {
             let entry = match entry {
                 Ok(e) => e,
@@ -146,6 +202,14 @@ impl TrustStore {
                 }
             };
             let path = entry.path();
+            #[cfg(feature = "screen")]
+            if path.extension().is_some_and(|end| end == GONE) {
+                match Gone::read(&path) {
+                    Some((id, note)) => _ = gone.insert(id, note),
+                    None => warn!("{} is no note; skipping", path.display()),
+                }
+                continue;
+            }
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
@@ -245,8 +309,9 @@ impl TrustStore {
                     .and_then(|at| u32::try_from(at).ok())
                     .map(i64::from),
                 #[cfg(feature = "screen")]
-                last_look_for: (rec["lastLookFor"].as_u64())
-                    .and_then(|seconds| u32::try_from(seconds).ok()),
+                last_look_for: seconds(&rec["lastLookFor"]),
+                #[cfg(feature = "screen")]
+                last_look_name: rec["lastLookName"].as_str().map(str::to_owned),
                 device_id: device_id.clone(),
             };
             devices.insert(device_id, device);
@@ -256,6 +321,10 @@ impl TrustStore {
             dir,
             devices,
             asked: FewMap::default(),
+            #[cfg(feature = "screen")]
+            gone,
+            #[cfg(feature = "screen")]
+            ended: None,
             loaded_at: packet::now_secs(),
         })
     }
@@ -374,17 +443,33 @@ impl TrustStore {
     }
 
     /// The look that began then has shown something, or is over after so many seconds. Of several in one second, or with a
-    /// clock that was set back, the longest counts. Only a look that has shown something may tell its end.
+    /// clock that was set back, the longest counts. Only a look that has shown something may tell its end. `name` stood in its sign.
     #[cfg(feature = "screen")]
-    pub fn looked(&mut self, device_id: &str, at: i64, seconds: Option<u32>) {
+    pub fn looked(&mut self, device_id: &str, at: i64, name: Option<&str>, seconds: Option<u32>) {
+        // The other computer ended the pair while it looked.
+        let gone = self.gone.get_mut(device_id);
+        if let Some(gone) = gone.filter(|gone| gone.at == at && gone.seconds < seconds) {
+            gone.seconds = seconds;
+            let bytes = gone.bytes(device_id);
+            drop(self.note_at(self.gone_path(device_id), bytes));
+        }
         let Some(device) = self.devices.get_mut(device_id) else {
+            if seconds.is_none() && self.ended.take_if(|id| id == device_id).is_some() {
+                let name = name.unwrap_or(device_id).to_owned();
+                self.leave_note(device_id, Gone { name, at, seconds });
+            }
             return;
         };
         let is_it = device.last_look == Some(at);
-        if is_it != seconds.is_some() || is_it && device.last_look_for >= seconds {
-            return;
+        match seconds {
+            Some(_) if is_it && device.last_look_for < seconds => device.last_look_for = seconds,
+            None if !is_it || device.last_look_name.as_deref() != name => {
+                // One under another name in the same second: the one before was over within it.
+                (device.last_look, device.last_look_for) = (Some(at), None);
+                device.last_look_name = name.map(str::to_owned);
+            }
+            _ => return,
         }
-        (device.last_look, device.last_look_for) = (Some(at), seconds);
         if let Some(device) = self.devices.get(device_id) {
             drop(self.note(device));
         }
@@ -392,10 +477,12 @@ impl TrustStore {
 
     /// Writes what nobody here has done to this device. A file that somebody took away to end the trust must not come back for that.
     fn note(&self, device: &TrustedDevice) -> Saving {
-        let path = self.device_path(&device.device_id);
+        self.note_at(self.device_path(&device.device_id), self.encoded(device))
+    }
+
+    fn note_at(&self, path: PathBuf, bytes: io::Result<Vec<u8>>) -> Saving {
         // This takes the place of what somebody here did and still waits for the disk, such as a new pair.
         let is_theirs = saving::waits(&path) == Some(Turn::First);
-        let bytes = self.encoded(device);
         saving::save(&path.clone(), Turn::Later, move || {
             // Who cannot look into the folder does not know whether it is there.
             path.parent().map_or(Ok(()), fsutil::ensure_private_dir)?;
@@ -409,6 +496,8 @@ impl TrustStore {
     /// Counts at once, and until the next start also if it cannot be saved.
     pub fn keep(&mut self, dev: TrustedDevice) -> Saving {
         let saving = self.write(&dev);
+        #[cfg(feature = "screen")]
+        self.ended.take_if(|id| *id == dev.device_id);
         self.devices.insert(dev.device_id.clone(), dev);
         saving
     }
@@ -458,6 +547,8 @@ impl TrustStore {
             last_look: dev.last_look,
             #[cfg(feature = "screen")]
             last_look_for: dev.last_look_for,
+            #[cfg(feature = "screen")]
+            last_look_name: dev.last_look_name.as_deref(),
         };
         serde_json::to_vec_pretty(&rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
@@ -467,18 +558,68 @@ impl TrustStore {
     pub fn remove(&mut self, device_id: &str) -> Saving {
         self.devices.remove(device_id);
         self.asked.remove(device_id);
-        let path = self.device_path(device_id);
-        saving::save(&path.clone(), Turn::First, move || {
-            match fs::remove_file(&path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                removed => removed,
-            }
-        })
+        delete(self.device_path(device_id))
+    }
+
+    /// Before [`Self::remove`], if the other computer ends the pair. Whoever never looked leaves nothing.
+    #[cfg(feature = "screen")]
+    pub fn ended_there(&mut self, device_id: &str) {
+        let Some(device) = self.devices.get(device_id) else {
+            return;
+        };
+        self.ended = Some(device_id.to_owned());
+        let Some(at) = device.last_look else {
+            return;
+        };
+        let gone = Gone {
+            name: (device.label.as_ref().or(device.last_look_name.as_ref()))
+                .unwrap_or(&device.device_name)
+                .clone(),
+            at,
+            seconds: device.last_look_for,
+        };
+        self.leave_note(device_id, gone);
+    }
+
+    #[cfg(feature = "screen")]
+    fn leave_note(&mut self, device_id: &str, gone: Gone) {
+        let (path, bytes) = (self.gone_path(device_id), gone.bytes(device_id));
+        self.gone.insert(device_id.to_owned(), gone);
+        drop(saving::save(&path.clone(), Turn::First, move || {
+            fsutil::write_private(&path, &bytes?)
+        }));
+    }
+
+    #[cfg(feature = "screen")]
+    pub fn gone_json(&self) -> Vec<Value> {
+        self.gone.iter().map(|(id, gone)| gone.json(id)).collect()
+    }
+
+    /// Somebody has read the note about the look that began then. `None`: there is no such note any more.
+    #[cfg(feature = "screen")]
+    pub fn has_read(&mut self, device_id: &str, at: i64) -> Option<Saving> {
+        self.gone.get(device_id).filter(|gone| gone.at == at)?;
+        self.gone.remove(device_id);
+        Some(delete(self.gone_path(device_id)))
+    }
+
+    #[cfg(feature = "screen")]
+    fn gone_path(&self, device_id: &str) -> PathBuf {
+        self.dir.join(format!("{device_id}.{GONE}"))
     }
 
     fn device_path(&self, device_id: &str) -> PathBuf {
         self.dir.join(format!("{device_id}.json"))
     }
+}
+
+fn delete(path: PathBuf) -> Saving {
+    saving::save(&path.clone(), Turn::First, move || {
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
+    })
 }
 
 pub fn der_to_cert_pem(der: &[u8]) -> String {
@@ -516,6 +657,8 @@ pub(crate) mod tests {
             last_look: None,
             #[cfg(feature = "screen")]
             last_look_for: None,
+            #[cfg(feature = "screen")]
+            last_look_name: None,
         }
     }
 
@@ -577,6 +720,8 @@ pub(crate) mod tests {
                 last_look: Some(1797866001),
                 #[cfg(feature = "screen")]
                 last_look_for: Some(840),
+                #[cfg(feature = "screen")]
+                last_look_name: Some("Laptop".to_owned()),
             })
             .wait()
             .expect("save");
@@ -980,7 +1125,7 @@ pub(crate) mod tests {
         store.keep(laptop).wait().expect("save");
         let file = tmp.path().join("trusted").join(format!("{id}.json"));
         let looked = |store: &mut TrustStore, at| {
-            store.looked(&id, at, None);
+            store.looked(&id, at, None, None);
             saving::all_until(Turn::Later).wait().expect("all");
         };
         let saved = || {
@@ -1007,19 +1152,19 @@ pub(crate) mod tests {
         let disk = slow();
         let again = store.get(&id).expect("paired").clone();
         drop(store.keep(again));
-        store.looked(&id, 7, None);
+        store.looked(&id, 7, None, None);
         drop(disk);
         saving::all_until(Turn::Later).wait().expect("all");
         assert_eq!(saved(), Some(7), "a new pair is written, too");
         let disk = slow();
-        store.looked(&id, 8, None);
-        store.looked(&id, 9, None);
+        store.looked(&id, 8, None, None);
+        store.looked(&id, 9, None, None);
         fs::remove_file(&file).expect("remove");
         drop(disk);
         saving::all_until(Turn::Later).wait().expect("all");
         assert!(!file.exists(), "the second one knows it, too");
-        store.looked("somebody", 7, None);
-        store.looked("somebody", 7, Some(1));
+        store.looked("somebody", 7, None, None);
+        store.looked("somebody", 7, None, Some(1));
         assert!(store.get("somebody").is_none());
     }
 
@@ -1042,7 +1187,7 @@ pub(crate) mod tests {
             (5, Some(61), (Some(5), Some(61))),
             (6, None, (Some(6), None)),
         ] {
-            store.looked(&id, at, seconds);
+            store.looked(&id, at, None, seconds);
             saving::all_until(Turn::Later).wait().expect("all");
             let read = TrustStore::load(tmp.path()).expect("load");
             let read = read.get(&id).expect("paired");
@@ -1052,6 +1197,198 @@ pub(crate) mod tests {
                 "{at} {seconds:?}"
             );
         }
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn a_note_names_the_computer_as_its_sign_did() {
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        for (signs, label, name) in [
+            (&[Some("Laptop")][..], None, "Laptop"),
+            // Both began in the same second. The first one was over then.
+            (&[Some("Phone"), Some("Laptop")], None, "Laptop"),
+            (&[Some("Laptop")], Some("Mine"), "Mine"),
+            // A file without it.
+            (&[None], None, "Studio"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let mut store = TrustStore::load(tmp.path()).expect("load");
+            let mut laptop = device(&id, &[]);
+            (laptop.cert_pem, laptop.label) = (cert_pem.clone(), None);
+            drop(store.keep(laptop));
+            for sign in signs {
+                store.looked(&id, 5, *sign, None);
+                store.looked(&id, 5, None, Some(0));
+            }
+            let mut now = store.get(&id).expect("paired").clone();
+            (now.device_name, now.label) = ("Studio".to_owned(), label.map(str::to_owned));
+            store.remember(now);
+            saving::all_until(Turn::Later).wait().expect("all");
+            let mut store = TrustStore::load(tmp.path()).expect("load");
+            store.ended_there(&id);
+            let note = &store.gone_json()[0];
+            assert_eq!(
+                (&note["name"], &note["lastLookFor"]),
+                (&json!(name), &json!(0))
+            );
+        }
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn each_computer_leaves_its_own_note() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut store = TrustStore::load(tmp.path()).expect("load");
+        let ids = [(); 2].map(|()| {
+            let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+            let mut laptop = device(&id, &[]);
+            laptop.cert_pem = cert_pem;
+            drop(store.keep(laptop));
+            id
+        });
+        let [first, second] = &ids;
+        let notes = |store: &TrustStore| {
+            let all = store.gone_json();
+            let mut ids: Vec<_> = all.iter().map(|note| note["id"].clone()).collect();
+            ids.sort_by_key(|id| id != first);
+            ids
+        };
+        let again = store.get(first).expect("paired").clone();
+        store.looked(first, 5, None, None);
+        for id in &ids {
+            store.ended_there(id);
+            drop(store.remove(id));
+        }
+        assert_eq!(notes(&store), [json!(first)], "the second one never looked");
+        // Its first picture is heard of now.
+        store.looked(first, 6, Some("Late"), None);
+        store.looked(second, 7, None, Some(1));
+        store.looked(second, 7, Some("Late"), None);
+        store.looked(second, 7, None, Some(8));
+        saving::all_until(Turn::Later).wait().expect("all");
+        let mut read = TrustStore::load(tmp.path()).expect("load");
+        for store in [&store, &read] {
+            assert_eq!(notes(store), [json!(first), json!(second)]);
+            let all = store.gone_json();
+            let note = all.iter().find(|note| note["id"] == **second).expect("one");
+            let says = (&note["name"], &note["lastLook"], &note["lastLookFor"]);
+            assert_eq!(says, (&json!("Late"), &json!(7), &json!(8)));
+        }
+        let saving = read.has_read(first, 5).expect("a note");
+        saving.wait().expect("deleted");
+        assert_eq!(notes(&read), [json!(second)]);
+        let read = TrustStore::load(tmp.path()).expect("load");
+        assert_eq!(notes(&read), [json!(second)]);
+
+        // It pairs again, and is forgotten here.
+        drop(store.keep(again.clone()));
+        store.ended_there(first);
+        drop(store.remove(first));
+        drop(store.keep(again));
+        drop(store.remove(first));
+        store.looked(first, 9, None, None);
+        let at = |note: &Value| note["lastLook"] == 9;
+        assert!(!store.gone_json().iter().any(at));
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn a_note_stays_until_it_is_read() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        let dir = tmp.path().join("trusted");
+        let (pair, note) = (
+            dir.join(format!("{id}.json")),
+            dir.join(format!("{id}.gone")),
+        );
+        let ends = || saving::all_until(Turn::Later).wait().expect("all");
+        let load = || TrustStore::load(tmp.path()).expect("load");
+        let mut store = load();
+        let mut laptop = device(&id, &[]);
+        (laptop.cert_pem, laptop.label) = (cert_pem, None);
+        let end = |store: &mut TrustStore| {
+            store.ended_there(&id);
+            drop(store.remove(&id));
+        };
+
+        // It never looked, or is not paired.
+        drop(store.keep(laptop.clone()));
+        end(&mut store);
+        end(&mut store);
+        ends();
+        assert!(store.gone_json().is_empty() && !pair.exists() && !note.exists());
+
+        // It ends the pair while it looks.
+        drop(store.keep(laptop.clone()));
+        store.looked(&id, 5, None, None);
+        store.looked(&id, 5, None, Some(0));
+        end(&mut store);
+        let says = |seconds: Option<u32>, name: &str| {
+            vec![json!({ "id": id, "name": name, "lastLook": 5, "lastLookFor": seconds })]
+        };
+        assert_eq!(store.gone_json(), says(Some(0), &laptop.device_name));
+        store.looked(&id, 4, None, Some(90));
+        store.looked(&id, 5, None, Some(60));
+        store.looked(&id, 5, None, Some(59));
+        ends();
+        assert!(!pair.exists());
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&note).expect("stat").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // The same computer pairs again, and somebody here forgets it.
+        drop(store.keep(laptop.clone()));
+        store.looked(&id, 6, None, None);
+        drop(store.remove(&id));
+        ends();
+        for store in [&store, &load()] {
+            assert_eq!(store.gone_json(), says(Some(60), &laptop.device_name));
+            assert!(store.get(&id).is_none());
+        }
+
+        // The next note takes its place, with the name that somebody here gave.
+        laptop.label = Some("Mine".to_owned());
+        drop(store.keep(laptop));
+        store.looked(&id, 5, None, None);
+        end(&mut store);
+        ends();
+        assert_eq!(load().gone_json(), says(None, "Mine"));
+
+        // Somebody took the file away, or has read the note: then the end of the look does not bring it back.
+        fs::remove_file(&note).expect("remove");
+        store.looked(&id, 5, None, Some(1));
+        ends();
+        assert!(!note.exists());
+        assert!(store.has_read(&id, 6).is_none() && store.has_read("a", 5).is_none());
+        let read = store.has_read(&id, 5).expect("there is one");
+        read.wait().expect("a file that is gone is no mistake");
+        store.looked(&id, 5, None, Some(1));
+        ends();
+        assert!(store.gone_json().is_empty() && !note.exists());
+
+        // What is no note costs nothing else.
+        let good = r#"{"name":"a","lastLook":5,"lastLookFor":-1}"#;
+        for (name, text) in [
+            ("a b", good),
+            (&*id, "{"),
+            (&*id, r#"{"name":"a"}"#),
+            (&*id, r#"{"name":1,"lastLook":5}"#),
+            (&*id, r#"{"name":"a","lastLook":-5}"#),
+        ] {
+            fs::write(dir.join(format!("{name}.gone")), text).expect("write");
+            assert!(load().gone_json().is_empty(), "{name} {text}");
+        }
+        fs::write(&note, good).expect("write");
+        assert_eq!(load().gone_json(), says(None, "a"));
+        let mut store = load();
+        store
+            .has_read(&id, 5)
+            .expect("a note")
+            .wait()
+            .expect("gone");
+        assert!(!note.exists());
     }
 
     /// S9 of plan 11: who gets the right back is asked again.

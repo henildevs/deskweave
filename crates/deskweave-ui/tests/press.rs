@@ -460,6 +460,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("map-arrived", &[]),
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
+    ("forgot-us", &[("OK", "Sight read 7 mac")]),
+    ("forgot-us-last", &[("OK", "Sight read 7 mac")]),
     (
         "screen",
         &[
@@ -1053,6 +1055,121 @@ fn who_sees_this_screen_stays_in_view() {
                 "{}: it is not drawn",
                 c.what
             );
+        }
+    }
+}
+
+/// What takes the place of a button in the line on top is not pressed by the second click of a double click.
+#[test]
+fn a_second_click_presses_nothing_that_comes_next() {
+    type Then = fn(&mut Known);
+    let next: Then = |known| {
+        let note = known.gone.as_mut().unwrap();
+        note.press.of = "read 8 think".into();
+    };
+    let text: Then = |known| known.gone.as_mut().unwrap().text = "Another.".into();
+    let kind: Then = |known| known.gone.as_mut().unwrap().press.act = Act::Undo;
+    let off: Then = |known| known.paused = true;
+    let on: Then = |known| known.paused = false;
+    let message: Then = |known| {
+        let mut message = known.gone.take().unwrap();
+        (message.press.act, message.press.of) = (Act::None, "".into());
+        known.bar = Some(message);
+    };
+    let off_after: Then = |known| (known.bar, known.paused) = (None, true);
+    let nothing: Then = |_| ();
+    for (page, before, first, then, second) in [
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            next,
+            "Sight read 8 think",
+        ),
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            text,
+            "Sight read 7 mac",
+        ),
+        (
+            "forgot-us",
+            nothing,
+            "Sight read 7 mac",
+            kind,
+            "Undo read 7 mac",
+        ),
+        ("forgot-us", nothing, "Sight read 7 mac", off, "Resume "),
+        ("forgot-us", off, "Resume ", on, "Sight read 7 mac"),
+        (
+            "forgot-us-last",
+            nothing,
+            "Sight read 7 mac",
+            next,
+            "Sight read 8 think",
+        ),
+        (
+            "forgot-us-last",
+            nothing,
+            "Sight read 7 mac",
+            off,
+            "Resume ",
+        ),
+        ("forgot-us-last", off, "Resume ", on, "Sight read 7 mac"),
+        ("forgot-us-last", message, "None ", off_after, "Resume "),
+    ] {
+        for pause in [0, 5, 100, 300] {
+            let (mut known, at) = made_up::situation(page).unwrap();
+            before(&mut known);
+            let c = open_this(page, &known, &at, Theme::Light, HIGH);
+            let button = |label: &str| {
+                let all = c.buttons();
+                let (_, at) = all.iter().find(|(text, _)| text == label).expect(label);
+                at.middle()
+            };
+            let label = |heard: &str| {
+                if heard == "Resume " {
+                    "Turn on again"
+                } else {
+                    "OK"
+                }
+            };
+            assert_eq!(c.press(button(label(first))), [first], "{page}");
+            then(&mut known);
+            show(&c.app, view(&known, &at));
+            // The wait begins with the next look at the clock, and only then the time goes on.
+            mock_elapsed_time(Duration::ZERO);
+            mock_elapsed_time(Duration::from_millis(pause));
+            assert!(
+                c.press(button(label(second))).is_empty(),
+                "{page}, {pause} ms: {second}"
+            );
+            mock_elapsed_time(Duration::from_millis(600));
+            assert_eq!(c.press(button(label(second))), [second], "{page}");
+        }
+    }
+}
+
+/// However often the line on top changes, "Stop" is heard at once: that of who looks, and that of files.
+#[test]
+fn stop_is_heard_while_the_line_on_top_changes() {
+    let (with_note, _) = made_up::situation("forgot-us").unwrap();
+    for page in ["screen-seen", "screen-seen-pair", "sending"] {
+        let (mut known, at) = made_up::situation(page).unwrap();
+        known.gone = with_note.gone.clone();
+        let c = open_this(page, &known, &at, Theme::Light, HIGH);
+        for turn in 0..10 {
+            known.no_network = !known.no_network;
+            show(&c.app, view(&known, &at));
+            mock_elapsed_time(Duration::ZERO);
+            mock_elapsed_time(Duration::from_millis(300));
+            let stops = c.buttons().into_iter().filter(|b| b.0 == "Stop");
+            let stops: Vec<_> = stops.map(|(_, at)| at.middle()).collect();
+            assert!(!stops.is_empty(), "{page}");
+            for at in stops {
+                assert_eq!(c.press(at).len(), 1, "{page}, change {turn}");
+            }
         }
     }
 }
