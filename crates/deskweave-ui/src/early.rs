@@ -367,6 +367,10 @@ mod tests {
         assert_eq!(says(&desk, "c")[2], "moves", "one does not hide the other");
         hear(&mut desk, &[&job(6, "in", "c", "running", [0, 2]), &first]);
         assert_eq!(says(&desk, "c")[2], "moves", "nor what comes in");
+        let mut begins = job(8, "out", "c", "waiting", [0, 2]);
+        begins["at"] = json!(UNIX_EPOCH.elapsed().expect("after 1970").as_millis() as u64);
+        hear(&mut desk, &[&begins, &first]);
+        assert_eq!(says(&desk, "c")[2], "moves", "nor what begins");
         hear(&mut desk, &[&second, &other, &first]);
         desk.open = Open::Device("b".into());
         let part = seen(&desk);
@@ -549,6 +553,8 @@ mod tests {
             let mut stopped = job(7, "out", "b", "cancelled", files);
             stopped["unsure"] = json!(unsure);
             let failed = job(6, "out", "b", "failed", [1, 2]);
+            // The other one ends behind it, and does not take its place.
+            with(|desk| hear(desk, &[&stopped, &job(6, "out", "b", "waiting", [0, 2])]));
             with(|desk| hear(desk, &[&failed, &stopped]));
             assert_eq!(ask(|desk| says(desk, "b")), ["Stopped", how, "cross", ""]);
             with(|desk| desk.act(Act::Rest, "x"));
