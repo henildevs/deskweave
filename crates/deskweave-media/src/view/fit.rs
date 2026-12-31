@@ -21,8 +21,8 @@ const PIECES: usize = 256;
 /// time without any, all of it becomes sharp.
 const RESTS: Duration = Duration::from_millis(150);
 /// Large is more dots than these: a video in a small part of a large screen, but not a line of text across it. So many take
-/// some milliseconds.
-const LARGE: i64 = 260_000;
+/// some milliseconds. Of new dots it is twice as many.
+const LARGE: f64 = 260_000.0;
 /// A picture that would only grow by so many dots stays as it is. A view that was made for it can be larger by a dot or two,
 /// and all of its letters would become soft.
 const NEAR: f64 = 4.0;
@@ -173,14 +173,38 @@ impl Resized {
         let columns = self.across.of(what.x, what.width);
         let rows = self.down.of(what.y, what.height);
         let (old_width, width) = (self.from.0 as usize, usize::from(self.picture.width));
+        // Each old row once: made larger, several new ones lie between the same two.
+        let (mut above, mut below) = (vec![0; columns.len()], vec![0; columns.len()]);
+        let near = &self.across.near[columns.clone()];
+        let across = |row: usize, to: &mut [u32]| {
+            let row = &old[row * old_width..][..old_width];
+            for ([left, right], to) in near.iter().zip(to) {
+                *to = between(row[*left], row[*right]);
+            }
+        };
+        let mut has = [usize::MAX; 2];
         for y in rows.clone() {
-            let [above, below] = self.down.near[y].map(|y| &old[y * old_width..][..old_width]);
+            let [upper, lower] = self.down.near[y];
+            if has[0] != upper {
+                if has[1] == upper {
+                    std::mem::swap(&mut above, &mut below);
+                    has.swap(0, 1);
+                } else {
+                    across(upper, &mut above);
+                    has[0] = upper;
+                }
+            }
             let new = &mut self.picture.pixels[y * width..][columns.clone()];
-            for ([left, right], new) in self.across.near[columns.clone()].iter().zip(new) {
-                *new = between(
-                    between(above[*left], above[*right]),
-                    between(below[*left], below[*right]),
-                );
+            if upper == lower {
+                new.copy_from_slice(&above);
+                continue;
+            }
+            if has[1] != lower {
+                across(lower, &mut below);
+                has[1] = lower;
+            }
+            for ((new, a), b) in new.iter_mut().zip(&above).zip(&below) {
+                *new = between(*a, *b);
             }
         }
         area(&columns, &rows)
@@ -353,7 +377,11 @@ impl Fit {
         }
         if let Some(fitted) = &mut self.fitted {
             let dots = |area: &Area| i64::from(area.width) * i64::from(area.height);
-            let is_large = news.iter().map(dots).sum::<i64>() > LARGE;
+            // The dots that are read, and those that are made: from a few many can become.
+            let part = news.iter().map(dots).sum::<i64>() as f64;
+            let grows = f64::from(fitted.picture.width) * f64::from(fitted.picture.height)
+                / (f64::from(from.0) * f64::from(from.1));
+            let is_large = part.max(part * grows / 2.0) > LARGE;
             let is_soon = self.large.is_some_and(|then| now < then + RESTS);
             if !is_large && !is_soon {
                 news.extend(self.rough.take());
@@ -816,10 +844,15 @@ mod tests {
             ((3840, 2160), (1920, 1080), (3840, 64), false),
             ((1920, 1080), (1440, 810), (1920, 128), false),
             ((3840, 2160), (1920, 1080), (1280, 704), true),
+            // A few dots, and many are made of them.
+            ((640, 400), (3584, 2240), (640, 400), true),
+            ((640, 400), (3584, 2240), (640, 16), false),
+            ((1920, 1080), (2560, 1440), (1920, 128), false),
         ] {
             let now = picture(screen.0, screen.1, 1);
             let mut fit = Fit::default();
             fit.prepare(&now, room, || start);
+            let start = start + 2 * RESTS;
             for _ in 0..2 {
                 fit.hear(&Drawn {
                     picture: 1,
