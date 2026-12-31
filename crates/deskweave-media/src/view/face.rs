@@ -108,7 +108,7 @@ impl Area {
         self.width <= 0 || self.height <= 0
     }
 
-    fn within(self, by: i32) -> Self {
+    pub fn within(self, by: i32) -> Self {
         Self {
             x: self.x + by,
             y: self.y + by,

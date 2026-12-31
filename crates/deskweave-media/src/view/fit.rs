@@ -26,8 +26,6 @@ const LARGE: f64 = 260_000.0;
 /// A picture that would only grow by so many dots stays as it is. A view that was made for it can be larger by a dot or two,
 /// and all of its letters would become soft.
 const NEAR: f64 = 4.0;
-/// By how much each neighbour of a dot counts against it, before straight lines make the picture larger.
-const SHARPER: f64 = 1.0 / 16.0;
 
 /// How large a picture is shown so that it fills the room and keeps its shape. `None`: as it is.
 pub fn size(picture: (i32, i32), room: (i32, i32)) -> Option<(i32, i32)> {
@@ -123,15 +121,6 @@ fn cubic(x: f64) -> f64 {
         ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0
     } else {
         0.0
-    }
-}
-
-/// Of a picture that keeps its size.
-fn sharper(x: f64) -> f64 {
-    match x.abs() {
-        x if x < 0.5 => 1.0 + 2.0 * SHARPER,
-        x if x < 1.5 => -SHARPER,
-        _ => 0.0,
     }
 }
 
@@ -244,6 +233,58 @@ impl Resized {
             }
         }
         area(&columns, &rows)
+    }
+
+    /// Of a picture that keeps its size: each neighbour, across and down, counts a sixteenth against a dot. All four bytes of
+    /// it are calculated at once, in an eighth of the time that `redraw` needs.
+    #[cfg(any(test, target_os = "macos"))]
+    fn sharpen(&mut self, old: &[u32], what: Area) -> Area {
+        /// One in each quarter.
+        const ONES: u64 = 0x0001_0001_0001_0001;
+        /// So much more is each quarter at first, so that none is ever below zero.
+        const MORE: u64 = 72;
+        let (width, height) = self.from;
+        let area = what.within(-1).and(Area {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        });
+        if what.is_empty() || area.is_empty() {
+            return Area::default();
+        }
+        // Three rows, with one more dot at each end. Beyond the edge it goes on as at the edge.
+        let mut rows = [(); 3].map(|()| vec![0; area.width as usize + 2]);
+        let fill = |to: &mut [u64], y: i32| {
+            let row = &old[(y.clamp(0, height - 1) * width) as usize..][..width as usize];
+            for (x, to) in (area.x - 1..).zip(to) {
+                let dot = u64::from(row[x.clamp(0, width - 1) as usize]);
+                let dot = (dot | dot << 16) & 0x0000_ffff_0000_ffff;
+                *to = (dot | dot << 8) & (0xff * ONES);
+            }
+        };
+        fill(&mut rows[1], area.y - 1);
+        fill(&mut rows[2], area.y);
+        for y in area.y..area.y + area.height {
+            rows.rotate_left(1);
+            fill(&mut rows[2], y + 1);
+            let [above, row, below] = rows.each_ref().map(|row| row.windows(3));
+            let new = &mut self.picture.pixels[(y * width + area.x) as usize..];
+            for (new, ((above, row), below)) in new.iter_mut().zip(above.zip(row).zip(below)) {
+                let beside = above[1] + row[0] + row[2] + below[1];
+                let corners = above[0] + above[2] + below[0] + below[2];
+                // 18 * 18, -18 and 1 of 256. What the dot has once is added at the end, so that a quarter has room for all.
+                let sum = 68 * row[1] + corners + (MORE * 256 + 128) * ONES - 18 * beside;
+                let sum = ((sum >> 8) & (0xff * ONES)) + row[1];
+                // The highest bit says that it is not below zero, and the ninth that it is more than a byte.
+                let sum = sum + (0x8000 - MORE) * ONES;
+                let sum = sum & (((sum >> 15) & ONES) * 0x7fff);
+                let sum = (sum | (((sum >> 8) & ONES) * 0xff)) & (0xff * ONES);
+                let sum = (sum | sum >> 8) & 0x0000_ffff_0000_ffff;
+                *new = (sum | sum >> 16) as u32;
+            }
+        }
+        area
     }
 }
 
@@ -358,10 +399,7 @@ impl Fit {
         if has != wanted.map(|to| (from, to)) {
             // The old one goes first, so that there are never two.
             self.fitted = None;
-            self.fitted = wanted.map(|to| {
-                let weight = if to == from { sharper } else { cubic };
-                Resized::with(from, to, picture.scale, weight)
-            });
+            self.fitted = wanted.map(|to| Resized::new(from, to, picture.scale));
             self.is_new = true;
             self.rough = None;
         }
@@ -393,6 +431,12 @@ impl Fit {
                     self.rough = Some(self.rough.map_or(*area, |rough| rough.around(*area)));
                     fitted.redraw_quickly(&picture.pixels, *area)
                 } else {
+                    // One that keeps its size is here only for the system.
+                    #[cfg(any(test, target_os = "macos"))]
+                    if wanted == Some(from) {
+                        *area = fitted.sharpen(&picture.pixels, *area);
+                        continue;
+                    }
                     fitted.redraw(&picture.pixels, *area)
                 };
             }
@@ -619,6 +663,47 @@ mod tests {
         };
         new.redraw(&old.pixels, all);
         new.picture.pixels
+    }
+
+    /// The quick sums are those of the weights, also at each edge and for each colour.
+    #[test]
+    fn sharper_is_a_sixteenth_of_each_neighbour() {
+        let (width, height) = (70, 40);
+        let mut old = picture(70, 40, 5).pixels;
+        for (n, dot) in old.iter_mut().enumerate() {
+            // Also the darkest beside the brightest.
+            let at = [0, 0xffff_ffff, *dot, 0x00ff_00ff];
+            *dot = at[(n / 3 + n / 70) % 4];
+        }
+        let mut new = Resized::new((width, height), (width, height), 120);
+        let what = Area {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        assert_eq!(new.sharpen(&old, what), what);
+        for (n, is) in new.picture.pixels.iter().enumerate() {
+            let (x, y) = (n as i32 % width, n as i32 / width);
+            let should = [0, 8, 16, 24].map(|byte| {
+                let near = (-1..=1).flat_map(|down| (-1..=1).map(move |across| (across, down)));
+                let sum = near.map(|(across, down)| {
+                    let (x, y) = (x + across, y + down);
+                    let place = y.clamp(0, height - 1) * width + x.clamp(0, width - 1);
+                    let weight = |far: i32| if far == 0 { 18 } else { -1 };
+                    weight(across) * weight(down) * (old[place as usize] >> byte & 0xff) as i32
+                });
+                ((sum.sum::<i32>() + 128) >> 8).clamp(0, 255) as u8
+            });
+            assert_eq!(is.to_le_bytes(), should, "{x}, {y}");
+        }
+    }
+
+    /// A word or a pointer that keeps its size keeps its dots, too.
+    #[test]
+    fn what_keeps_its_size_is_not_sharper() {
+        let old = picture(70, 40, 5).pixels;
+        assert!(resized(&old, (70, 40), (70, 40)) == old);
     }
 
     /// Where the system makes it larger, a little sharper before that comes near to our own weights.
