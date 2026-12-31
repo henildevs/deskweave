@@ -401,6 +401,31 @@ fn each_screen_fills_the_view() {
     }
 }
 
+/// Where the system makes the picture larger, it would do so with the sentence on a card, too.
+#[test]
+fn under_a_card_the_view_makes_it_larger_itself() {
+    let (mut app, _said) = app();
+    let now = Instant::now();
+    app.can_stretch = true;
+    app.resize(PhysicalSize::new(1000, 648));
+    let mut other = Other {
+        size: (500, 300),
+        bytes: vec![9; 500 * 300 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    other.sends(now, &mut app);
+    for (is_quiet, width) in [(false, 500), (true, 1000), (false, 500)] {
+        app.hear(News::Quiet(is_quiet), now);
+        let (_, is_all) = app.step(&|| now).expect("it looks different");
+        assert!(is_all);
+        assert_eq!(app.fit.needs_the_system(), !is_quiet);
+        let fitted = app.fit.shown(app.decoder.picture().expect("one"));
+        assert_eq!(fitted.width, width);
+        app.has_shown(is_all, now);
+    }
+}
+
 /// On Wayland: the desktop does not answer, and then it does.
 #[test]
 fn a_view_without_an_answer_says_that_nobody_sees_it() {
