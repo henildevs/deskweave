@@ -65,7 +65,7 @@ exec Hyprland -c "$XDG_RUNTIME_DIR/hyprland.lua"
 X
 chmod 755 /usr/local/bin/sway
 
-# It keeps `wlr-randr` waiting for ever when the display is one that it has made up, so it is told in its own words.
+# A made-up display is set with `hyprctl` here, so this stands in for `wlr-randr`.
 cat > /usr/local/bin/wlr-randr <<'X'
 #!/usr/bin/env bash
 # wlr-randr --output <name> <options>
