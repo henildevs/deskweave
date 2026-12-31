@@ -150,8 +150,8 @@ pub fn sent(to: &str, dropped: &Dropped) -> (String, String) {
         _ => WRONG,
     };
     let title = match dropped.files {
-        1 if error.why == Some("unanswered") => format!("Not sure if {all} arrived"),
-        _ if error.why == Some("unanswered") => format!("Not sure if all {all} arrived"),
+        1 if dropped.is_unsure => format!("Not sure if {all} arrived"),
+        _ if dropped.is_unsure => format!("Not sure if all {all} arrived"),
         files if files == 1 || dropped.done == 0 => none(files, &all, false),
         _ if dropped.is_confirmed => format!("{} of {all} arrived", dropped.done),
         _ => format!("Not all of the {all} were sent"),
@@ -240,6 +240,7 @@ pub mod tests {
             paths: (0..done).map(path).collect(),
             folders: 0,
             is_confirmed: false,
+            is_unsure: false,
         }
     }
 
@@ -360,12 +361,22 @@ pub mod tests {
             (ours.files, ours.error) = (files, Some(Reason::new("no_answer", "x")));
             assert_eq!(say(&ours), pair(title, &format!("To Studio. {it} {body}")));
         }
-        ours.error = Some(Reason::new("unanswered", "x"));
-        let unsure = "To Studio. The connection broke off before the last answer.";
-        assert_eq!(say(&ours), pair("Not sure if all 3 files arrived", unsure));
-        ours.files = 1;
-        assert_eq!(say(&ours), pair("Not sure if 1 file arrived", unsure));
-        ours.files = 3;
+        ours.is_unsure = true;
+        for (why, body) in [
+            (
+                "unanswered",
+                "The connection broke off before the last answer.",
+            ),
+            ("stayed_away", "It did not come back."),
+        ] {
+            ours.error = Some(Reason::new(why, "x"));
+            let body = format!("To Studio. {body}");
+            assert_eq!(say(&ours), pair("Not sure if all 3 files arrived", &body));
+            ours.files = 1;
+            assert_eq!(say(&ours), pair("Not sure if 1 file arrived", &body));
+            ours.files = 3;
+        }
+        ours.is_unsure = false;
         // Nothing of it went: it was refused.
         ours.done = 0;
         for (why, body) in [

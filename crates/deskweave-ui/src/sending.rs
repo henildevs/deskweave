@@ -259,8 +259,8 @@ mod tests {
         // But not that it was too late: it may have gone to the wrong computer.
         for stopped_here in [true, false] {
             desk.sent = vec![sent(7, stopped_here)];
-            let late =
-                json!({ "id": 7, "state": "cancelled", "why": "unanswered", "filesDone": 0 });
+            let late = json!({ "id": 7, "state": "cancelled", "why": "unanswered", "filesDone": 0,
+                    "unsure": true });
             desk.hears("files", json!({ "transfers": [late] }));
             assert_eq!(desk.bar.take().expect("it says so").text, w::STOPPED_LATE);
             assert_eq!(desk.known().rest[0].how, w::may_be_missing(1));
@@ -692,7 +692,13 @@ mod tests {
 
     #[test]
     fn the_rest_can_be_sent_once() {
-        for ending in ["cancelled", "failed", "unanswered", "the daemon is gone"] {
+        for (ending, unsure) in [
+            ("cancelled", false),
+            ("cancelled", true),
+            ("failed", false),
+            ("failed", true),
+            ("the daemon is gone", true),
+        ] {
             let mut desk = beside_with_files();
             desk.open = Open::Device("b".into());
             desk.sent = vec![Sent {
@@ -704,17 +710,21 @@ mod tests {
                 stopped: false,
                 unsure: false,
             }];
-            let (state, line) = match ending {
-                "unanswered" => ("failed", w::may_be_missing(2)),
-                _ => (ending, w::not_sent(2)),
+            let line = match unsure {
+                true => w::may_be_missing(2),
+                false => w::not_sent(2),
             };
+            let is_gone = ending == "the daemon is gone";
+            let state = if is_gone { "running" } else { ending };
             let files = json!({ "transfers": [
-                { "id": 7, "state": state, "why": ending, "filesDone": 1 }
+                { "id": 7, "state": state, "why": "x", "filesDone": 1, "unsure": unsure && !is_gone }
             ] });
             desk.hears("files", files);
-            if desk.sent[0].number.is_some() {
-                let transfer = desk.all["files"]["transfers"][0].clone();
-                desk.sent = vec![desk.sent.remove(0).rest(&transfer).expect("two are left")];
+            if is_gone {
+                // What was known last can be old. That it goes a second time changes nothing.
+                desk.lose(Away::Stopped);
+                desk.lose(Away::Starting);
+                desk.away = None;
             }
             let part = seen(&desk);
             assert_eq!(part.files.len(), 2);

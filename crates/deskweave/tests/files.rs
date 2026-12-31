@@ -5067,6 +5067,7 @@ fn the_rest_is_sent_after_a_break() {
         (&json!(3), &json!(true), &Value::Null)
     );
     assert_eq!(done["bytesDone"], done["bytes"], "nothing counts twice");
+    assert_eq!(done["unsure"], false);
 }
 
 #[test]
@@ -5150,6 +5151,7 @@ fn a_job_that_was_stopped_there_ends() {
         (&failed["why"], &failed["filesDone"]),
         (&json!("stopped_there"), &json!(1))
     );
+    assert_eq!(failed["unsure"], false, "only a part of the second left");
     let count = other.shares().len();
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(other.shares().len(), count, "no question any more");
@@ -5479,7 +5481,81 @@ fn a_device_that_breaks_off_again_and_again_gets_nothing_more() {
         assert!(is_over || asked.elapsed() > Duration::from_millis(1500));
     }
     assert_eq!(count, 10);
-    assert_eq!(computer.transfer(id)["why"], "breaks_off");
+    let failed = computer.transfer(id);
+    assert_eq!(
+        (&failed["why"], &failed["unsure"]),
+        (&json!("breaks_off"), &json!(false))
+    );
+}
+
+/// It had left as a whole, but the device has asked for it once more.
+#[test]
+fn a_file_that_begins_again_is_surely_not_there() {
+    let computer = Computer::sending(&[SHORT_PAUSE]);
+    let other = computer.one_that_asks(0);
+    let id = computer.send(&other.peer.id, &three_files(&computer)[..1]);
+    let mut stream = other.fetch(&other.share_number(0));
+    stream.0.read_to_end(&mut Vec::new()).expect("the end");
+    drop(stream);
+    let mut stream = other.says(&other.question(0), 1);
+    stream.read(1);
+    drop(stream);
+    let _stream = other.says(&other.question(1), 2);
+    computer.wait_for_failure(id);
+    assert_eq!(computer.transfer(id)["unsure"], false);
+}
+
+/// All of it has left, nobody said that it is saved, and then the job ends for one of these reasons.
+#[test]
+fn who_sends_hears_that_one_more_may_be_there() {
+    let limit = ("DESKWEAVE_FILES_REST_WAIT_MS", "1500");
+    for end in ["stopped_there", "stayed_away", "breaks_off", "changed"] {
+        for is_folder in [false, true] {
+            let limits = [SHORT_PAUSE, limit];
+            let waits = usize::from(end == "stayed_away");
+            let computer = Computer::sending(&limits[..=waits]);
+            let mut other = computer.one_that_asks(0);
+            let path = match is_folder {
+                true => computer.folder("photos", 2),
+                false => computer.file("a", b"1"),
+            };
+            let id = computer.send(&other.peer.id, &[&path]);
+            let takes_all = |mut stream: Incoming| {
+                let ended = stream.0.read_to_end(&mut Vec::new());
+                ended.expect("the end");
+                stream
+            };
+            let stream = takes_all(other.fetch(&other.share_number(0)));
+            if ["stayed_away", "changed"].contains(&end) {
+                other.hang_up();
+            }
+            drop(stream);
+            match end {
+                "stopped_there" => drop(other.says(&other.question(0), 2)),
+                "breaks_off" => {
+                    for n in 0..10 {
+                        drop(takes_all(other.says(&other.question(n), 1)));
+                    }
+                }
+                "changed" => {
+                    wait_until("it waits", || computer.transfer(id)["why"] == "away");
+                    let changed = Path::new(&path);
+                    let one_more = changed.join("one more");
+                    let changed = if is_folder { &one_more } else { changed };
+                    fs::write(changed, b"something else").expect("write");
+                    other.peer.connect_again(&computer.daemon);
+                }
+                _ => {}
+            }
+            computer.wait_for_failure(id);
+            let failed = computer.transfer(id);
+            assert_eq!(
+                (&failed["why"], &failed["filesDone"], &failed["unsure"]),
+                (&json!(end), &json!(0), &json!(true)),
+                "{is_folder}"
+            );
+        }
+    }
 }
 
 /// How a sender ends the connection after the last byte.

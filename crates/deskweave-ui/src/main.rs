@@ -205,7 +205,7 @@ impl Sent {
         let there = transfer["filesDone"].as_u64().unwrap_or(0) as usize;
         self.files.drain(..there.min(self.files.len()));
         self.number = None;
-        self.unsure = transfer["why"] == "unanswered";
+        self.unsure = transfer["unsure"] == true;
         (!self.files.is_empty()).then_some(self)
     }
 }
@@ -577,10 +577,17 @@ impl Desk {
     /// Without Deskweave this window knows nothing of the others any more.
     fn lose(&mut self, away: Away) {
         for sent in std::mem::take(&mut self.sent) {
-            let number = sent.number.as_ref();
-            let transfer = number.and_then(|n| answers::transfer_of(&self.all, n));
+            let Some(number) = &sent.number else {
+                self.sent.push(sent); // it had ended before
+                continue;
+            };
+            let transfer = answers::transfer_of(&self.all, number);
             let rest = sent.rest(transfer.unwrap_or(&Value::Null));
-            self.sent.extend(rest);
+            // Since that answer one more may have arrived.
+            self.sent.extend(rest.map(|rest| Sent {
+                unsure: true,
+                ..rest
+            }));
         }
         if away != Away::Starting {
             self.opens = false;

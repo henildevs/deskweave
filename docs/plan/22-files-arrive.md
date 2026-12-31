@@ -102,6 +102,9 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 - The receiver says that the rest may come only if the sender lists `deskweave.files.rest` and nobody stopped it. From others it says what it says today. `files` tells programs so with `restMayCome`.
 - `deskweave files` shows `arrived`, `sent` and `waits for the device`. The answer of `files` gets `confirmed`; a job that waits for the device has the state `waiting`, as
   one that waits its turn, and the `why` `away`.
+- `unsure` in the answer of `files`: all of a file has left, and nobody has said whether it is there. It stays when the job ends without that word, also after
+  a "no", as that can mean that Weave was started again there. The app and the pop-up say then that something may be missing, and not that it was not sent.
+  The app says the same when Weave ends here while files go: what it knew last can be old.
 
 ## If the other computer is hostile
 
