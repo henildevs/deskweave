@@ -462,7 +462,7 @@ async fn serve(
         tray: crate::tray::Tray::default(),
         features,
         changing: tokio::sync::Mutex::new(()),
-        unpausing: Cell::default(),
+        pauses: Cell::default(),
         watchers: Rc::default(),
         window: RefCell::default(),
         applied,
