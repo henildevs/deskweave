@@ -468,7 +468,7 @@ again close above it. The memory and the work at rest stay as they were, and so 
 
 **Raised once more on 1 January 2027, for the app on Linux:** from 9,138,176 to 9,150,464 bytes. That who was left out can be brought back made it
 9,136,304 bytes, and the note about a computer that ended the pair makes it 9,141,552. The limit is about 9 KB above that. The memory and the work at rest keep
-their limits.
+their limits. On Windows it goes from 5,424,128 to 5,429,248 bytes, so the limit there goes from 5,427,200 to 5,437,440.
 
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 
