@@ -219,6 +219,8 @@ pub const NAMES: &[&str] = &[
     "open-1",
     "open-2",
     "open-3",
+    "open-left",
+    "open-left-4",
     "open-old",
     "open-updated",
     "open-off",

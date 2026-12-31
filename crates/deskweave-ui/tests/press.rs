@@ -111,6 +111,18 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("open-1", &[]),
     ("open-2", &[("It is open there", "Walk nothing")]),
     ("open-3", &[("Back", "Walk back")]),
+    ("open-left", &[("Show MacBook again", "Walk again mac")]),
+    (
+        "open-left-4",
+        &[
+            ("Show MacBook again", "Walk again 0"),
+            ("Show MacBook again", "Walk again 1"),
+            ("Show MacBook again", "Walk again 2"),
+            ("Show MacBook again", "Walk again 3"),
+            ("It is open there", "Walk nothing"),
+            ("Back", "Walk back"),
+        ],
+    ),
     ("open-old", &[("Start again", "Resume ")]),
     ("open-updated", &[]),
     ("open-off", &[("Turn on again", "Resume ")]),

@@ -1060,6 +1060,28 @@ fn one_again() {
                 until("it is open", |d| step(d) == Some(Step::Open));
                 sleep(Duration::from_secs(2));
                 assert!(look(|d| step(d) == Some(Step::Open)));
+                // It was a mistake: one press brings it back, and so does its address.
+                for how in ["button", "address"] {
+                    if how == "button" {
+                        until("it is left out", |d| page(d).text == w::walk::LEFT_ONE);
+                        go(look(|d| page(d).presses[0].of.to_string()).leak());
+                    } else {
+                        go("nothing");
+                        go("address");
+                        go(look(|d| {
+                            let it = entries(&d.all).find(|it| it["connected"] == true);
+                            let at = answers::text(&it.expect("it is linked")["address"]);
+                            let (ip, _) = at.rsplit_once(':').expect("an address");
+                            format!("call {ip}")
+                        })
+                        .leak());
+                    }
+                    until("it is back", |d| step(d) == Some(Step::Code));
+                    tell(&format!("back by {how}"), "");
+                    wait_for(&format!("seen by {how}"));
+                    go("aside");
+                    until("it is open again", |d| step(d) == Some(Step::Open));
+                }
                 // The page opens anew: only then it begins again.
                 press(Act::Map, "");
                 tell("a while", "");
@@ -1202,6 +1224,12 @@ fn other() {
                 if time == "fourth" {
                     until("put aside there", |d| step(d) == Some(Step::Gone));
                     tell("put aside", "");
+                    for how in ["button", "address"] {
+                        wait_for(&format!("back by {how}"));
+                        until("wanted again there", |d| step(d) == Some(Step::Code));
+                        tell(&format!("seen by {how}"), "");
+                        until("put aside once more", |d| step(d) == Some(Step::Gone));
+                    }
                     wait_for("a while");
                     assert!(look(|d| step(d) == Some(Step::Gone)), "not by itself");
                     tell("still aside", "");
