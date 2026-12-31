@@ -35,7 +35,7 @@ mod windows_shell;
 use answers::{TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
 use deskweave_ui::{App, Do, Look, end_typing, show};
-use deskweave_ui::{state::*, window, words as w};
+use deskweave_ui::{loads, state::*, window, words as w};
 use dropping::hear_drag;
 use early::{Sent, why_files};
 use known::bar;
@@ -65,6 +65,8 @@ const LINK_AGAIN: Duration = Duration::from_secs(3);
 
 /// How long a word stands there, and one about something that went wrong.
 const SAID: Duration = Duration::from_secs(10);
+/// Files that take less are told only when they are there.
+const SHOWS: Duration = Duration::from_millis(300);
 const WARNED: Duration = Duration::from_secs(30);
 /// So long what has come stands where its progress was.
 const ARRIVED: Duration = Duration::from_secs(10);
@@ -143,6 +145,8 @@ struct Desk {
     asks_again: bool,
     /// The transfer that runs, when we first saw it, and how much of it was there then.
     speed: Option<(u64, Instant, f64)>,
+    /// Since when files are on their way.
+    loads: Option<Instant>,
     /// What this window sends.
     sent: Vec<Sent>,
     /// Files hang over the window.
@@ -269,6 +273,7 @@ fn open() -> Result<App, slint::PlatformError> {
     let is_first = std::cell::Cell::new(true);
     #[cfg(windows)]
     let scaled = app.as_weak();
+    let seen = app.as_weak();
     app.window().on_winit_window_event(move |_, event| {
         // From now on it has a connection to the desktop.
         #[cfg(target_os = "linux")]
@@ -306,6 +311,11 @@ fn open() -> Result<App, slint::PlatformError> {
                 }
                 desk.look_for_line_again();
             }),
+            WindowEvent::Occluded(is_covered) => {
+                if let Some(app) = seen.upgrade() {
+                    loads::cover(&app, *is_covered);
+                }
+            }
             #[cfg(windows)]
             WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(scaled.clone()),
             _ => {}
@@ -482,6 +492,7 @@ impl Desk {
             turned: Instant::now(),
             asks_again: false,
             speed: None,
+            loads: None,
             sent: Vec::new(),
             drags: false,
             looks: 0,
@@ -675,6 +686,12 @@ impl Desk {
             let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
+        let is_loading = answers::transfer(&self.all).is_some();
+        if is_loading && self.loads.is_none() {
+            later(SHOWS, |_| ());
+            self.ask_calm();
+        }
+        self.loads = is_loading.then(|| self.loads.unwrap_or_else(Instant::now));
         self.sending();
         // What waits a moment longer is said.
         if answers::list(&self.all["files"]["transfers"]).any(early::may_begin) {

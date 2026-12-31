@@ -434,6 +434,7 @@ mod tests {
     }
     fn hear(desk: &mut Desk, jobs: &[&Value]) {
         desk.hears("files", json!({ "transfers": jobs }));
+        desk.loads = desk.loads.map(|since| since - SHOWS);
         desk.follow();
     }
     fn connected(desk: &mut Desk, device: usize, on: bool) {
@@ -444,15 +445,16 @@ mod tests {
         let view = view(&desk.known(), &Open::Map);
         let it = view.devices.iter().chain(&view.shelf).find(|d| d.id == id);
         let it = it.expect("shown");
-        let sign = match (it.moving, it.ended) {
+        let moves = ["send", "receive"].contains(&&*it.sign);
+        let sign = match (moves, it.ended) {
             (true, _) => "moves",
             (_, true) => "cross",
             _ if it.there => "tick",
             _ if it.sign.is_empty() && it.gone => "no connection",
             _ => &it.sign,
         };
-        [&it.line, &it.more, sign, &it.press.text]
-            .map(|text| text.replace(['\u{2068}', '\u{2069}'], ""))
+        let button = if moves { "" } else { &it.press.text };
+        [&it.line, &it.more, sign, button].map(|text| text.replace(['\u{2068}', '\u{2069}'], ""))
     }
     /// What was told for a moment is over.
     fn moment_over(desk: &mut Desk) {

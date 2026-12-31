@@ -268,11 +268,14 @@ mod tests {
         };
         let hear = |all: &[&Value]| {
             let files = json!({ "transfers": all });
-            with(|desk| desk.hears("files", files));
+            with(|desk| {
+                desk.hears("files", files);
+                desk.loads = desk.loads.map(|since| since - SHOWS);
+            });
             let view = view(&ask(Desk::known), &Open::Map);
             let mut all = view.devices.iter().chain(&view.shelf);
             let it = all.find(|d| d.id == "b").expect("shown");
-            (it.moving, it.line.to_string())
+            (it.sign == "send", it.line.to_string())
         };
         let says = |text: &str| (false, text.to_owned());
         let old = file(1, "done", 9, false);

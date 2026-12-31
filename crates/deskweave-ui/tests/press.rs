@@ -2543,6 +2543,69 @@ fn how_things_are_is_said() {
     }
 }
 
+/// The edge follows in small steps, and nothing runs when there is none to draw.
+#[test]
+fn the_edge_follows_the_files() {
+    let (mut known, open) = made_up::situation("map-sending").unwrap();
+    let c = open_this("map-sending", &known, &open, Theme::Light, (1060, 640));
+    let now = || c.app.global::<deskweave_ui::Now>().get_part();
+    let mut sent = |part: f32| {
+        known.sending = Some(made_up::sending(part));
+        show(&c.app, view(&known, &open));
+    };
+    let near = |part: f32| (now() - part).abs() < 0.01;
+    // How often it moves in three seconds, looked at every 20 ms.
+    let steps = || {
+        let mut all = vec![now()];
+        for _ in 0..150 {
+            mock_elapsed_time(Duration::from_millis(20));
+            all.push(now());
+        }
+        assert!(all.is_sorted(), "{all:?}");
+        all.dedup();
+        all.len() - 1
+    };
+    assert!(near(0.4), "it is there at once");
+    sent(0.6);
+    assert!(near(0.4), "not in one step");
+    let count = steps();
+    assert!((5..=20).contains(&count) && near(0.6), "{count} {}", now());
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    sent(0.601);
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    sent(0.1);
+    assert!(near(0.1), "others go");
+
+    // Nobody can see it. Then it is where it should be.
+    deskweave_ui::loads::cover(&c.app, true);
+    sent(0.5);
+    assert_eq!(steps(), 0);
+    deskweave_ui::loads::cover(&c.app, false);
+    assert!(near(0.5) && steps() == 0);
+    sent(0.7);
+    mock_elapsed_time(Duration::from_millis(100));
+    deskweave_ui::loads::cover(&c.app, true);
+    assert_eq!(steps(), 0);
+    deskweave_ui::loads::cover(&c.app, false);
+    assert!(near(0.7));
+
+    // A switch that works moves by itself, so this does not.
+    let (mut known, open) = made_up::situation("working").unwrap();
+    let mut both = |part| {
+        known.sending = Some(made_up::sending(part));
+        show(&c.app, view(&known, &open));
+    };
+    both(0.8);
+    assert!(near(0.8) && steps() == 0);
+
+    // The system wants that nothing moves: ten times in all.
+    c.app.global::<deskweave_ui::Loom>().set_calm(true);
+    for (part, is) in [(0.85, 0.8), (0.89, 0.8), (0.91, 0.9), (1.0, 1.0)] {
+        sent(part);
+        assert!(near(is) && steps() == 0, "{part}: {}", now());
+    }
+}
+
 #[test]
 fn how_much_is_sent_is_drawn() {
     let (known, open) = made_up::situation("sending").unwrap();
@@ -2552,18 +2615,19 @@ fn how_much_is_sent_is_drawn() {
         let mut known = known.clone();
         known.sending = Some(made_up::sending(part));
         show(&c.app, view(&known, &open));
+        (0..30).for_each(|_| mock_elapsed_time(Duration::from_millis(100)));
         c.draw()
     };
-    let white = |p: &Picture| {
-        let across = |y| (screen.x as u16..screen.right as u16).map(move |x| (f32::from(x), y));
-        let all = (screen.y as u16..screen.bottom as u16).flat_map(|y| across(f32::from(y)));
-        all.filter(|&(x, y)| p.at(x, y) == [255; 3]).count() as f32
-    };
     let [none, some, more] = [0.0, 0.25, 0.75].map(sent);
-    let (some_white, more_white) = (white(&some) - white(&none), white(&more) - white(&none));
-    assert!(some_white > 40.0, "on the map: {some_white}");
-    let times = more_white / some_white;
-    assert!((2.5..3.5).contains(&times), "on the map: {times}");
+    let y = screen.y + 12.0; // above the arrow
+    let light = |p: &Picture| {
+        let across = (screen.x as u16..screen.right as u16).map(f32::from);
+        across.filter(|&x| p.at(x, y) != none.at(x, y)).count() as f32
+    };
+    for (picture, part) in [(&some, 0.25), (&more, 0.75)] {
+        let (is, should) = (light(picture), part * (screen.right - screen.x - 4.0));
+        assert!((is - should).abs() < 3.0, "on the map: {is} of {should}");
+    }
     let file = Rect::of(&c.any("FileView")[0]);
     let y = file.y + 4.0; // above its name
     let filled = (file.x as u16..file.right as u16)

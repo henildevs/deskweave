@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 slint::include_modules!();
 pub mod letters;
+pub mod loads;
 mod loom;
 #[cfg(test)]
 #[path = "../../deskweave-core/src/name_test.rs"]
@@ -230,7 +231,10 @@ pub fn show(app: &App, mut view: state::View) {
     drag.set_over(view.drag.is_some());
     drag.set_other(view.drag.unwrap_or_default().into());
     let now = app.global::<Now>();
-    now.set_part(view.sent);
+    // Never two that move.
+    let works = |l: &Line| matches!(l.state, Switch::Working | Switch::Stopping);
+    let alone = view.page != Page::Pair && !view.right.lines.iter().any(works);
+    loads::go(app, view.sent, alone);
     now.set_left(view.remains.into());
     let marks = std::mem::take(&mut view.scene.marks);
     now.set_marks(filled(now.get_marks(), marks));

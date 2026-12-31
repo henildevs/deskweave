@@ -465,6 +465,20 @@ impl Desk {
         }
     }
 
+    /// Whether the system wants that nothing moves.
+    pub(super) fn ask_calm(&self) {
+        if self.app.upgrade().is_none() {
+            return;
+        }
+        chooser::is_calm(|calm| {
+            in_window(move |desk| {
+                if let Some(app) = desk.app.upgrade() {
+                    app.global::<deskweave_ui::Loom>().set_calm(calm);
+                }
+            });
+        });
+    }
+
     /// Something else was opened.
     pub(super) fn entered(&mut self, was: &Open) {
         self.hide();
@@ -476,14 +490,8 @@ impl Desk {
             self.undo = None;
         }
         let is_new = matches!(self.open, Open::Pair(_)) && !matches!(was, Open::Pair(_));
-        if is_new && self.app.upgrade().is_some() {
-            chooser::is_calm(|calm| {
-                in_window(move |desk| {
-                    if let Some(app) = desk.app.upgrade() {
-                        app.global::<deskweave_ui::Loom>().set_calm(calm);
-                    }
-                });
-            });
+        if is_new {
+            self.ask_calm();
         }
         match self.open {
             Open::Pair(Step::Open) => {
