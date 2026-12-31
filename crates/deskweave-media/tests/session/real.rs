@@ -25,13 +25,18 @@ const RIGHT: u32 = 0xff53;
 const STEP: i16 = 60;
 
 async fn seen_from(shown: &str, desk: &Desk) -> (End, End) {
+    let (mut show, mut view) = begun(shown, desk).await;
+    are_connected(&mut show, &mut view).await;
+    (show, view)
+}
+
+async fn begun(shown: &str, desk: &Desk) -> (End, End) {
     desk.manage();
     let mut show = End::begin(Role::Show, "", None, Some(shown), 1.0, json!({})).await;
     let view = End::begin(Role::View, "", None, Some(&desk.name), 1.0, json!(blocks()));
     let mut view = view.await;
     let port = view.port;
     introduce(&mut show, &mut view, port).await;
-    are_connected(&mut show, &mut view).await;
     (show, view)
 }
 
@@ -234,12 +239,7 @@ async fn who_looks_goes_from_one_screen_to_the_next() {
     display(&shown, "third", Some((1000, 600, 500, colours[2])));
     display(&shown, "first", Some((0, 500, 400, colours[0])));
     display(&shown, "second", Some((500, 500, 400, colours[1])));
-    desk.manage();
-    let mut show = End::begin(Role::Show, "", None, Some(&shown.name), 1.0, json!({})).await;
-    let words = json!(blocks());
-    let mut view = End::begin(Role::View, "", None, Some(&desk.name), 1.0, words).await;
-    let port = view.port;
-    introduce(&mut show, &mut view, port).await;
+    let (mut show, mut view) = begun(&shown.name, &desk).await;
     let said = [
         FromMedia::Connected,
         FromMedia::Screens { of: 3 },
@@ -273,6 +273,16 @@ async fn who_looks_goes_from_one_screen_to_the_next() {
     assert_eq!(view.ends().await, "display_gone");
 }
 
+/// Which marks of the bar are full, counted from 0, where so many screens are to choose from.
+fn full_marks(look: &Look, of: i16, scale: i16) -> Vec<i16> {
+    // From the right: "Close", the one for full screen, and the one with the marks.
+    let right = 8 + super::wide("close") as i16 + 28 + 12 + 46 + 12;
+    let left = look.width as i16 - (right + 44 + 18 * (of - 1)) * scale;
+    let ground = look.at(left + 8 * scale, 14 * scale);
+    let is = |n: &i16| look.at(left + (22 + 18 * n) * scale, 24 * scale - 2) != ground;
+    (0..of).filter(is).collect()
+}
+
 /// With the most screens there can be, tall and flat ones among them, and also where all is twice as large.
 #[tokio::test]
 async fn nine_screens_are_chosen_with_the_mouse() {
@@ -293,17 +303,11 @@ async fn nine_screens_are_chosen_with_the_mouse() {
         let mut view = End::begin(Role::View, "", None, Some(&desk.name), 1.0, words).await;
         let port = view.port;
         introduce(&mut show, &mut view, port).await;
-        // From the right: "Close", the one for full screen, and the one with the marks.
+        // From the right, as in `full_marks`.
         let full = 8 + super::wide("close") as i16 + 28 + 12 + 23;
         let marks = full + 23 + 12 + 94;
         let at = |look: &Look, from_right: i16| look.width as i16 - from_right * scale;
-        // Those that are full.
-        let mark = |look: &Look| -> Vec<i16> {
-            let left = at(look, marks + 94);
-            let ground = look.at(left + 8 * scale, 14 * scale);
-            let is = |n: &i16| look.at(left + (22 + 18 * n) * scale, 24 * scale - 2) != ground;
-            (0..9).filter(is).collect()
-        };
+        let mark = |look: &Look| full_marks(look, 9, scale);
         let limit = 10 * SECOND;
         let first = desk.shows("the first one", limit, |look| {
             look.has_no_card() && mark(look) == [0]
@@ -343,6 +347,10 @@ impl Drop for Sway {
 
 impl Sway {
     async fn new() -> Self {
+        Self::with(1).await
+    }
+
+    async fn with(displays: usize) -> Self {
         let folder = tempfile::tempdir().expect("a folder");
         let only_ours = fs::Permissions::from_mode(0o700);
         fs::set_permissions(folder.path(), only_ours).expect("only ours");
@@ -360,6 +368,7 @@ impl Sway {
             .env("WLR_BACKENDS", "headless")
             .env("WLR_RENDERER", "pixman")
             .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env("WLR_HEADLESS_OUTPUTS", displays.to_string())
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY")
             .stdout(Stdio::null())
@@ -430,6 +439,49 @@ async fn a_display_of_sway_that_is_off_has_a_card_until_it_is_on() {
     }
     view.tell(&ToMedia::Stop).await;
     view.is_gone_within(SECOND).await;
+}
+
+/// The second and the third are dark: then there is no picture that could say which one it is.
+#[tokio::test]
+async fn who_looks_goes_from_one_display_of_sway_to_the_next() {
+    if !has(
+        "wayland",
+        "who_looks_goes_from_one_display_of_sway_to_the_next",
+    ) {
+        return;
+    }
+    let (sway, desk) = (Sway::with(3).await, Desk::new());
+    // A new sway puts them in another order.
+    for (name, x) in [
+        ("HEADLESS-2", "4000"),
+        ("HEADLESS-3", "8000"),
+        ("HEADLESS-1", "0"),
+    ] {
+        assert!(sway.says(&["output", name, "pos", x, "0"]));
+    }
+    for name in ["HEADLESS-2", "HEADLESS-3"] {
+        assert!(sway.says(&["output", name, "power", "off"]));
+    }
+    let shown = sway.socket("wayland-").expect("it is there");
+    let shown = shown.to_str().expect("a plain name");
+    let (mut show, _view) = begun(shown, &desk).await;
+    assert_eq!(show.hear().await, FromMedia::Connected);
+    assert_eq!(show.hear().await, FromMedia::Screens { of: 3 });
+    let limit = 10 * SECOND;
+    let is_light = |look: &Look| look.has_no_card() && full_marks(look, 3, 1) == [0];
+    desk.shows("the first", limit, is_light).await;
+    desk.key(TAB);
+    for round in 0..2 {
+        for n in [1, 2] {
+            desk.key(ENTER);
+            let is_dark =
+                |look: &Look| look.has_card("screen_off") && full_marks(look, 3, 1) == [n];
+            desk.shows(&format!("dark, {round} {n}"), limit, is_dark)
+                .await;
+        }
+        desk.key(ENTER);
+        desk.shows("the first again", limit, is_light).await;
+    }
 }
 
 /// The view itself on Wayland: on sway stands one of a made-up screen, and the other one shows what is on sway.

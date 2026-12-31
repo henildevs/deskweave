@@ -30,8 +30,12 @@ if [[ $2 == gnome ]]; then
   gdbus wait --system --timeout 20 "$gdm"
   gdbus call --system --dest "$gdm" --object-path /org/gnome/DisplayManager/Manager \
     --method org.freedesktop.DBus.Mock.AddProperty "$gdm.Manager" Version "<'51.0'>"
-  runuser -u tester -- /scripts/gnome-desktop-test.sh /weave
-  exec runuser -u tester -- env TEST=gnome-screen-test.py /scripts/gnome-desktop-test.sh /weave
+  # Both at the same time, each on a GNOME of its own: one after the other they need 6 minutes, most of it waiting.
+  runuser -u tester -- env TEST=gnome-screen-test.py /scripts/gnome-desktop-test.sh /weave 2>&1 | sed -u 's/^/picture: /' &
+  status=0
+  runuser -u tester -- /scripts/gnome-desktop-test.sh /weave || status=$?
+  wait $! || status=$?
+  exit "$status"
 fi
 install sway labwc wlr-randr swaylock wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \
   shadow-utils mesa-dri-drivers xkeyboard-config libxkbcommon-x11 libXcursor libXi

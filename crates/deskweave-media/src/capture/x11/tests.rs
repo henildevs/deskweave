@@ -800,8 +800,17 @@ fn another_screen_is_shown_until_it_is_gone() {
     // It is back, and too large for a picture.
     desk.monitor("middle", false, area(200, 0, 9000, 480), vec![]);
     assert!(!choose(&mut x11, 2));
+    desk.no_monitor("middle");
+    // Or it is partly beside the desk, also only since that is smaller.
+    desk.monitor("middle", false, area(500, 0, 200, 480), vec![]);
+    assert!(!choose(&mut x11, 2));
+    desk.no_monitor("middle");
+    desk.monitor("middle", false, area(500, 0, 140, 480), vec![]);
+    desk.set_mode(Some((600, 480)));
+    assert!(!choose(&mut x11, 2));
+    both.step(&desk, &mut x11);
     // The news of the chosen one are read, and not those of the main one.
-    desk.monitor("right", false, area(400, 0, 240, 300), vec![]);
+    desk.monitor("right", false, area(400, 0, 200, 300), vec![]);
     assert!(choose(&mut x11, 3));
     desk.no_monitor("right");
     desk.fill(desk.root, RED, 0, 0, 5, 5);

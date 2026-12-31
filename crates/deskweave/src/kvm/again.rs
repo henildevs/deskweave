@@ -541,7 +541,6 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::Arc;
 
-    use deskweave_core::screen_line::ANSWERS;
     use serde_json::Value as Json;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
     use tokio::sync::{Semaphore, oneshot};
@@ -552,7 +551,7 @@ mod tests {
     use super::super::late::Reader as _;
     use super::super::receiver::InjectOp;
     use super::super::remote_desktop::owed;
-    use super::super::remote_desktop::tests::{World, serve};
+    use super::super::remote_desktop::tests::{World, asked, serve};
     use super::super::service;
     use super::super::tests::{PEER, Rig};
     use crate::devices::KvmEvent;
@@ -1227,6 +1226,7 @@ mod tests {
                     let again = Rc::clone(&desktop);
                     spawn(async move { again.open(true).await.is_ok() });
                     until("it is asked", || home.asked("Start") == 2).await;
+                    assert_eq!(asked(), 1);
                     if is_taken_away {
                         home.apply(false, false).await;
                     }
@@ -1297,9 +1297,8 @@ mod tests {
             spawn(async move { again.open(true).await.is_ok() });
             // Until then it tried more than once.
             until("a session", || home.asked("CreateSession") == before + 1).await;
-            let begun = Instant::now();
+            assert_eq!(asked(), 0, "it would be waited for");
             let _dir = ends(home, async |_| ()).await;
-            assert!(begun.elapsed() < ANSWERS, "{:?}", begun.elapsed());
             drop(slow);
             sleep(ms(50)).await;
             let world = world.borrow();

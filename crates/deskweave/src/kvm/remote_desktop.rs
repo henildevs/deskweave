@@ -660,6 +660,13 @@ pub(super) mod tests {
         }
     }
 
+    /// So many answers are owed. From now on their time is not over before the test says so, however busy this machine is.
+    pub fn asked() -> usize {
+        let (asked, _) = ASKED.get();
+        ASKED.set((asked, Some(Instant::now() + ms(60_000))));
+        asked
+    }
+
     /// The same desktop for each connection to this bus.
     pub fn serve(path: &Path, world: World) -> Rc<RefCell<World>> {
         let socket = UnixListener::bind(path).expect("socket");

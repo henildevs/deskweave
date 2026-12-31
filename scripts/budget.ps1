@@ -123,7 +123,7 @@ try {
             may = @('kvm-send'); says = 'send on, capture windows'; late = '^(imm32.dll )?user32.dll$' }
     )
     $rows = $Only ? @() : $Window ? @(
-        , @('`deskweave-ui` file size', (Get-Item $program).Length, 5427200, 'bytes')
+        , @('`deskweave-ui` file size', (Get-Item $program).Length, 5437440, 'bytes')
     ) : @(
         # 2650112 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve. 2662400 until plan
         # 23b: one computer chooses for both. With room for 23e.

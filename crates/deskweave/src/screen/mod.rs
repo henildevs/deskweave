@@ -862,7 +862,8 @@ impl Screen {
                 if s.own == own && s.shows && matches!(s.stage, Stage::On { .. } | Stage::Ends) =>
             {
                 // Also if somebody has just stopped it: the picture has left.
-                (self.registry.borrow_mut().trust).looked(&s.device, s.began, None);
+                let (at, name) = (s.began, s.name.as_deref());
+                (self.registry.borrow_mut().trust).looked(&s.device, at, name, None);
                 self.changes.mark(changes::DEVICES);
                 if !s.is_known {
                     state.sign = Some((s.sign(), Instant::now() + SIGN));
@@ -950,7 +951,7 @@ impl Screen {
             // The end is now and not when somebody pressed "Stop": until here a picture could leave.
             let seconds = u32::try_from(s.runs_since.elapsed().as_secs()).ok();
             if s.has_shown {
-                (self.registry.borrow_mut().trust).looked(&s.device, s.began, seconds);
+                (self.registry.borrow_mut().trust).looked(&s.device, s.began, None, seconds);
             }
             self.changes.mark(changes::DEVICES);
             self.let_go();
