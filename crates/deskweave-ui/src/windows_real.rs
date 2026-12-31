@@ -153,21 +153,26 @@ fn the_hand() {
     at_last("it is let go", || look(hand).is_none().then_some(()));
 }
 
-/// Our three buttons: Windows 10 has them, and Windows 11 only here.
-fn the_buttons_of_the_app() {
+/// Or a server of its age. Its taskbar is lower, too.
+fn is_10() -> bool {
     let version = Command::new("cmd").args(["/c", "ver"]).output();
     let version = String::from_utf8(version.expect("it runs").stdout).expect("letters");
     let build = version
         .split('.')
         .nth(2)
         .and_then(|n| n.parse::<u32>().ok());
+    build.expect(&version) < 22_000
+}
+
+/// Our three buttons: Windows 10 has them, and Windows 11 only here.
+fn the_buttons_of_the_app() {
     let has_three = look(|d| {
         let app = d.app.upgrade().expect("a window");
         let has = app.global::<deskweave_ui::Frame>().get_shape().maximizes;
         frame::put(&app, frame::WINDOWS);
         has
     });
-    assert_eq!(has_three, build.expect(&version) < 22_000, "{version}");
+    assert_eq!(has_three, is_10());
 
     let scale = look(|d| d.app.upgrade().expect("a window").window().scale_factor());
     // From the right end of the line, or from its left one.
@@ -454,9 +459,10 @@ fn set_screen(width: i32, height: i32, step: i32) -> RECT {
         assert_eq!(set, DISP_CHANGE_SUCCESSFUL);
         SystemParametersInfoW(SET_SCALE, step as u32, None, SPIF_UPDATEINIFILE).expect("a scale");
     }
+    let taskbar = if is_10() { 40 } else { 48 };
     let expected = RECT {
         right: width,
-        bottom: height - 12 * (4 + step), // the taskbar is 48 high
+        bottom: height - taskbar * (4 + step) / 4,
         ..RECT::default()
     };
     at_last("the taskbar has its new size", || {

@@ -159,7 +159,8 @@ pub fn place(app: &App) {
     };
     let window = app.window();
     if let Some((free, x, y)) = window.with_winit_window(screen).flatten() {
-        app.set_room((free.bottom - free.top) as f32 / window.scale_factor());
+        // Slint makes the smallest height a whole number, and a larger one would end below the screen.
+        app.set_room(((free.bottom - free.top) as f32 / window.scale_factor()).floor());
         let (x, y, width, height) = inside(&free, x, y, window.size());
         window.set_size(PhysicalSize::new(width, height));
         window.set_position(PhysicalPosition::new(x, y));
