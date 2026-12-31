@@ -638,6 +638,12 @@ mod tests {
             let failed = [(7, "b"), (8, "c")].map(|(id, to)| job(id, "out", to, "failed", [1, 3]));
             hear(&mut desk, &[&failed[1], &failed[0]]);
             assert_eq!(says(&desk, "b")[3], "Send the rest");
+            // What had begun before goes on: nothing old is said beside it, and then it is there again.
+            let before = [(5, "b"), (6, "c")].map(|(id, to)| job(id, "out", to, "running", [0, 2]));
+            hear(&mut desk, &[&before[1], &before[0], &failed[1], &failed[0]]);
+            assert_eq!([&says(&desk, "b")[2], &says(&desk, "c")[2]], ["moves", ""]);
+            hear(&mut desk, &[&failed[1], &failed[0]]);
+            assert_eq!(says(&desk, "c")[3], "Send the rest");
             // The times count milliseconds.
             sleep(Duration::from_millis(3));
             let at = now();

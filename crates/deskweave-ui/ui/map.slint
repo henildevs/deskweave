@@ -171,7 +171,7 @@ component Standing inherits Rectangle {
     in property <length> free;
     property <length> screen: root.width * 0.625;
     // On a smaller screen it is only on the page. Once that is open the button is there, too, and one is enough.
-    property <bool> has-press: device.press.text != "" && !device.open && !held && root.screen >= 46px && root.width >= (device.press.act == Act.stop ? 70px : 106px);
+    property <bool> has-press: device.press.text != "" && !device.open && !held && root.width >= (device.press.act == Act.stop ? 74px : 106px);
     glass := Glass { x: 0; y: 0; height: root.screen; device: root.device; across: root.across; down: root.down; has-press: root.has-press; }
     // Only for what has to be seen from afar: where files go, and where the keyboard is.
     if (aimed || focused) && !held: ring := Rectangle {
