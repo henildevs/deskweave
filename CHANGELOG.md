@@ -9,6 +9,8 @@
   same, so somebody in between learns nothing from it. It is in the app, and in the command: `deskweave number` on both computers.
 - After three wrong numbers no number is shown until you ask for a new one, and then for 10 minutes each new one is good for
   one try only.
+- "Not this one" by mistake can be undone: the page says which computer was left out, and "Show … again" or its address brings it
+  back. Before, the two did not find each other until the app was closed, and nothing said why.
 - Between two computers with Weave the old way with an 8-character code is closed. Phones and older programs still pair that
   way, with `deskweave accept <code>`.
 - Right after two computers were connected with the number, one of them can choose for both what they share. It works for 10
@@ -71,8 +73,10 @@
 
 **Files**
 
-- When sending ends early and nobody can say whether a file is there, the app says "This may be missing there", and the pop-up
+- When sending ends early and nobody can say whether a file is there, the app says "It may be missing", and the pop-up
   "Not sure if 1 file arrived".
+- The map shows files that wait or did not all arrive below their computer: "Disconnected", "Not finished" or "Stopped", with
+  how many are there. "Stop", "Send the rest" or "Send again" is on its screen. The reason is on its page.
 
 **On a weak Wi-Fi**
 
@@ -94,6 +98,9 @@
 
 **On sway, labwc and the like**
 
+- "Start by itself" was on in the settings on Hyprland, sway and niri, but there often nothing started Weave when you logged in: these desktops need a line in
+  their own settings. The app now says so below the switch, and copies the line for you. Nothing is said where Weave starts anyway, for example with
+  `uwsm` or `niri-session`. The line can stay: while the switch is off, it starts nothing.
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
 - When this computer is busy, a quick double click at such an edge now hardly ever leaves a list open that it should have closed again.
 - On Hyprland, clicks and the wheel at an edge that leads to another computer reach the program there. It gets a click when you let go, and what you drag from there comes in one jump.

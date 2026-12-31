@@ -95,6 +95,8 @@ pub struct Walk {
     pub late: bool,
     /// Those that show a number, or wait for one.
     pub many: Vec<Other>,
+    /// Those that were left out here with "Not this one", the last one first.
+    pub left: Vec<Other>,
     pub number: Number,
     /// Nobody has answered at this address.
     pub silent: Option<String>,
@@ -244,7 +246,7 @@ pub fn scene(known: &Known, step: Step) -> Scene {
         }
         Step::Gone => say(
             w::is_gone(&walk.other.name),
-            w::OPEN_AGAIN,
+            w::open_again(&known.name),
             vec![press(w::BACK, "back")],
         ),
         Step::Unheard => {
@@ -307,16 +309,26 @@ fn looks(walk: &Walk, step: Step) -> Scene {
             say(title, w::WOULD_SEE, stop)
         }
         _ => {
-            let mut presses = Vec::from_iter(walk.late.then(|| press(w::IS_OPEN, "nothing")));
+            let again = |it: &Other| press(&w::again(&it.name), &format!("again {}", it.id));
+            let mut presses: Vec<_> = walk.left.iter().map(again).collect();
+            presses.extend(walk.late.then(|| press(w::IS_OPEN, "nothing")));
             presses.extend(walk.more.then(back));
-            let text = if walk.late {
-                w::STILL_LOOKING
-            } else {
-                w::LOOKING
+            let text = match &walk.left[..] {
+                [] if walk.late => w::STILL_LOOKING,
+                [] => w::LOOKING,
+                [_] => w::LEFT_ONE,
+                _ => w::LEFT_SOME,
             };
-            say(w::OPEN_THERE, text, presses)
+            Scene {
+                marks: marks(&walk.left),
+                ..say(w::OPEN_THERE, text, presses)
+            }
         }
     }
+}
+
+fn marks(all: &[Other]) -> Vec<slint::SharedString> {
+    all.iter().map(|it| it.mark.as_str().into()).collect()
 }
 
 fn address(known: &Known) -> Scene {
@@ -342,9 +354,8 @@ fn code(walk: &Walk, step: Step) -> Scene {
         // Anybody can say that it shows one. So there is always another way on.
         let others = walk.many.iter().map(one);
         let presses = others.chain([press(w::SHOW_HERE, "show")]).collect();
-        let marks = walk.many.iter().map(|it| it.mark.as_str().into());
         return Scene {
-            marks: marks.collect(),
+            marks: marks(&walk.many),
             ..say(w::WHERE_IS_IT, "", presses)
         };
     }

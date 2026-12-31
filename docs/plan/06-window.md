@@ -344,7 +344,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
   end. If a transfer belongs to another device than the open one, it is a row above the map that leads there. Nothing
   hides it.
 - **Files and folders can be dropped** on a device: 07d, part 2.
-- After a stop or a failure: what was not sent, and "Send the rest", for transfers of this window as long as it is
+- After a failure, not after a stop: what was not sent, and "Send the rest", for transfers of this window as long as it is
   open.
 - **What came in:** the last transfers with "Show in folder". "Open" exists only for regular files whose ending is in
   a short list: pictures, PDF, plain text, sound, video. Everything else can only be shown in its folder. Links are
@@ -461,6 +461,10 @@ back. Measured in CI, and the limits are close above it, so that it stays so:
 | On a Mac (footprint) | 16,048 KiB | 15,828 | 18,432 | 17,408 |
 
 The memory on Windows and on a Mac was measured once each, so a difference that small says nothing.
+
+**Raised on 1 January 2027, only for the app on Linux:** from 9,113,600 to 9,138,176 bytes. Two features came at once: the line that Hyprland, sway
+and niri need to start Weave at login, and files on the map that wait or did not all arrive. The app has 9,130,416 bytes with both, and the limit is
+again close above it. The memory and the work at rest stay as they were, and so do their limits.
 
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 

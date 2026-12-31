@@ -671,6 +671,120 @@ fn not_this_one_holds_over_a_new_link_until_the_page_closes() {
     assert_eq!(net.a.aside.last().map(String::as_str), Some("0049"));
 }
 
+/// "Not this one" was a mistake: both are as before, whatever happened in between, and all that was counted stays.
+#[test]
+fn who_was_put_aside_comes_back_when_somebody_wants_it() {
+    let other_shows = |net: &mut Net| {
+        let fx = net.b.show();
+        net.by_b(fx);
+    };
+    let link_anew = |net: &mut Net| {
+        let fx = net.a.unlinked(B, net.now);
+        net.by_a(fx);
+        let fx = net.b.unlinked(A, net.now);
+        net.by_b(fx);
+        let fx = net.a.linked(B, false);
+        net.by_a(fx);
+        let fx = net.b.linked(A, false);
+        net.by_b(fx);
+    };
+    let nothing = |_: &mut Net| {};
+    let between: [&dyn Fn(&mut Net); 3] = [&nothing, &other_shows, &link_anew];
+    for (i, between) in between.iter().enumerate() {
+        for pressed in [false, true] {
+            let mut net = Net::new();
+            if pressed {
+                let fx = net.a.show();
+                net.by_a(fx);
+            }
+            let wrong = (net.shown() + 1) % 10_000;
+            net.types(wrong).expect("a try");
+            let fx = net.a.aside(B, net.now);
+            net.by_a(fx);
+            assert_eq!(net.a.view()["aside"], json!([B]));
+            between(&mut net);
+            assert_eq!(net.b.is_ready(A), Some(false), "not by itself");
+
+            assert!(net.a.back("somebody").is_empty());
+            let before = (net.a.shown, net.a.pressed);
+            let fx = net.a.back(B);
+            net.by_a(fx);
+            if i != 1 {
+                assert_eq!((net.a.shown, net.a.pressed), before, "{i} {pressed}");
+            }
+            assert!(net.a.back(B).is_empty(), "once");
+            assert_eq!(net.a.view()["aside"].as_array().map(Vec::len), Some(0));
+            assert_eq!(
+                (net.a.is_ready(B), net.b.is_ready(A)),
+                (Some(true), Some(true))
+            );
+            let told = [net.a.told, net.b.told];
+            let one_shows = [State::Shows, State::Types];
+            assert!(
+                told == one_shows || told == [State::Types, State::Shows],
+                "{i} {pressed}: {told:?}"
+            );
+            assert_eq!(net.a.wrong, 1);
+            assert_eq!(net.b.peers[0].typed_wrong, u8::from(i != 2), "{i}");
+        }
+    }
+}
+
+/// Also while it is away: then it is there with its next link.
+#[test]
+fn who_comes_back_while_it_is_away_is_there_with_its_next_link() {
+    let mut net = Net::new();
+    let fx = net.a.aside(B, net.now);
+    net.by_a(fx);
+    let fx = net.a.unlinked(B, net.now);
+    net.by_a(fx);
+    let fx = net.b.unlinked(A, net.now);
+    net.by_b(fx);
+    assert!(net.a.back(B).is_empty());
+    let fx = net.a.linked(B, false);
+    net.by_a(fx);
+    let fx = net.b.linked(A, false);
+    net.by_b(fx);
+    assert_eq!(
+        (net.a.is_ready(B), net.b.is_ready(A)),
+        (Some(true), Some(true))
+    );
+}
+
+/// Three wrong ones here, or typed here: "Not this one" and back is no way round it, nor round the 10 minutes.
+#[test]
+fn who_comes_back_brings_no_new_tries() {
+    let mut net = Net::new();
+    for _ in 0..3 {
+        let wrong = (net.shown() + 1) % 10_000;
+        net.types(wrong).expect("a try");
+    }
+    let there_and_back = |net: &mut Net| {
+        let fx = net.a.aside(B, net.now);
+        net.by_a(fx);
+        let fx = net.a.back(B);
+        net.by_a(fx);
+        let fx = net.b.aside(A, net.now);
+        net.by_b(fx);
+        let fx = net.b.back(A);
+        net.by_b(fx);
+    };
+    there_and_back(&mut net);
+    assert_eq!(
+        (net.a.told, net.a.view()["stopped"].as_str()),
+        (State::Stopped, Some("here"))
+    );
+    assert_eq!(net.b.view()["stopped"], json!(A));
+    assert_eq!(
+        net.b.type_number(A, 1234, KEY_A, net.now).err(),
+        Some("stopped")
+    );
+    let fx = net.a.new_number(net.now);
+    net.by_a(fx);
+    there_and_back(&mut net);
+    assert_eq!(net.a.may, 1, "one try only");
+}
+
 /// Who was put aside is not offered when the page here closes. When it opens anew, all begins again.
 #[test]
 fn who_was_put_aside_is_ready_again_when_the_page_opens_anew() {
@@ -1199,8 +1313,8 @@ fn whatever_is_pressed_one_shows_and_the_others_type() {
         room.may_fail = true;
         for _ in 0..20 {
             for _ in 0..=room.dice(4) {
-                // Half of the walks have "Not this one", too.
-                let (i, what) = (room.dice(3), room.dice(11 + usize::from(seed % 2 == 0)));
+                // Half of the walks have "Not this one" and its way back, too.
+                let (i, what) = (room.dice(3), room.dice(11 + 2 * usize::from(seed % 2 == 0)));
                 let other = (i + 1 + room.dice(2)) % 3;
                 let now = room.now;
                 match (what, room.all[i].is_open()) {
@@ -1211,6 +1325,7 @@ fn whatever_is_pressed_one_shows_and_the_others_type() {
                     (5, _) => room.link(i, other),
                     (6, _) => room.unpair(i, other),
                     (11, _) => room.by(i, |it| it.aside(Room::IDS[other], now)),
+                    (12, _) => room.by(i, |it| it.back(Room::IDS[other])),
                     _ => {
                         let right = room.all[other].shown.unwrap_or(0);
                         let is_right = room.dice(2) == 0;

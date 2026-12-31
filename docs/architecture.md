@@ -342,8 +342,8 @@ in says so; `front` and `screen` are unknown then. Where something is changed bu
 | `status` | | this computer, its addresses, and what runs |
 | `shutdown` | | ends the daemon: `stopping` |
 | `watch` | [`window`] | tells of changes, see above |
-| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`; `ready` for those that know the number), `paused`, and `number`: `null` while the page is closed, else `shows`, `wrong`, `stopped`, `from` |
-| `number` | `do`: `open` [`show`], `close`, `show`, `new`, `aside` `id`, `type` `id` `number` | the page for the number, open for as long as the connection that opened it lives, which then has no time limit. `type` goes on a connection of its own, not on the one that holds the page, so that the end of the page ends the try; it answers when its one try is over: `paired`, or refused with `why` `wrong`, `busy`, `gone`, `closed`, `stopped` or `not_saved` |
+| `devices` | | `devices`, all that are paired or connected (`device_json` in `devices.rs`; `ready` for those that know the number), `paused`, and `number`: `null` while the page is closed, else `shows`, `wrong`, `stopped`, `from`, `aside` (who was left out) |
+| `number` | `do`: `open` [`show`], `close`, `show`, `new`, `aside` `id`, `back` `id`, `type` `id` `number` | the page for the number, open for as long as the connection that opened it lives, which then has no time limit. `type` goes on a connection of its own, not on the one that holds the page, so that the end of the page ends the try; it answers when its one try is over: `paired`, or refused with `why` `wrong`, `busy`, `gone`, `closed`, `stopped` or `not_saved` |
 | `connect` | `address`, with the port | calls it: `connected`, `id` |
 | `refresh` | | looks for devices: `announced`, to how many addresses |
 | `pair` | `id`, [`confirm`], [`code`] | asks the device to pair: `pair_state`, `verification`. Refused for one that knows the number |
@@ -431,7 +431,7 @@ The smallest build (`--no-default-features`) has its own, tighter limits. Beside
 
 The window has a build profile (`--profile window`) and limits of its own
 (`scripts/budget.sh target/window window`): size, memory (PSS) with the
-daemon running, CPU time to start, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
+daemon running, CPU time to start, CPU time and wakeups at rest, wakeups after a copy, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
 the size and the memory (footprint) count.
 
 On Windows the same is measured for the daemon, the command and the window: size, memory (all of it, and what

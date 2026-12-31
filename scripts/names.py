@@ -13,7 +13,9 @@ OWN = set(
     "directory multiple not_fetched not_got page mine yes unpaired restart run login stop default"
     " raised_here remote_here bad_request unknown_cmd too_large bad_args not_found not_connected bad_state"
     # The buttons of the walk.
-    " thing unseen call without later side stands change".split()
+    " thing unseen call without later side stands change"
+    # A desktop.
+    " niri".split()
 )
 
 
