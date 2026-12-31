@@ -286,6 +286,14 @@ impl Session {
         }
     }
 
+    /// Whether what the desktop gives for the next time is saved: before the first picture, and also when the look is over, as
+    /// the old one may be worth nothing then. After a "Stop" there is no "Always" to which it could belong.
+    fn may_renew(&self) -> bool {
+        let (asks, drawn) = (false, false);
+        let is_time = self.stage == Stage::On { asks, drawn } || self.stage == Stage::Ends;
+        self.shows && self.always && is_time
+    }
+
     /// Before our yes, or theirs.
     fn is_asked(&self) -> bool {
         matches!(
@@ -799,6 +807,11 @@ impl Screen {
         let mut state = self.state.borrow_mut();
         // Also when the other computer has just ended it.
         match (&message, &state.now) {
+            (FromMedia::Token { token }, Some(s)) if s.own == own && s.may_renew() => {
+                // Without it the desktop asks once more. The answer to write it to is gone since long.
+                let token = token.clone();
+                return drop((self.registry.borrow_mut().trust).set_token(&s.device, token));
+            }
             // Its own word holds nobody else up.
             (FromMedia::Ended { why }, Some(s)) if s.own == own && s.shows && why == "locked" => {
                 state.locked = Some(Instant::now());
@@ -859,16 +872,6 @@ impl Screen {
                     self.let_go();
                 }
             }
-            (
-                FromMedia::Token { token },
-                Stage::On {
-                    asks: false,
-                    drawn: false,
-                },
-            ) if session.shows && session.always => {
-                // Without it the desktop asks once more. The answer to write it to is gone since long.
-                drop((self.registry.borrow_mut().trust).set_token(&session.device, token));
-            }
             (FromMedia::Steady, _) if session.shows => {
                 info!("screen: Windows sends pictures by itself, so only what changed is compared");
             }
@@ -903,10 +906,12 @@ impl Screen {
 
     /// The program of session `own` is gone.
     fn program_gone(&self, own: u64) {
-        self.state
-            .borrow_mut()
-            .now
-            .take_if(|s| s.own == own && s.stage == Stage::Ends);
+        let is_it = |s: &mut Session| s.own == own && s.stage == Stage::Ends;
+        let gone = self.state.borrow_mut().now.take_if(is_it);
+        // Here, whatever it did: whoever does not go is killed.
+        if gone.is_some_and(|s| s.shows) {
+            self.let_go();
+        }
         self.changed();
     }
 
@@ -1041,13 +1046,12 @@ impl Screen {
             why: why.to_owned(),
             again: None,
         });
-        if session.shows {
-            self.let_go();
-        }
-        // Until the program is gone the sign stays.
+        // Until the program is gone the sign stays, and a question of the desktop may still stand.
         if session.media.take().is_some() {
             session.go(Stage::Ends, None);
             state.now = Some(session);
+        } else if session.shows {
+            self.let_go();
         }
         drop(state);
         self.changed();

@@ -171,8 +171,10 @@ impl End {
         let (says, mut hears) = split(started.line);
         let first = match role {
             Role::Show => ToMedia::Show {
-                always: moves == "asks",
-                token: (moves == "asks").then(|| "old".to_owned()),
+                always: ["asks", "renews"].contains(&moves),
+                token: ["asks", "renews"]
+                    .contains(&moves)
+                    .then(|| "old".to_owned()),
                 socket: started.socket,
             },
             Role::View => ToMedia::View {
@@ -459,6 +461,41 @@ async fn the_desktop_asks_before_the_first_picture() {
     .await;
 }
 
+/// What the desktop gives for the next time arrives also when the look ends before, whoever ends it, and with nothing after it
+/// but the end.
+#[tokio::test]
+async fn a_token_arrives_after_the_end() {
+    let folder = tempfile::tempdir().expect("a folder");
+    for role in [Role::Show, Role::View] {
+        let (mut show, mut view) = both("renews", &folder).await;
+        let port = view.port;
+        introduce(&mut show, &mut view, port).await;
+        assert!(show.hear().await == FromMedia::Connected);
+        // Whoever leaves before that has nobody to say it to. Then only the services tell each other.
+        assert!(view.hear().await == FromMedia::Connected);
+        assert!(show.hear().await == FromMedia::Desktop { asks: true });
+        let (one, why) = match role {
+            Role::Show => (&mut show, "stopped"),
+            Role::View => (&mut view, "closed"),
+        };
+        one.tell(&ToMedia::Stop).await;
+        for word in [
+            FromMedia::Desktop { asks: false },
+            FromMedia::Token {
+                token: "old+".to_owned(),
+            },
+            FromMedia::Ended {
+                why: why.to_owned(),
+            },
+        ] {
+            let heard = show.hear().await;
+            assert!(heard == word, "{why}: {heard:?} and not {word:?}");
+        }
+        show.is_gone_within(SECOND).await;
+        view.is_gone_within(SECOND).await;
+    }
+}
+
 #[tokio::test]
 async fn without_the_service_both_end() {
     let folder = tempfile::tempdir().expect("a folder");
@@ -476,14 +513,19 @@ async fn without_the_service_both_end() {
 #[tokio::test]
 async fn a_strange_word_ends_the_session() {
     let folder = tempfile::tempdir().expect("a folder");
-    let mut show = End::new(Role::Show, "typing", &folder).await;
-    show.hears
-        .write_all(b"{\"do\":\"dance\"}\n")
-        .await
-        .expect("it listens");
-    show.hears.flush().await.expect("it listens");
-    assert_eq!(show.ends().await, "broken");
-    show.is_gone_within(SECOND).await;
+    // Also while it still begins.
+    for moves in ["typing", "late"] {
+        let mut show = End::new(Role::Show, moves, &folder).await;
+        show.hears
+            .write_all(b"{\"do\":\"dance\"}\n")
+            .await
+            .expect("it listens");
+        show.hears.flush().await.expect("it listens");
+        assert_eq!(show.ends().await, "broken", "{moves}");
+        show.is_gone_within(SECOND).await;
+        let more = show.says.next_line().await;
+        assert!(!matches!(more, Ok(Some(_))), "{moves}: {more:?}");
+    }
     // The service hands on what the app gave it.
     for words in [json!("close"), json!({ "close": 5 })] {
         let seen = Some(folder.path().join("seen"));
@@ -863,6 +905,7 @@ fn capture(ends: show::Ends) -> Result<Box<dyn show::Source>, deskweave_media::E
         token: None,
         ends,
         says: Box::new(|_| {}),
+        gone: Box::pin(std::future::pending()),
     })
 }
 

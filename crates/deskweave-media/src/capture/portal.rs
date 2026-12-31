@@ -28,6 +28,7 @@ use self::words::{Asks, Word};
 use super::pipewire::{New, Number, Picture, PipeWire, Size, Stream};
 use super::{Ask, End, News, NotOpen, Pointer, Shape, Told};
 use crate::process;
+use crate::show::Gone;
 use crate::tiles::{Frame, Rect};
 
 pub mod ask;
@@ -249,7 +250,7 @@ type Tell = Box<dyn FnMut(Told) + Send>;
 /// All that needs files, programs or new connections is done, and nobody was asked yet. After that the whole fence may close.
 pub struct Prepared {
     shared: Arc<Shared>,
-    begins: oneshot::Sender<Tell>,
+    begins: oneshot::Sender<(Tell, Gone)>,
     told: mpsc::Receiver<Result<Logical, NotOpen>>,
     thread: JoinHandle<()>,
 }
@@ -282,9 +283,9 @@ impl Prepared {
         })
     }
 
-    /// Waits as long as the person takes to answer.
-    pub fn open(self, tell: Tell) -> Result<Portal, NotOpen> {
-        let _ = self.begins.send(tell);
+    /// Waits as long as the person takes to answer. After `gone` only for the token that it may give, and then nothing is opened.
+    pub fn open(self, tell: Tell, gone: Gone) -> Result<Portal, NotOpen> {
+        let _ = self.begins.send((tell, gone));
         let gone = || Err("its thread has ended".into());
         let logical = self.told.recv().unwrap_or_else(|_| gone())?;
         Ok(Portal {
@@ -301,7 +302,8 @@ impl Prepared {
 
 impl Portal {
     pub fn open(ask: Ask) -> Result<Self, NotOpen> {
-        Prepared::new(ask.always, ask.token.as_deref())?.open(ask.tell)
+        Prepared::new(ask.always, ask.token.as_deref())?
+            .open(ask.tell, Box::pin(std::future::pending()))
     }
 
     /// Somebody looks, so the desktop shall go on.
@@ -430,17 +432,19 @@ impl Drop for Portal {
 
 async fn work(
     socket: UnixStream,
-    begin: oneshot::Receiver<Tell>,
+    begin: oneshot::Receiver<(Tell, Gone)>,
     shared: &Shared,
     told: &mpsc::Sender<Result<Logical, NotOpen>>,
 ) {
     let ready = tokio::net::UnixStream::from_std(socket).map_err(text);
     let ready = ready.and_then(|socket| Ok((Asks::over(socket), PipeWire::find()?)));
     let _ = told.send(Ok(None));
-    let Ok(mut tell) = begin.await else { return };
+    let Ok((mut tell, gone)) = begin.await else {
+        return;
+    };
     let begun = async {
         let (mut asks, pipewire) = ready?;
-        let (node, logical) = begun(&mut asks, &mut tell).await?;
+        let (node, logical) = begun(&mut asks, &mut tell, gone).await?;
         let file = asks.file()?;
         // Another handle, only to see whether it is still there.
         let connection = file.try_clone().map_err(text)?;
@@ -477,13 +481,29 @@ async fn work(
     let _ = tokio::time::timeout(LEAVES, async { while asks.hear().await.is_ok() {} }).await;
 }
 
-/// Lets the desktop ask, and waits for the answer.
-async fn begun(asks: &mut Asks, tell: &mut Tell) -> Result<(u32, Logical), NotOpen> {
+/// Lets the desktop ask, and waits for the answer. After `gone` it still passes on what is told, until the other process has
+/// closed the session.
+async fn begun(
+    asks: &mut Asks,
+    tell: &mut Tell,
+    mut gone: Gone,
+) -> Result<(u32, Logical), NotOpen> {
+    let mut is_over = false;
     // If it has gone, its last word or the end of the socket says so.
     let _ = asks.to.write_all(b"\n").await;
     loop {
-        match asks.hear().await? {
+        let word = tokio::select! {
+            biased;
+            () = &mut gone, if !is_over => {
+                is_over = true;
+                let _ = asks.to.shutdown().await;
+                continue;
+            }
+            word = asks.hear() => word?,
+        };
+        match word {
             Word::Told(told) => tell(told),
+            Word::Begun(..) if is_over => {}
             Word::Begun(node, logical) => return Ok((node, logical)),
             Word::Refused(why) => return Err(why),
         }

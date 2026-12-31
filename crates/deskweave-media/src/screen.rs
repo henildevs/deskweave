@@ -15,7 +15,11 @@ pub fn prepare(always: bool, token: Option<&str>) -> Ready {
     Ready {
         is_all_open: true,
         open: Box::new(|begin| {
-            real(prepared.and_then(|all| all.open(teller(begin)).map(Screen::Portal)))
+            let Begin {
+                ends, says, gone, ..
+            } = begin;
+            let portal = prepared.and_then(|all| all.open(teller(ends, says), gone));
+            real(portal.map(Screen::Portal))
         }),
     }
 }
@@ -32,7 +36,7 @@ fn open(_: Begin) -> Result<Box<dyn Source>, End> {
 
 /// To whom the news of the desktop goes.
 #[cfg(target_os = "linux")]
-fn teller(Begin { ends, says, .. }: Begin) -> Box<dyn FnMut(Told) + Send> {
+fn teller(ends: Ends, says: Says) -> Box<dyn FnMut(Told) + Send> {
     Box::new(move |told| match told {
         Told::Asks(asks) => says(FromMedia::Desktop { asks }),
         Told::Token(token) => says(FromMedia::Token { token }),
@@ -83,6 +87,7 @@ use crate::capture::{Ask, Told};
 use {
     crate::capture::portal::Prepared,
     crate::capture::{NotThere, Told},
+    crate::show::{Ends, Says},
     deskweave_core::screen_line::FromMedia,
 };
 use {

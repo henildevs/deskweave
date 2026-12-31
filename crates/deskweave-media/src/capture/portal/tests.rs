@@ -36,7 +36,8 @@ async fn all_that_the_other_part_says_arrives() {
     words::say(&it, Word::Told(Told::Token("one".into())));
     words::say(&it, Word::Told(Told::Asks(false)));
     hands_over(&it, Word::Begun(42, Some((1280, 720))), &file.into()).await;
-    let (node, logical) = begun(&mut ours, &mut tell).await.expect("a yes");
+    let never = Box::pin(std::future::pending());
+    let (node, logical) = begun(&mut ours, &mut tell, never).await.expect("a yes");
     assert_eq!((node, logical), (42, Some((1280, 720))));
     let told = [
         Told::Asks(true),
@@ -93,6 +94,30 @@ fn only_a_wish_is_a_wish() {
     }
 }
 
+/// Then the other part hears it, and what that still says arrives, but no picture.
+#[tokio::test]
+async fn a_token_arrives_after_the_end() {
+    let (mut ours, it) = pair();
+    let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+    let mut tell: Tell = Box::new(move |told| heard.send(told).expect("it is heard"));
+    let begins = begun(&mut ours, &mut tell, Box::pin(async {}));
+    let other = async {
+        let hears = UnixStream::from(OwnedFd::from(it.try_clone().expect("a socket")));
+        let limit = Some(Duration::from_secs(5));
+        hears.set_read_timeout(limit).expect("a socket");
+        let said = tokio::task::spawn_blocking(move || std::io::read_to_string(hears));
+        let said = said.await.expect("it runs").expect("the end");
+        assert_eq!(said, "\n");
+        words::say(&it, Word::Told(Told::Token("new".into())));
+        let (file, _other) = UnixStream::pair().expect("a file");
+        hands_over(&it, Word::Begun(42, None), &file.into()).await;
+        drop(it);
+    };
+    let (begun, ()) = tokio::join!(begins, other);
+    assert!(begun.is_err());
+    assert!(hears.recv().await == Some(Told::Token("new".into())));
+}
+
 #[tokio::test]
 async fn a_no_and_a_part_that_has_gone_are_no_yes() {
     for (why, wanted) in [
@@ -107,7 +132,7 @@ async fn a_no_and_a_part_that_has_gone_are_no_yes() {
         }
         // Both ways, also when it has gone before it was asked.
         let mut tell: Tell = Box::new(|_| {});
-        let begins = begun(&mut ours, &mut tell);
+        let begins = begun(&mut ours, &mut tell, Box::pin(std::future::pending()));
         let gone = async { drop(it) };
         let (begun, ()) = tokio::join!(begins, gone);
         let why = format!("{:?}", begun.expect_err("no picture"));

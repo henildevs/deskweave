@@ -10,14 +10,23 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use deskweave_core::screen_line::{FromMedia, MAX_LINE, ToMedia};
+use deskweave_core::screen_line::{FromMedia, MAX_LINE, TIME_TO_LEAVE, ToMedia};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::end::End;
 
-/// So long the session has for its goodbye. The service kills us after 1 s.
-const TIME_TO_LEAVE: Duration = Duration::from_millis(500);
+/// So long the session has for its goodbye.
+const LEAVES: Duration = Duration::from_millis(500);
+/// And so long the word may take that says the end in its place. Nobody may read the line any more.
+const LAST_WORD: Duration = Duration::from_millis(100);
+/// So long the desktop has to answer, once it has the token of an earlier yes, also when the look is over meanwhile. From
+/// then until its answer, which may bring a new one, that token is worth nothing: if the session ended before, the desktop would
+/// ask again the next time. It takes about 10 ms, and up to 0.2 s on a computer that is far too busy.
+pub const ANSWERS: Duration = Duration::from_millis(400);
+// The token of the answer has to be on the line before we leave, and we leave before the service kills us.
+const _: () = assert!(ANSWERS.as_millis() < LEAVES.as_millis());
+const _: () = assert!(LEAVES.as_millis() + LAST_WORD.as_millis() < TIME_TO_LEAVE.as_millis());
 
 /// The other end, as the services told each other.
 #[derive(Debug)]
@@ -31,14 +40,14 @@ pub type Orders = UnboundedReceiver<Result<Peer, End>>;
 
 pub struct Ears(BufReader<File>);
 
-/// Every thread may speak.
-pub struct Mouth(Mutex<File>);
+/// Every thread may speak, until one of them has said the end.
+pub struct Mouth(Mutex<Option<File>>);
 
 #[cfg(unix)]
 pub fn open() -> io::Result<(Ears, Mouth)> {
     use std::os::fd::AsFd;
     let line = io::stdin().as_fd().try_clone_to_owned()?;
-    let mouth = Mouth(Mutex::new(line.try_clone()?.into()));
+    let mouth = Mouth(Mutex::new(Some(line.try_clone()?.into())));
     Ok((Ears(BufReader::new(line.into())), mouth))
 }
 
@@ -49,7 +58,7 @@ pub fn open() -> io::Result<(Ears, Mouth)> {
     let to = io::stdout().as_handle().try_clone_to_owned()?;
     Ok((
         Ears(BufReader::new(from.into())),
-        Mouth(Mutex::new(to.into())),
+        Mouth(Mutex::new(Some(to.into()))),
     ))
 }
 
@@ -59,7 +68,12 @@ impl Mouth {
         let mut line = serde_json::to_vec(what).expect("only text");
         line.push(b'\n');
         let mut to = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = to.write_all(&line);
+        if let Some(to) = to.as_mut() {
+            let _ = to.write_all(&line);
+        }
+        if matches!(what, FromMedia::Ended { .. }) {
+            *to = None;
+        }
     }
 
     pub fn say_end(&self, end: End) {
@@ -72,7 +86,7 @@ impl Mouth {
 impl Mouth {
     /// Says it to a file.
     pub fn to(file: File) -> Self {
-        Self(Mutex::new(file))
+        Self(Mutex::new(Some(file)))
     }
 }
 
@@ -109,18 +123,24 @@ impl Ears {
     }
 
     /// In a thread of its own, so that it still hears the service when everything else here hangs. After the last order
-    /// the whole program ends, whatever it does.
-    pub fn listen(mut self) -> Orders {
+    /// the whole program ends, whatever it does. If it has not even begun, nobody has said why, so that is done here.
+    pub fn listen(mut self, mouth: &'static Mouth) -> Orders {
         let (tell, orders) = unbounded_channel();
         thread::spawn(move || {
-            loop {
+            let end = loop {
                 let order = self.order();
-                let is_last = order.is_err();
-                if tell.send(order).is_err() || is_last {
-                    break;
+                let end = order.as_ref().err().copied();
+                if tell.send(order).is_err() || end.is_some() {
+                    break end.unwrap_or(End::Broken);
                 }
-            }
-            thread::sleep(TIME_TO_LEAVE);
+            };
+            // Not before: what the session still has to say counts, too, and after the end nothing is said.
+            thread::sleep(LEAVES);
+            thread::spawn(move || {
+                mouth.say_end(end);
+                std::process::exit(0);
+            });
+            thread::sleep(LAST_WORD);
             std::process::exit(0);
         });
         orders
@@ -192,9 +212,32 @@ pub fn from_base64(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Seek;
+
     use deskweave_core::screen_line::base64;
 
     use super::*;
+
+    #[test]
+    fn the_end_is_the_last_word() {
+        let mut file = tempfile::tempfile().expect("a file");
+        let mouth = Mouth::to(file.try_clone().expect("the same file"));
+        mouth.say(&FromMedia::Connected);
+        mouth.say_end(End::Broken);
+        mouth.say_end(End::Stopped);
+        mouth.say(&FromMedia::Steady);
+        file.rewind().expect("a file");
+        let said = io::read_to_string(file).expect("text");
+        let said: Vec<_> = said
+            .lines()
+            .map(|line| FromMedia::read(line.as_bytes()))
+            .collect();
+        let why = End::Broken.word().to_owned();
+        assert_eq!(
+            said,
+            [Some(FromMedia::Connected), Some(FromMedia::Ended { why })]
+        );
+    }
 
     #[test]
     fn base64_comes_back() {

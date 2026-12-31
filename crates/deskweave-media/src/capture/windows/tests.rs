@@ -48,6 +48,7 @@ fn wish(ends: Ends) -> Begin {
         always: false,
         token: None,
         ends,
+        gone: Box::pin(std::future::pending()),
         says: Box::new(|_| {}),
     }
 }

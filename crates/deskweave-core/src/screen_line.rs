@@ -6,12 +6,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Without the line end.
 pub const MAX_LINE: usize = 1024 * 1024;
+/// So long the program has after `stop`. Then the service kills it. "Stop" works within a second, whatever the program does, and
+/// also on a slow computer.
+pub const TIME_TO_LEAVE: Duration = Duration::from_millis(700);
 /// The highest version of the messages between the two ends that this Weave knows.
 pub const VERSION: u32 = 1;
 /// Why it is over, as the program says it, and as one computer tells the other.
