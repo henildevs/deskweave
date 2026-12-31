@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 
 use super::face::tests::{Dice, face};
 use super::*;
-use crate::message::Pointer;
+use crate::message::{FromView, Pointer, Screens};
 use crate::tiles::{Coder, Frame, Offer, Rect as Tile};
 
 /// From 800 x 400 on, a change of all of it is a large one in `fit.rs`, and in the last one also of a half.
@@ -203,6 +203,12 @@ fn acts(app: &mut App, kind: i32, dice: &mut Dice) {
         10 => {
             let key = dice.one(&[NamedKey::Tab, NamedKey::ArrowDown, NamedKey::ArrowRight]);
             app.key(&Key::Named(key), false);
+        }
+        13 => {
+            let picture = (app.screens.picture + 2).wrapping_sub(dice.below(4) as u32);
+            let (shown, of) = dice.one(&[(1, 2), (2, 2), (3, 3), (9, 9)]);
+            let new = Screens { picture, shown, of };
+            app.hear(News::Screens(new), Instant::now());
         }
         11 | 12 => app.move_by(dice.below(200) - 100, dice.below(200) - 100),
         _ => {
@@ -497,4 +503,91 @@ fn at_rest_on_wayland_it_hardly_wakes() {
         }
     }
     assert!(!app.is_seen);
+}
+
+/// The other end answers each wish before the view sends the next one, and the last press counts.
+#[test]
+fn each_press_goes_one_screen_on() {
+    let (mut app, mut said) = app();
+    let mut wishes = move || {
+        let mut all = Vec::new();
+        while let Ok(say) = said.try_recv() {
+            if let Say::Tell(FromView::Choose(number)) = say {
+                all.push(number);
+            }
+        }
+        all
+    };
+    let now = Instant::now();
+    let mut other = Other {
+        size: (333, 217),
+        bytes: vec![9; 333 * 217 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    let is = |app: &mut App, picture, shown| {
+        let of = 3;
+        app.hear(News::Screens(Screens { picture, shown, of }), now);
+    };
+    let mark = |app: &mut App| {
+        app.prepare(now, &|| now);
+        app.scene.screens
+    };
+    // The button comes with the first picture.
+    is(&mut app, 1, 1);
+    assert_eq!(mark(&mut app), None);
+    other.sends(now, &mut app);
+    assert_eq!(mark(&mut app), Some((1, 3)));
+    app.press(Button::Screens);
+    assert_eq!(wishes(), [2]);
+    // The mark goes on with the picture of that screen, not before.
+    is(&mut app, 2, 2);
+    assert_eq!(mark(&mut app), Some((1, 3)));
+    // A press on it means the one after.
+    app.press(Button::Screens);
+    assert_eq!(wishes(), [3]);
+    other.fill((0, 0), (90, 90), &mut Dice(1));
+    other.sends(now, &mut app);
+    assert_eq!(mark(&mut app), Some((2, 3)));
+    // Quick presses: only the last one is sent, after the answer.
+    for _ in 0..5 {
+        app.press(Button::Screens);
+    }
+    assert!(wishes().is_empty());
+    // It looks the same, or came late: at once.
+    is(&mut app, 2, 3);
+    assert_eq!((mark(&mut app), wishes()), (Some((3, 3)), vec![2]));
+    // That one is gone, and the old one stays. The next press tries again.
+    is(&mut app, 2, 3);
+    assert_eq!((mark(&mut app), wishes()), (Some((3, 3)), Vec::new()));
+    app.press(Button::Screens);
+    assert_eq!(wishes(), [1]);
+}
+
+/// No picture comes with it, so only the news can have the mark drawn.
+#[test]
+fn the_mark_of_a_screen_that_looks_the_same_is_drawn() {
+    let (mut app, _said) = app();
+    app.resize(PhysicalSize::new(800, 600));
+    let now = Instant::now();
+    let mut other = Other {
+        size: (333, 217),
+        bytes: vec![9; 333 * 217 * 4],
+        coder: Coder::new(),
+        place: None,
+    };
+    let is = |app: &mut App, shown| {
+        let (picture, of) = (1, 3);
+        app.hear(News::Screens(Screens { picture, shown, of }), now);
+    };
+    is(&mut app, 1);
+    other.sends(now, &mut app);
+    while app.answers.is_asked()
+        && let Some((_, all)) = app.step(&|| now)
+    {
+        app.has_shown(all, now);
+    }
+    assert!(!app.answers.is_asked());
+    is(&mut app, 2);
+    assert!(app.answers.is_asked(), "nobody draws the mark");
 }

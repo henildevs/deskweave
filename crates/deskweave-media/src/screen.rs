@@ -86,7 +86,7 @@ use crate::capture::{Ask, Told};
 #[cfg(target_os = "linux")]
 use {
     crate::capture::portal::Prepared,
-    crate::capture::{NotThere, Told},
+    crate::capture::{Bell, NotThere, Told},
     crate::show::{Ends, Says},
     deskweave_core::screen_line::FromMedia,
 };
@@ -110,11 +110,20 @@ struct Real {
     /// As the view knows it.
     place: Option<Option<(u16, u16)>>,
     is_dark: bool,
+    /// Only if there is a choice.
+    #[cfg(target_os = "linux")]
+    bell: Option<&'static Bell>,
 }
 
 impl Real {
     fn of(screen: Screen) -> Box<dyn Source> {
         Box::new(Self {
+            // It lives as long as the program. Without it the wish waits for the next picture.
+            #[cfg(target_os = "linux")]
+            bell: (screen.screens().1 > 1)
+                .then(Bell::new)
+                .and_then(Result::ok)
+                .map(|bell| &*Box::leak(Box::new(bell))),
             screen,
             next: Instant::now(),
             place: None,
@@ -147,7 +156,15 @@ impl Source for Real {
             }
             // Some desktops have to be asked whether the display is on again.
             let limit = news.again.into_iter().chain(left).min();
+            #[cfg(not(target_os = "linux"))]
             self.screen.wait(limit);
+            #[cfg(target_os = "linux")]
+            {
+                self.screen.wait_or(self.bell, limit);
+                if self.bell.is_some_and(Bell::silence) {
+                    return Ok(Some(New::Wish));
+                }
+            }
         }
     }
 
@@ -178,6 +195,22 @@ impl Source for Real {
             new.push(Pointer::Place(now.place));
         }
         Ok(new)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn screens(&self) -> (u8, u8) {
+        self.screen.screens()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn choose(&mut self, number: u8) -> Result<bool, End> {
+        self.screen.choose(number).map_err(over)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn bell(&self) -> Option<Box<dyn Fn() + Send>> {
+        let bell = self.bell?;
+        Some(Box::new(|| bell.ring()))
     }
 }
 

@@ -378,6 +378,9 @@ impl Dice {
 /// Another scene, as the next moment could have it.
 fn next(scene: &mut Scene, dice: &mut Dice) {
     match dice.below(12) {
+        0 if dice.below(2) == 0 => {
+            scene.screens = dice.one(&[None, Some((1, 2)), Some((2, 2)), Some((4, 9))]);
+        }
         0 => scene.hover = dice.one(&[None, Some(Button::Close), Some(Button::Size)]),
         1 => scene.focus = dice.one(&[None, Some(Button::Close), Some(Button::Size)]),
         2 => scene.has_bar = !scene.is_full || dice.below(2) == 0,
@@ -600,4 +603,56 @@ fn another_scale_changes_all_of_it() {
     face.draw(&scene(), None, &mut dots, all_of(&scene()));
     let row = &dots[(24 * WIDTH) as usize..][..200];
     assert!(row.iter().all(|dot| [0xea_7f5f, 0x2b_0c04].contains(dot)));
+}
+
+#[test]
+fn each_screen_has_a_mark_and_the_shown_one_is_full() {
+    let mut scene = scene();
+    scene.width = 420;
+    let (close, size) = (
+        face().button(&scene, Button::Close),
+        face().button(&scene, Button::Size),
+    );
+    assert_eq!(Face::buttons(&scene).len(), 2);
+    for of in 2..=9 {
+        for shown in 1..=of {
+            scene.screens = Some((shown, of));
+            let area = face().button(&scene, Button::Screens);
+            assert_eq!(area.width, 28 + i32::from(of) * 18 - 2);
+            assert!(area.x >= 0, "the smallest view has room for it");
+            let at = drawn(&scene, None);
+            let ground = at(area.x + 10, area.y + 5);
+            let is_full = |n: i32| at(area.x + 14 + 18 * n + 8, area.y + 14) != ground;
+            let full: Vec<_> = (0..i32::from(of)).filter(|n| is_full(*n)).collect();
+            assert_eq!(full, [i32::from(shown) - 1], "{shown} of {of}");
+            // The frame of each is there.
+            let frames =
+                (0..i32::from(of)).filter(|n| at(area.x + 15 + 18 * n, area.y + 14) != ground);
+            assert_eq!(frames.count(), usize::from(of));
+        }
+    }
+    // It stays where it is when the picture of another screen has room, or has none.
+    let middle = {
+        let area = face().button(&scene, Button::Screens);
+        (area.x + area.width / 2, area.y + 16)
+    };
+    for is_large in [false, true] {
+        scene.is_large = is_large;
+        assert_eq!(face().hit(&scene, middle), Some(Button::Screens));
+        let all = Face::buttons(&scene);
+        assert_eq!(all.contains(&Button::Size), is_large);
+        let ends = all.windows(2).map(|two| {
+            let [one, next] = [two[0], two[1]].map(|button| face().button(&scene, button));
+            next.x - one.x - one.width
+        });
+        assert!(ends.into_iter().all(|gap| gap == 12), "side by side");
+    }
+    scene.screens = None;
+    assert_eq!(face().button(&scene, Button::Close), close);
+    assert_eq!(
+        face().button(&scene, Button::Size),
+        size,
+        "as with one screen"
+    );
+    assert_eq!(face().hit(&scene, (size.x - 60, 24)), None);
 }

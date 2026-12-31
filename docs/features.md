@@ -602,6 +602,10 @@ asks and answers, and shows the picture if the program `deskweave-media` lies be
 - After a no or a stop, that computer can ask again in a minute, and then twice as long each time, up to an hour. If nobody answered,
   it is at most five minutes, unless a no before has made it longer.
 
+- With several screens the one who looks can go from one to the next, with the small screens in the bar above the picture. So far this
+  works with X11. The question is the same, and one yes counts for all of them; "MacBook sees all 3 screens" stands here while somebody
+  looks. GNOME and KDE show the one that you pick in the question of the desktop.
+
 ## Leaving features out of the program
 
 Every feature belongs to a Cargo feature, so a build can leave it out and be smaller:

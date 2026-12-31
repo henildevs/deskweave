@@ -722,8 +722,14 @@ stream of its own; the rest goes through one lasting stream each way, which begi
 | `5` drawn | who looks | number of the newest picture that the view shows (4 bytes). Those before it count, too |
 | `6` seen | who looks | `1` if somebody can see the view, else `0`. The first message: only with it the two are connected |
 | `7` shape | who is seen | the pointer: width, height, and x and y of its tip (2 bytes each), then its dots `0xAARRGGBB`, the colours multiplied by A, packed with LZ4. At most `384` x `384` |
+| `8` screens | who is seen | from which picture on (4 bytes), which screen is shown and how many there are (1 byte each), both from 1. Only if there are `2` to `9`: before the first picture, and as the answer to each `9` |
+| `9` choose | who looks | the screen that it wants to see (1 byte), `1` to `9` |
 
-What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 40 notes in 10 s, or a third picture before the first of them is *drawn*. Of the places and shapes the view takes only the newest, as often as its screen can show it.
+What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 40 notes or 40 `8` in 10 s, or a third picture before the first of them is *drawn*. Of the places and shapes the view takes only the newest, as often as its screen can show it.
+
+**Several screens.** They count from left to right, and the upper one first. How many there are stays as it is until the end. The screen changes only for a `9`: at most once in 500 ms, and not before
+who looks has drawn the picture that the last `8` names. Of several `9` only the newest counts. The number in `8` is that of the first picture of the screen; of the last picture before it if the new one looks the same or is dark. If the wanted one is
+gone, the next one is shown, and if that is the old one, `8` says so. Who looks sends no second `9` before it has the `8`.
 
 **The end.** Who ends it resets a stream of its own, and the other end answers by closing the connection. Both do it with the
 number of the reason: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6` `permission`,

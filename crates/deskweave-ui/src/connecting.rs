@@ -574,6 +574,7 @@ impl Desk {
         };
         Walk {
             system: System::here(),
+            screens: sees.as_ref().map_or(1, |sight| sight.screens),
             other: sees.map_or_else(
                 || going.other.clone(),
                 |sight| {
@@ -1538,13 +1539,13 @@ mod tests {
         for id in ["c", "gone"] {
             let mut desk = types();
             desk.all["screen"] = json!({ "now": null, "last": null, "sign": { "number": 7, "device": id, "stage": "ends",
-                "name": "Desk", "shows": true, "seen": true, "leaveOpen": false } });
+                "name": "Desk", "shows": true, "seen": true, "screens": 3, "leaveOpen": false } });
             desk.follow();
             assert!(page_of(&desk) == Step::Seen);
             assert_eq!(desk.walk(&desk.known()).other.name, "Desk", "{id}");
             assert_eq!(
                 shown(&desk).title.replace(['\u{2068}', '\u{2069}'], ""),
-                "Desk sees this screen"
+                "Desk sees all 3 screens"
             );
         }
         let mut desk = types();

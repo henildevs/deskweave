@@ -19,7 +19,7 @@ use crate::way::tests::one_end;
 use crate::way::{call, read_from_view};
 
 /// Runs a session, with `sender` at the other end. Gives why it ended, how many bytes of parts lay with the view at most
-/// if it takes nothing, and how many parts, notes and news of the pointer there were.
+/// if it takes nothing, and how many parts, notes, screens and news of the pointer there were.
 async fn against<F: Future<Output = ()>>(
     takes: bool,
     sender: impl FnOnce(Connection) -> F,
@@ -44,7 +44,7 @@ async fn against_and_count<F: Future<Output = ()>>(
         let (held, parts) = (held.clone(), parts.clone());
         let hoard = std::sync::Mutex::new(Vec::new());
         Arc::new(move |new| {
-            if let News::Pointer(..) | News::Note(..) = new {
+            if let News::Pointer(..) | News::Note(..) | News::Screens(..) = new {
                 parts.fetch_add(1, Ordering::Relaxed);
             }
             if let News::Part(bytes, room) = new {
@@ -101,6 +101,7 @@ async fn nonsense_ends_the_session() {
     let from_a_view = FromView::Got(1).write();
     let strange_note = vec![0, 0, 0, 1, 3, 9];
     let cut_note = vec![0, 0, 0, 1, 3, 1];
+    let screens = |shown, of| vec![0, 0, 0, 6, 8, 0, 0, 0, 1, shown, of];
     let two_parts = [&part_head(20)[..], &[7; 20], &part_head(20), &[7; 20]].concat();
     for bytes in [
         too_long,
@@ -110,6 +111,8 @@ async fn nonsense_ends_the_session() {
         from_a_view,
         strange_note,
         cut_note,
+        screens(3, 2),
+        screens(1, 10),
         two_parts,
         Vec::new(),
         vec![0xff; 5],
@@ -125,7 +128,12 @@ async fn a_flood_of_notes_or_of_lasting_streams_ends_the_session() {
     // They stay open: an end of a lasting stream would be a reason, too.
     let mut streams = Vec::new();
     // Once too often, and a place that is none.
-    for flood in [note.repeat(41), vec![0, 0, 0, 3, 2, 0, 0, 0]] {
+    let screens = [0, 0, 0, 6, 8, 0, 0, 0, 1, 1, 2];
+    for flood in [
+        note.repeat(41),
+        screens.repeat(41),
+        vec![0, 0, 0, 3, 2, 0, 0, 0],
+    ] {
         let sender = async |connection: Connection| {
             let mut stream = connection.open_uni().await.expect("a stream");
             stream.write_all(&flood).await.expect("it goes out");
@@ -162,7 +170,12 @@ fn notes_may_come_for_hours() {
 #[tokio::test]
 async fn many_places_at_once_are_one_and_hold_up_nothing() {
     let places = Pointer::Place(Some((1, 2))).write().repeat(5000);
-    let notes = [0, 0, 0, 1, 3, 1].repeat(20);
+    // Each of the two has its own limit.
+    let notes = [
+        [0, 0, 0, 1, 3, 1].repeat(40),
+        [0, 0, 0, 6, 8, 0, 0, 0, 1, 1, 2].repeat(40),
+    ]
+    .concat();
     let mut streams = Vec::new();
     let sender = async |connection: Connection| {
         let mut stream = connection.open_uni().await.expect("a stream");
@@ -174,7 +187,7 @@ async fn many_places_at_once_are_one_and_hold_up_nothing() {
     };
     // Nobody takes the place here, so the view hears of it only once.
     let (end, _, news) = against(true, sender).await;
-    assert_eq!((end, news), (End::Closed, 1 + 20));
+    assert_eq!((end, news), (End::Closed, 1 + 80));
 }
 
 #[test]

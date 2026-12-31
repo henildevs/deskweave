@@ -228,7 +228,7 @@ impl Desk {
     }
 
     /// As the settings of the desktop do it.
-    fn set_scale(&self, percent: u32) {
+    pub fn set_scale(&self, percent: u32) {
         let text = format!("Xft.dpi:\t{}\n", 96 * percent / 100);
         let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
         self.conn
@@ -357,6 +357,12 @@ impl Desk {
         self.point(x, y);
         self.input(BUTTON_PRESS_EVENT, 1, 0, 0);
         self.input(BUTTON_RELEASE_EVENT, 1, 0, 0);
+    }
+
+    /// At this place of the view.
+    pub fn click_on_it(&self, x: i16, y: i16) {
+        let (_, at) = self.view().expect("a view");
+        self.click(at.x + x, at.y + y);
     }
 
     pub fn key(&self, key: u32) {

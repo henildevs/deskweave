@@ -443,7 +443,7 @@ fn see_nothing(mut view: View, mut file: File) {
                     writeln!(file, "{new:?}").expect("room on the disk");
                 }
             }
-            News::Connected => {}
+            News::Connected | News::Screens(_) => {}
         }
     }
     // The thread of the network ends the program.
