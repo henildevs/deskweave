@@ -738,6 +738,7 @@ pub fn capabilities() -> Capabilities {
         last_seen: None,
         follows: false,
         always_sees: None,
+        last_look: None,
     };
     // It plays an older program, which pairs by `kdeconnect.pair`.
     let mut lists = features::Features::default().capabilities(Some(&device));
@@ -832,6 +833,7 @@ pub fn save_device(
         last_seen: None,
         follows: false,
         always_sees: None,
+        last_look: None,
     };
     trust.keep(device).wait().expect("save");
     device_id

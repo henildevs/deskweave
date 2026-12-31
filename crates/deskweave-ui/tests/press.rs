@@ -478,7 +478,19 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("No", "Sight no 7 mac"),
         ],
     ),
-    ("screen-seen", &[STOP, ALL, SEND, FOLDER, OPEN, FORGET]),
+    (
+        "screen-seen",
+        &[
+            STOP,
+            STOP,
+            ("Ask first", "Sight forget"),
+            ALL,
+            SEND,
+            FOLDER,
+            OPEN,
+            FORGET,
+        ],
+    ),
     ("screen-seen-map", &[STOP]),
     (
         "screen-seen-settings",
@@ -493,7 +505,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("screen-seen-pair", &[STOP]),
-    ("screen-sign", &[STOP, ALL, SEND, FOLDER, OPEN, FORGET]),
+    (
+        "screen-sign",
+        &[STOP, STOP, ALL, SEND, FOLDER, OPEN, FORGET],
+    ),
     (
         "screen-leaves",
         &[("Close it", "Close "), ("Leave it open", "Sight stay")],
@@ -554,6 +569,41 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             FORGET,
         ],
     ),
+    (
+        "screen-last",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            ("Ask first", "Sight forget"),
+            FORGET,
+        ],
+    ),
+    (
+        "screen-last-asks",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    (
+        "screen-last-old",
+        &[
+            ALL,
+            SEND,
+            FOLDER,
+            ("See its screen", "Sight ask"),
+            OPEN,
+            FORGET,
+        ],
+    ),
+    ("screen-last-away", &[ALL, OPEN, FORGET]),
     ("pointer-there", &[]),
     ("driven", &[]),
     ("driven-settings", DRIVEN),
@@ -912,10 +962,16 @@ fn who_sees_this_screen_stays_in_view() {
     ] {
         for size in SIZES {
             let c = open(name, Theme::Light, size);
-            let stops: Vec<_> = c.buttons().into_iter().filter(|b| b.0 == "Stop").collect();
-            let [(_, stop)] = &stops[..] else {
-                panic!("{}: {} times", c.what, stops.len());
+            let mut stops: Vec<_> = c.buttons().into_iter().filter(|b| b.0 == "Stop").collect();
+            stops.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+            // The page of the one that looks has another one, beside "Looks at it now". In a low app it has to be scrolled to.
+            let is_right = match name {
+                "screen-seen" | "screen-sign" if size.1 >= 860 => stops.len() == 2,
+                "screen-seen" | "screen-sign" => matches!(stops.len(), 1 | 2),
+                _ => stops.len() == 1,
             };
+            assert!(is_right, "{}: {} times “Stop”", c.what, stops.len());
+            let (_, stop) = &stops[0];
             let before = c.draw();
             wheel(&c, -60.0);
             let after = c.draw();

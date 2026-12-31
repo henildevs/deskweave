@@ -59,6 +59,9 @@ pub struct TrustedDevice {
     /// It sees this screen without a question. Only beside the right [`features::SCREEN_LOOK`], and only from the answer
     /// "Always" to a question. The text is what the desktop gave, so that it does not ask either, or empty.
     pub always_sees: Option<Token>,
+    /// When it last began to see this screen, in seconds. Only from a look that has begun to send. For the people here: it
+    /// goes to no other computer.
+    pub last_look: Option<i64>,
 }
 
 impl TrustedDevice {
@@ -104,6 +107,8 @@ struct TrustRecord<'a> {
     follows: bool,
     #[serde(rename = "alwaysSees", skip_serializing_if = "Option::is_none")]
     always_sees: Option<&'a str>,
+    #[serde(rename = "lastLook", skip_serializing_if = "Option::is_none")]
+    last_look: Option<i64>,
 }
 
 pub struct TrustStore {
@@ -228,6 +233,10 @@ impl TrustStore {
                 last_seen: rec["lastSeen"].as_i64(),
                 follows: rec["placeFollows"] == true,
                 always_sees: (rec["alwaysSees"].as_str()).map(|token| Token(token.to_owned())),
+                // What cannot be a time is none.
+                last_look: (rec["lastLook"].as_u64())
+                    .and_then(|at| u32::try_from(at).ok())
+                    .map(i64::from),
                 device_id: device_id.clone(),
             };
             devices.insert(device_id, device);
@@ -345,20 +354,37 @@ impl TrustStore {
     pub fn save_seen(&mut self) {
         let is_new = |d: &&TrustedDevice| d.last_seen >= Some(self.loaded_at);
         for device in self.devices.values().filter(is_new) {
-            let path = self.device_path(&device.device_id);
-            if saving::waits(&path) {
-                drop(self.write(device, Turn::Later));
-                continue;
-            }
-            let bytes = self.encoded(device);
-            // A file that somebody took away to end the trust must not come back.
-            drop(saving::save(&path.clone(), Turn::Later, move || {
-                if path.exists() {
-                    fsutil::write_private(&path, &bytes?)?;
-                }
-                Ok(())
-            }));
+            self.note(device);
         }
+    }
+
+    /// The look that began then has shown something. Each look is written once.
+    #[cfg(feature = "screen")]
+    pub fn looked(&mut self, device_id: &str, at: i64) {
+        let device = self.devices.get_mut(device_id);
+        let new = device.filter(|device| device.last_look != Some(at));
+        if let Some(device) = new {
+            device.last_look = Some(at);
+        } else {
+            return;
+        }
+        if let Some(device) = self.devices.get(device_id) {
+            self.note(device);
+        }
+    }
+
+    /// Writes what nobody here has done. A file that somebody took away to end the trust must not come back for that.
+    fn note(&self, device: &TrustedDevice) {
+        let path = self.device_path(&device.device_id);
+        // This takes the place of what somebody here did and still waits for the disk, such as a new pair.
+        let is_theirs = saving::waits(&path) == Some(Turn::First);
+        let bytes = self.encoded(device);
+        drop(saving::save(&path.clone(), Turn::Later, move || {
+            if is_theirs || path.exists() {
+                fsutil::write_private(&path, &bytes?)?;
+            }
+            Ok(())
+        }));
     }
 
     /// Counts at once, and until the next start also if it cannot be saved.
@@ -409,6 +435,7 @@ impl TrustStore {
             last_seen: dev.last_seen,
             follows: dev.follows,
             always_sees: dev.always_sees.as_ref().map(|token| &*token.0),
+            last_look: dev.last_look,
         };
         serde_json::to_vec_pretty(&rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
@@ -464,6 +491,7 @@ pub(crate) mod tests {
             last_seen: None,
             follows: false,
             always_sees: None,
+            last_look: None,
         }
     }
 
@@ -522,6 +550,7 @@ pub(crate) mod tests {
                 last_seen: Some(1797865999),
                 follows: true,
                 always_sees: Some(Token("x_y".to_owned())),
+                last_look: Some(1797866001),
             })
             .wait()
             .expect("save");
@@ -565,6 +594,8 @@ pub(crate) mod tests {
         assert!(dev.follows);
         assert_eq!(dev.always_sees, Some(Token("x_y".to_owned())));
         assert!(!format!("{dev:?}").contains("x_y"), "it is in no log");
+        // Also in a build that has no screen.
+        assert_eq!(dev.last_look, Some(1797866001));
 
         let saved = fs::read_to_string(&file_path).expect("read");
         let again = reloaded.encoded(dev).expect("JSON");
@@ -584,6 +615,10 @@ pub(crate) mod tests {
             ("ownColour", serde_json::json!({ "colour": "pink" })),
             ("ownColour", serde_json::json!("sky")),
             ("lastSeen", serde_json::json!("today")),
+            ("lastLook", serde_json::json!("today")),
+            ("lastLook", serde_json::json!(-1)),
+            ("lastLook", serde_json::json!(1.5)),
+            ("lastLook", serde_json::json!(1_u64 << 60)),
         ] {
             let mut file: Value = serde_json::from_str(&saved).expect("JSON");
             file[field] = wrong;
@@ -595,8 +630,10 @@ pub(crate) mod tests {
                 dev.colour.is_some(),
                 dev.own_colour.is_some(),
                 dev.last_seen.is_some(),
+                dev.last_look.is_some(),
             ];
-            let expected = ["label", "colour", "ownColour", "lastSeen"].map(|name| name != field);
+            let names = ["label", "colour", "ownColour", "lastSeen", "lastLook"];
+            let expected = names.map(|name| name != field);
             assert_eq!(left, expected, "{field}");
         }
 
@@ -791,6 +828,59 @@ pub(crate) mod tests {
         let saving = store.set_always(&id, false).expect("it is new");
         saving.wait().expect("save");
         assert_eq!(saved(), None);
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn a_look_is_written_once_and_brings_no_file_back() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        let mut store = TrustStore::load(tmp.path()).expect("load");
+        let mut laptop = device(&id, &[]);
+        laptop.cert_pem = cert_pem;
+        store.keep(laptop).wait().expect("save");
+        let file = tmp.path().join("trusted").join(format!("{id}.json"));
+        let looked = |store: &mut TrustStore, at| {
+            store.looked(&id, at);
+            saving::all_until(Turn::Later).wait().expect("all");
+        };
+        let saved = || {
+            let store = TrustStore::load(tmp.path()).expect("load");
+            store.get(&id).expect("paired").last_look
+        };
+        assert_eq!(saved(), None);
+        for at in [5, 3] {
+            looked(&mut store, at);
+            assert_eq!(saved(), Some(at), "the newest one, whatever the clock says");
+        }
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&file).expect("stat").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::write(&file, "not touched").expect("write");
+        looked(&mut store, 3);
+        assert_eq!(fs::read_to_string(&file).expect("read"), "not touched");
+        fs::remove_file(&file).expect("remove");
+        looked(&mut store, 6);
+        assert!(!file.exists(), "somebody has ended the trust by hand");
+        let slow = || saving::slow(&tmp.path().join("slow"));
+        let disk = slow();
+        let again = store.get(&id).expect("paired").clone();
+        drop(store.keep(again));
+        store.looked(&id, 7);
+        drop(disk);
+        saving::all_until(Turn::Later).wait().expect("all");
+        assert_eq!(saved(), Some(7), "a new pair is written, too");
+        let disk = slow();
+        store.looked(&id, 8);
+        store.looked(&id, 9);
+        fs::remove_file(&file).expect("remove");
+        drop(disk);
+        saving::all_until(Turn::Later).wait().expect("all");
+        assert!(!file.exists(), "the second one knows it, too");
+        store.looked("somebody", 7);
+        assert!(store.get("somebody").is_none());
     }
 
     /// S9 of plan 11: who gets the right back is asked again.

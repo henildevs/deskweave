@@ -118,9 +118,11 @@ pub fn save(
     add(Some(file.to_owned()), turn, Box::new(act))
 }
 
-/// Whether something still waits to write or remove `file`.
-pub fn waits(file: &Path) -> bool {
-    (disk().jobs.iter()).any(|job| job.file.as_deref() == Some(file))
+/// The turn of what still waits to write or remove `file`.
+pub fn waits(file: &Path) -> Option<Turn> {
+    let disk = disk();
+    let job = (disk.jobs.iter()).find(|job| job.file.as_deref() == Some(file));
+    job.map(|job| job.turn)
 }
 
 /// Nothing waits or is under way: what is on the disk is the newest, and who finds nothing to do there needs no thread.
@@ -260,7 +262,7 @@ mod tests {
         let held = save(Path::new("order/held"), Turn::First, move || {
             wait.recv().map_err(io::Error::other)
         });
-        while waits(Path::new("order/held")) {
+        while waits(Path::new("order/held")).is_some() {
             std::thread::sleep(Duration::from_millis(1));
         }
         add(&|file, turn, what| {
