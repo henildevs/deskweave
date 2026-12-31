@@ -401,6 +401,8 @@ mod tests {
         assert_eq!(says(&desk, "c")[2], "moves", "one does not hide the other");
         hear(&mut desk, &[&job(6, "in", "c", "running", [0, 2]), &first]);
         assert_eq!(says(&desk, "c")[2], "moves", "nor what comes in");
+        hear(&mut desk, &[&job(6, "in", "c", "waiting", [0, 2]), &first]);
+        assert_eq!(says(&desk, "c")[2], "moves", "nor what is about to");
         let mut begins = job(8, "out", "c", "waiting", [0, 2]);
         begins["at"] = json!(now());
         hear(&mut desk, &[&begins, &first]);
@@ -576,6 +578,7 @@ mod tests {
         let mut second = failed(9, "b", [1, 2]);
         second["unsure"] = json!(true);
         hear(&mut desk, &[&second, &other, &first]);
+        assert_eq!(says(&desk, "b")[1], "One may be missing");
         assert_eq!(says(&desk, "b")[3], "Send again");
         desk.sent.last_mut().expect("one").unsure = false;
         hear(&mut desk, &[&second, &other, &first]);
@@ -714,6 +717,43 @@ mod tests {
         assert!(desk.known().early[0].why.starts_with(why));
     }
 
+    /// The rest of one is not something new that takes the place of the others.
+    #[test]
+    fn the_other_one_is_offered_after_it() {
+        let mut desk = two();
+        ours(&mut desk, 6, "b", &["x", "y"]);
+        ours(&mut desk, 7, "b", &["a", "b", "c"]);
+        let failed = |id, files| with_why(job(id, "out", "b", "failed", files), "disk_full");
+        let old = [failed(7, [0, 3]), failed(6, [1, 2])];
+        hear(&mut desk, &[&old[0], &old[1]]);
+        looked_at(&mut desk);
+        desk.act(Act::Rest, "b");
+        let begins = |id, state, files| {
+            let mut job = job(id, "out", "b", state, files);
+            job["at"] = json!(now());
+            job
+        };
+        let mut again = begins(8, "running", [0, 3]);
+        answer(&mut desk, Ok(json!({ "transfer": 8 })));
+        hear(&mut desk, &[&again, &old[0], &old[1]]);
+        assert_eq!(says(&desk, "b")[2], "moves");
+        (again["state"], again["filesDone"]) = (json!("done"), json!(3));
+        hear(&mut desk, &[&again, &old[0], &old[1]]);
+        assert_eq!(
+            says(&desk, "b"),
+            ["Not finished", "1 of 2 arrived", "cross", "Send the rest"]
+        );
+        looked_at(&mut desk);
+        desk.act(Act::Rest, "b");
+        let rest = ("send", json!({ "id": "b", "paths": ["/x/y"] }));
+        assert_eq!(desk.tried.last(), Some(&rest));
+        answer(&mut desk, no("busy"));
+        // Something new does.
+        sleep(Duration::from_millis(3));
+        hear(&mut desk, &[&begins(9, "done", [1, 1]), &again]);
+        assert_eq!(says(&desk, "b"), [""; 4]);
+    }
+
     /// "Stop" was at the same place until just now, and a press on that must send nothing.
     #[test]
     fn a_late_press_on_stop_sends_nothing() {
@@ -797,6 +837,11 @@ mod tests {
         let part = seen(&desk);
         assert_eq!((&*part.arrived[0].text, part.files.len()), (text, 0));
         assert_eq!(part.said.send.act, Act::Send);
+        // Somebody here stops it.
+        let mut desk = two();
+        hear(&mut desk, &[&running]);
+        hear(&mut desk, &[&job(7, "out", "b", "cancelled", [1, 3])]);
+        assert_eq!(says(&desk, "b"), ["Stopped", "1 of 3 arrived", "cross", ""]);
         // What this app sends gets its number only with the answer, and is not there twice.
         let mut desk = two();
         desk.send("b".into(), vec![("/x/a".into(), Some(1))]);
