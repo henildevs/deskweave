@@ -174,13 +174,6 @@ impl Resized {
         let rows = self.down.of(what.y, what.height);
         let (old_width, width) = (self.from.0 as usize, usize::from(self.picture.width));
         for y in rows.clone() {
-            // Made larger, about every second row is as the one before.
-            if y > rows.start && self.down.near[y] == self.down.near[y - 1] {
-                let before = (y - 1) * width + columns.start..(y - 1) * width + columns.end;
-                let at = y * width + columns.start;
-                self.picture.pixels.copy_within(before, at);
-                continue;
-            }
             let [above, below] = self.down.near[y].map(|y| &old[y * old_width..][..old_width]);
             let new = &mut self.picture.pixels[y * width..][columns.clone()];
             for ([left, right], new) in self.across.near[columns.clone()].iter().zip(new) {
