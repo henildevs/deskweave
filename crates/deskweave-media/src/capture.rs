@@ -215,7 +215,9 @@ impl Screen {
     pub fn screens(&self) -> (u8, u8) {
         match self {
             Self::X11(x11) => x11.screens(),
-            _ => (1, 1),
+            Self::Wayland(wayland) => wayland.screens(),
+            // The person has picked one in the question of the desktop.
+            Self::Portal(_) => (1, 1),
         }
     }
 
@@ -223,7 +225,8 @@ impl Screen {
     pub fn choose(&mut self, number: u8) -> Result<bool, End> {
         match self {
             Self::X11(x11) => x11.choose(number),
-            _ => Ok(false),
+            Self::Wayland(wayland) => wayland.choose(number),
+            Self::Portal(_) => Ok(false),
         }
     }
 
@@ -327,6 +330,35 @@ pub fn clock(clock: libc::clockid_t) -> Duration {
     // SAFETY: it only writes to `time`. It cannot fail with the clocks that we ask.
     unsafe { libc::clock_gettime(clock, &raw mut time) };
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// More screens than this are not offered.
+#[cfg(target_os = "linux")]
+const MOST: usize = crate::message::MOST_SCREENS as usize;
+
+/// Left edge, upper edge, width and height.
+#[cfg(target_os = "linux")]
+type Place = (i32, i32, i32, i32);
+
+/// The numbers of the screens to choose from: from left to right, and the upper one first. Two at the same place show the
+/// same, so they are one.
+#[cfg(target_os = "linux")]
+fn in_order(all: &[(Place, u32)], main: u32) -> Vec<u32> {
+    let (mut numbers, mut last) = (Vec::new(), None);
+    // The sort of the library would cost 8 KB.
+    loop {
+        let rest = all.iter().filter(|(at, _)| Some(*at) > last);
+        let Some((at, number)) = rest.min_by_key(|(at, number)| (*at, *number != main)) else {
+            break;
+        };
+        last = Some(*at);
+        numbers.push(*number);
+    }
+    if let Some(shown @ MOST..) = numbers.iter().position(|number| *number == main) {
+        numbers.swap(shown, MOST - 1);
+    }
+    numbers.truncate(MOST);
+    numbers
 }
 
 /// The pointer's picture, with every second, third, ... pixel if it is too large.

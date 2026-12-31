@@ -729,8 +729,8 @@ stream of its own; the rest goes through one lasting stream each way, which begi
 What breaks this ends the session, as does a number that was not sent or comes twice, a second lasting stream, more than 40 notes or 40 `8` in 10 s, or a third picture before the first of them is *drawn*. Of the places and shapes the view takes only the newest, as often as its screen can show it.
 
 **Several screens.** They count from left to right, and the upper one first. How many there are stays as it is until the end. The screen changes only for a `9`: at most once in 500 ms, and not before
-who looks has drawn the picture that the last `8` names. Of several `9` only the newest counts. The number in `8` is that of the first picture of the screen; of the last picture before it if the new one looks the same or is dark. If the wanted one is
-gone, the next one is shown, and if that is the old one, `8` says so. Who looks sends no second `9` before it has the `8`.
+who looks has drawn the picture that the last `8` names. Of several `9` only the newest counts. The number in `8` is that of the first picture of the screen; of the last picture before it if the new one looks the same or is dark. A dark one
+is told by a note `4` before its `8`, also if the one before was dark. If the wanted one is gone, the next one is shown, and if that is the old one, `8` says so. Who looks sends no second `9` before it has the `8`.
 
 **The end.** Who ends it resets a stream of its own, and the other end answers by closing the connection. Both do it with the
 number of the reason: `0` `closed`, `1` `stopped`, `2` `silent`, `3` `refused`, `4` `display_gone`, `5` `nothing_to_show`, `6` `permission`,

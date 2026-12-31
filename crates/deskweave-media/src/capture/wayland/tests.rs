@@ -31,6 +31,8 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1:
 
 use super::*;
 use crate::capture::Screen;
+use crate::screen::Real;
+use crate::show::{New, Source};
 use crate::tiles::{Coder, Decoder, Offer};
 
 const WIDTH: usize = 640;
@@ -277,6 +279,16 @@ impl Desk {
         self.pixels = pixels;
     }
 
+    /// Over the surfaces it is 16 x 16 and all blue, held at 3, 5. Without this there is none.
+    fn show_pointer(&mut self) {
+        let own = self.drawer.compositor.as_ref().expect("there");
+        let own = own.create_surface(&self.queue.handle(), ());
+        let buffer = self.buffer((16, 16), &[0xff00_00ff; 256]);
+        own.attach(Some(&buffer), 0, 0);
+        own.commit();
+        self.drawer.cursor = Some(own);
+    }
+
     fn put_pointer(&mut self, x: u32, y: u32) {
         let (width, height) = (self.size.0 as u32, self.size.1 as u32);
         let mouse = self.mouse.as_ref().expect("made in the beginning");
@@ -287,8 +299,14 @@ impl Desk {
 
     /// Switches the first display on or off, as a program that saves power does it.
     fn switch(&mut self, mode: Mode) {
+        self.switch_one(0, mode);
+    }
+
+    fn switch_one(&mut self, display: usize, mode: Mode) {
+        self.drawer.mode = None;
         let power = self.drawer.power.as_ref().expect("power");
-        let power = power.get_output_power(&self.drawer.outputs[0], &self.queue.handle(), ());
+        let output = &self.drawer.outputs[display];
+        let power = power.get_output_power(output, &self.queue.handle(), ());
         power.set_mode(mode);
         // A new sway does it only a moment later.
         self.until("the switch", |drawer| drawer.mode == Some(mode));
@@ -364,7 +382,11 @@ impl View {
                 return most;
             }
             let left = end.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "never seen: {what}");
+            let seen = self.decoder.picture().map(|p| {
+                let other = p.pixels.iter().filter(|dot| **dot != p.pixels[0]).count();
+                (p.width, p.height, p.scale, p.pixels[0], other)
+            });
+            assert!(!left.is_zero(), "never seen: {what}, but {seen:x?}");
             is_readable(wayland, left.min(news.again.unwrap_or(left)));
         }
     }
@@ -377,13 +399,15 @@ impl View {
     }
 }
 
+fn version() -> String {
+    let mut sway = Command::new("sway");
+    let version = sway.arg("--version").output().expect("sway");
+    String::from_utf8_lossy(&version.stdout).into_owned()
+}
+
 /// Only there the pointer comes beside the picture.
 fn is_new_sway() -> bool {
-    let version = Command::new("sway")
-        .arg("--version")
-        .output()
-        .expect("sway");
-    let version = String::from_utf8_lossy(&version.stdout).into_owned();
+    let version = version();
     let number = version.strip_prefix("sway version 1.");
     number.is_some_and(|rest| {
         let digits = rest.split(|c: char| !c.is_ascii_digit()).next();
@@ -430,7 +454,7 @@ fn every_change_arrives_exactly() {
     let mut wayland = desk.look();
     println!(
         "with {}",
-        if matches!(wayland.way, Way::Ext(_)) {
+        if matches!(wayland.way, Some(Way::Ext(_))) {
             "ext-image-copy-capture"
         } else {
             "wlr-screencopy"
@@ -443,7 +467,7 @@ fn every_change_arrives_exactly() {
         desk.draw_part(5 + turn, 7, 3, 9, RED + turn as u32);
         let new = view.shows(&desk, &mut wayland, "a small change");
         // Without this protocol an older labwc always says that all of it is new. The coder compares it anyway.
-        let is_exact = matches!(wayland.way, Way::Ext(_));
+        let is_exact = matches!(wayland.way, Some(Way::Ext(_)));
         assert!(
             !is_exact || new < WIDTH * HEIGHT / 4,
             "{new} pixels are said to be new"
@@ -454,11 +478,15 @@ fn every_change_arrives_exactly() {
     desk.draw(|x, y| (x * 7919 + y * 104_729) as u32 & 0xff_ffff);
     view.shows(&desk, &mut wayland, "all of it");
     // Each request is given back, or their numbers would grow for ever.
-    let number = match wayland.state.screen.asked.as_ref().expect("the next one") {
+    let number = number_of_the_next(&wayland);
+    assert!(number < 40, "{number}");
+}
+
+fn number_of_the_next(wayland: &Wayland) -> u32 {
+    match wayland.state.screen.asked.as_ref().expect("the next one") {
         Asked::Ext(frame) => frame.id().protocol_id(),
         Asked::Wlr(frame, _) => frame.id().protocol_id(),
-    };
-    assert!(number < 40, "{number}");
+    }
 }
 
 /// With a limit: else it would only never end.
@@ -555,14 +583,7 @@ fn the_pointer_is_beside_the_picture_or_in_it() {
         return;
     }
     let mut desk = Desk::new(1);
-    // The surface has a pointer of its own: 16 x 16, all blue, held at 3, 5.
-    let qh = desk.queue.handle();
-    let own = desk.drawer.compositor.as_ref().expect("there");
-    let own = own.create_surface(&qh, ());
-    let buffer = desk.buffer((16, 16), &[0xff00_00ff; 256]);
-    own.attach(Some(&buffer), 0, 0);
-    own.commit();
-    desk.drawer.cursor = Some(own);
+    desk.show_pointer();
     desk.cover(0);
     desk.draw(|_, _| 0);
     let mut wayland = desk.look();
@@ -577,7 +598,7 @@ fn the_pointer_is_beside_the_picture_or_in_it() {
         let first = blue.clone().next().map(|(at, _)| (at % WIDTH, at / WIDTH));
         (blue.count(), first)
     };
-    let is_beside = matches!(&wayland.way, Way::Ext(watched) if watched.is_beside);
+    let is_beside = matches!(wayland.way, Some(Way::Ext(_))) && wayland.is_beside;
     assert_eq!(is_beside, is_new_sway());
     if !is_beside {
         view.until(&mut wayland, "the pointer", |p| {
@@ -665,6 +686,240 @@ fn only_the_first_display_is_shown() {
     }
 }
 
+/// All of it in one colour, and as large as this. There may be a pointer on it, and with another scale the desktop mixes
+/// something into its edges.
+fn is_all(size: (u16, u16, u16), colour: u32) -> impl Fn(&crate::tiles::Picture) -> bool {
+    move |p| {
+        let mut rows = p.pixels.chunks(p.width.into()).skip(2);
+        let rows = rows.by_ref().take(usize::from(p.height).saturating_sub(4));
+        let inside = rows.flat_map(|row| &row[2..row.len() - 2]);
+        let other = inside.filter(|dot| **dot != colour).count();
+        (p.width, p.height, p.scale) == size && other < 1000
+    }
+}
+
+#[test]
+fn each_display_can_be_chosen_and_those_that_cannot_be_shown_are_passed_over() {
+    const GREEN: u32 = 0xff00;
+    const PLAIN: (u16, u16, u16) = (640, 480, 120);
+    const LARGE: (u16, u16, u16) = (800, 600, 150);
+    if !is_on("a chosen display") {
+        return;
+    }
+    let mut desk = Desk::new(4);
+    let names = [0, 1, 2, 3].map(|n| desk.name(n));
+    // The first one of the desktop is in the middle, larger and with another scale. The third is higher, but further to the
+    // right. The last one is turned.
+    for (n, words) in [
+        (0, "--pos 9000,0"),
+        (1, "--pos 0,0"),
+        (0, "--pos 640,480 --custom-mode 800x600 --scale 1.25"),
+        (3, "--pos 700,0"),
+        (2, "--pos 2000,0 --transform 90"),
+    ] {
+        desk.display(&names[n], &words.split(' ').collect::<Vec<_>>());
+    }
+    desk.show_pointer();
+    for (display, colour) in [(1, RED), (0, BLUE), (3, GREEN), (2, 0)] {
+        let surface = desk.cover(display);
+        desk.fill(surface, colour);
+    }
+    let (mut wayland, mut view) = (desk.look(), View::new());
+    view.until(&mut wayland, "the first", is_all(PLAIN, RED));
+    assert_eq!(wayland.screens(), (1, 3), "the turned one is not offered");
+
+    assert_eq!(wayland.choose(2), Ok(true));
+    view.until(&mut wayland, "the second", is_all(LARGE, BLUE));
+    assert_eq!(wayland.screens(), (2, 3));
+    desk.fill(1, BLUE + 1);
+    view.until(&mut wayland, "what is new there", is_all(LARGE, BLUE + 1));
+    for nothing in [0, 2, 4, u8::MAX] {
+        assert_eq!(wayland.choose(nothing), Ok(false));
+        assert_eq!(wayland.screens(), (2, 3));
+    }
+    assert_eq!(wayland.choose(3), Ok(true));
+    view.until(&mut wayland, "the third", is_all(PLAIN, GREEN));
+    // All displays together are 2480 x 960.
+    desk.put_pointer(255, 120);
+    for (chosen, there) in [(1, None), (3, Some((288, 240)))] {
+        assert_eq!(wayland.choose(chosen), Ok(true));
+        assert!(wayland.news().expect("news").pointer);
+        wakes(&mut wayland, &mut view, ms(500));
+        let there = there.filter(|_| is_new_sway());
+        assert_eq!(wayland.pointer().expect("pointer").place, there);
+    }
+    // At rest it is as before.
+    let (count, news) = wakes(&mut wayland, &mut view, ms(1000));
+    assert_eq!((count, news), (0, News::default()));
+    // Whatever belonged to the one before is given back, or the numbers would grow for ever.
+    for _ in 0..10 {
+        for (chosen, size, colour) in [(1, PLAIN, RED), (2, LARGE, BLUE + 1), (3, PLAIN, GREEN)] {
+            assert_eq!(wayland.choose(chosen), Ok(true));
+            view.until(&mut wayland, "each one", is_all(size, colour));
+        }
+    }
+    let number = number_of_the_next(&wayland);
+    assert!(number < 60, "{number}");
+
+    // One is gone, and then the other is turned and gone.
+    desk.display(&names[0], &["--off"]);
+    assert_eq!(wayland.choose(1), Ok(true));
+    view.until(&mut wayland, "the first", is_all(PLAIN, RED));
+    assert_eq!(wayland.choose(2), Ok(true));
+    assert_eq!(wayland.screens(), (3, 3), "as many as at the beginning");
+    view.until(&mut wayland, "the next one", is_all(PLAIN, GREEN));
+    // Hyprland tells nobody when a display is turned.
+    let turned: &[_] = if version().starts_with("Hyprland") {
+        &["--off"]
+    } else {
+        &["--transform", "90"]
+    };
+    for words in [turned, &["--off"]] {
+        desk.display(&names[1], words);
+        assert_eq!(wayland.choose(1), Ok(true), "the old one begins anew");
+        assert_eq!(wayland.screens(), (3, 3));
+        view.step(&mut wayland);
+    }
+    desk.fill(2, GREEN + 1);
+    view.until(&mut wayland, "it goes on", is_all(PLAIN, GREEN + 1));
+    desk.display(&names[3], &["--off"]);
+    let end = Instant::now() + ms(10_000);
+    let over = loop {
+        match wayland.news() {
+            Err(over) => break over,
+            Ok(_) => assert!(Instant::now() < end, "it goes on"),
+        }
+    };
+    assert_eq!(over, End::Gone);
+}
+
+#[test]
+fn two_displays_at_the_same_place_are_one() {
+    if !is_on("two at one place") {
+        return;
+    }
+    let desk = Desk::new(2);
+    for display in [0, 1] {
+        desk.display(&desk.name(display), &["--pos", "0,0"]);
+    }
+    assert_eq!(desk.look().screens(), (1, 1));
+    desk.display(&desk.name(1), &["--pos", "640,0"]);
+    assert_eq!(desk.look().screens(), (1, 2));
+}
+
+/// A wish, or the picture before it that is drawn now: nothing moves here that could tell of it.
+#[test]
+fn a_ring_wakes_a_desktop_that_stands_still() {
+    if !is_on("a ring") {
+        return;
+    }
+    let mut desk = Desk::new(2);
+    desk.display(&desk.name(1), &["--pos", "3000,0"]);
+    desk.display(&desk.name(0), &["--pos", "0,0"]);
+    desk.cover(0);
+    desk.fill(0, RED);
+    let mut source = Real::of(Screen::Wayland(desk.look()));
+    let end = Instant::now() + ms(10_000);
+    while let Some(new) = source.wait(Some(ms(500))).expect("it goes on") {
+        match new {
+            New::Picture => drop(source.grab().expect("a picture")),
+            _ => drop(source.pointer().expect("pointer")),
+        }
+        assert!(Instant::now() < end, "it never stands still");
+    }
+    let bell = source.bell().expect("there is a choice");
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            sleep(ms(300));
+            bell();
+        });
+        let (begin, new) = (Instant::now(), source.wait(Some(ms(10_000))));
+        assert!(matches!(new, Ok(Some(New::Wish))));
+        let took = begin.elapsed();
+        assert!(took > ms(200) && took < ms(2000), "{took:?}");
+    });
+    // It has rung only once.
+    assert!(matches!(source.wait(Some(ms(300))), Ok(None)));
+}
+
+/// As the program does it, with what it tells the view.
+#[test]
+fn from_a_dark_display_to_another_dark_one_and_back() {
+    if !is_on("from dark to dark") {
+        return;
+    }
+    // Whether another program has the switches, so that nobody tells us.
+    for is_taken in [false, true] {
+        let mut desk = Desk::new(3);
+        for (display, place) in [
+            (1, "3000,0"),
+            (2, "4000,0"),
+            (0, "0,0"),
+            (1, "640,0"),
+            (2, "1280,0"),
+        ] {
+            desk.display(&desk.name(display), &["--pos", place]);
+        }
+        for (display, colour) in [(0, RED), (1, BLUE), (2, BLUE)] {
+            let surface = desk.cover(display);
+            desk.fill(surface, colour);
+        }
+        if is_taken {
+            // Somebody has looked at them before, so the desktop knows their size.
+            let (mut early, mut view) = (desk.look(), View::new());
+            for display in [2, 3] {
+                assert_eq!(early.choose(display), Ok(true));
+                view.until(&mut early, "the light one", is_all((640, 480, 120), BLUE));
+            }
+        }
+        desk.switch_one(1, Mode::Off);
+        desk.switch_one(2, Mode::Off);
+        let taken = is_taken.then(|| {
+            let power = desk.drawer.power.as_ref().expect("power");
+            [1, 2]
+                .map(|n| power.get_output_power(&desk.drawer.outputs[n], &desk.queue.handle(), ()))
+        });
+        desk.queue.roundtrip(&mut desk.drawer).expect("a desktop");
+        let mut source = Real::of(Screen::Wayland(desk.look()));
+        // `None`: a picture. Meanwhile somebody draws, or looks at the clock.
+        let next = |source: &mut dyn Source, draws: &mut dyn FnMut()| loop {
+            match source.wait(Some(ms(300))).expect("it goes on") {
+                Some(New::ScreenOff(is)) => break Some(is),
+                Some(New::Picture) => {
+                    source.grab().expect("a picture");
+                    break None;
+                }
+                Some(New::Pointer) => drop(source.pointer().expect("pointer")),
+                Some(New::Wish) | None => draws(),
+            }
+        };
+        let end = Instant::now() + ms(20_000);
+        let mut nobody = || assert!(Instant::now() < end, "nothing comes");
+        assert_eq!(next(&mut *source, &mut nobody), None);
+        for (chosen, is_dark) in [(2, true), (3, true), (2, true), (1, false)] {
+            assert_eq!(source.choose(chosen), Ok(true));
+            assert_eq!(source.screens(), (chosen, 3));
+            assert_eq!(next(&mut *source, &mut nobody), Some(is_dark), "{chosen}");
+        }
+        assert_eq!(next(&mut *source, &mut nobody), None);
+        assert_eq!(source.choose(3), Ok(true));
+        assert_eq!(next(&mut *source, &mut nobody), Some(true));
+        for power in taken.into_iter().flatten() {
+            power.destroy();
+        }
+        desk.switch_one(2, Mode::On);
+        // Asked again after a while, a sway without a screen gives a picture only when something is drawn after that.
+        let mut turn = 0;
+        let mut draws = || {
+            assert!(turn < 60, "nothing comes");
+            turn += 1;
+            desk.fill(2, turn);
+        };
+        assert_eq!(next(&mut *source, &mut draws), Some(false));
+        assert_eq!(next(&mut *source, &mut draws), None);
+    }
+}
+
 #[test]
 fn a_pointer_on_another_display_is_none_and_costs_nothing() {
     if !is_on("a pointer on another display") {
@@ -674,12 +929,7 @@ fn a_pointer_on_another_display_is_none_and_costs_nothing() {
     desk.display(&desk.name(1), &["--pos", "3000,0"]);
     desk.display(&desk.name(0), &["--pos", "0,0"]);
     desk.display(&desk.name(1), &["--pos", "640,0"]);
-    let own = desk.drawer.compositor.as_ref().expect("there");
-    let own = own.create_surface(&desk.queue.handle(), ());
-    let buffer = desk.buffer((16, 16), &[0xff00_00ff; 256]);
-    own.attach(Some(&buffer), 0, 0);
-    own.commit();
-    desk.drawer.cursor = Some(own);
+    desk.show_pointer();
     // On the other display there is only the desktop, with a pointer that looks different.
     desk.cover(0);
     desk.fill(0, RED);
@@ -775,7 +1025,7 @@ fn a_display_that_sleeps_costs_nothing_and_comes_back() {
     // It works although somebody looks: the desktop lets only one program at a time do this.
     desk.switch(Mode::Off);
     // The older protocol refuses, with the newer one nothing comes at all.
-    let is_old = matches!(wayland.way, Way::Wlr(_));
+    let is_old = matches!(wayland.way, Some(Way::Wlr(_)));
     let (_, news) = wakes(&mut wayland, &mut view, ms(500));
     assert_eq!((news.is_dark, news.again.is_some()), (is_old, is_old));
     desk.draw_part(10, 10, 50, 50, RED);
