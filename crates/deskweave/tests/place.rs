@@ -232,7 +232,8 @@ fn two_real_ones_agree_however_fast_somebody_chooses() {
         until_agreed(&both);
     }
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(is_agreed(&both), Ok(()), "it stays so");
+    // It stays so. The file can be later than what they say: nobody waits for the disk here.
+    until_agreed(&both);
 }
 
 /// Both choose at the same moment, and both take it back: it ends, and the same on both.
@@ -618,4 +619,17 @@ fn who_loses_its_place_to_another_one_hears_it_too() {
             assert_eq!(heard(peer).last(), Some(&told));
         }
     }
+}
+
+#[test]
+fn a_word_about_the_place_brings_no_file_back() {
+    let mut d = start();
+    let peer = RawLinkPeer::connect_and_pair(&d, ID, "Laptop");
+    place(&d, ID, "right");
+    wait_until("it is saved", || follows(&d, ID) == false);
+    fs::remove_file(d.trusted_path(ID)).expect("remove");
+    peer.send(&says("right", false));
+    is_read(&d, &peer);
+    assert_eq!(d.stop().code(), Some(0));
+    assert!(!d.trusted_path(ID).exists());
 }
