@@ -201,6 +201,12 @@ pub(super) async fn run(
         }
     }
     mgr.shutdown().await;
+    #[cfg(all(target_os = "linux", feature = "kvm-portal"))]
+    {
+        super::remote_desktop::last_answers().await;
+        // Nobody hears of an answer any more, also of one that came right before the end.
+        mgr.forget_permissions();
+    }
 }
 
 pub(super) async fn on_event(mgr: &mut KvmManager, ev: KvmEvent) {

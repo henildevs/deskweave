@@ -22,6 +22,7 @@ use deskweave_core::portal::{
     ask_lock, call, create_session, find_portal, is_from, portal_number, read, response, take,
     text, watch_name,
 };
+use deskweave_core::screen_line::ANSWERS;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::time::{Instant, sleep_until};
@@ -33,7 +34,6 @@ use super::Logical;
 use super::displays::Displays;
 use super::words::{self, LONGEST_TOKEN, Word};
 use crate::capture::{Ask, End, NotOpen, Told};
-use crate::line::ANSWERS;
 use crate::process;
 
 /// The word that begins this process.
