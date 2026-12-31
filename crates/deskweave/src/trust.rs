@@ -62,6 +62,10 @@ pub struct TrustedDevice {
     /// When it last began to see this screen, in seconds. Only from a look that has begun to send. For the people here: it
     /// goes to no other computer.
     pub last_look: Option<i64>,
+    /// How long that look took, in seconds. `None`: it is not over, or nobody saw its end, such as after a crash. A build without
+    /// `screen` keeps only the start.
+    #[cfg(feature = "screen")]
+    pub last_look_for: Option<u32>,
 }
 
 impl TrustedDevice {
@@ -109,6 +113,9 @@ struct TrustRecord<'a> {
     always_sees: Option<&'a str>,
     #[serde(rename = "lastLook", skip_serializing_if = "Option::is_none")]
     last_look: Option<i64>,
+    #[cfg(feature = "screen")]
+    #[serde(rename = "lastLookFor", skip_serializing_if = "Option::is_none")]
+    last_look_for: Option<u32>,
 }
 
 pub struct TrustStore {
@@ -237,6 +244,9 @@ impl TrustStore {
                 last_look: (rec["lastLook"].as_u64())
                     .and_then(|at| u32::try_from(at).ok())
                     .map(i64::from),
+                #[cfg(feature = "screen")]
+                last_look_for: (rec["lastLookFor"].as_u64())
+                    .and_then(|seconds| u32::try_from(seconds).ok()),
                 device_id: device_id.clone(),
             };
             devices.insert(device_id, device);
@@ -358,16 +368,18 @@ impl TrustStore {
         }
     }
 
-    /// The look that began then has shown something. Each look is written once.
+    /// The look that began then has shown something, or is over after so many seconds. Of several in one second, or with a
+    /// clock that was set back, the longest counts. Only a look that has shown something may tell its end.
     #[cfg(feature = "screen")]
-    pub fn looked(&mut self, device_id: &str, at: i64) {
-        let device = self.devices.get_mut(device_id);
-        let new = device.filter(|device| device.last_look != Some(at));
-        if let Some(device) = new {
-            device.last_look = Some(at);
-        } else {
+    pub fn looked(&mut self, device_id: &str, at: i64, seconds: Option<u32>) {
+        let Some(device) = self.devices.get_mut(device_id) else {
+            return;
+        };
+        let is_it = device.last_look == Some(at);
+        if is_it != seconds.is_some() || is_it && device.last_look_for >= seconds {
             return;
         }
+        (device.last_look, device.last_look_for) = (Some(at), seconds);
         if let Some(device) = self.devices.get(device_id) {
             self.note(device);
         }
@@ -436,6 +448,8 @@ impl TrustStore {
             follows: dev.follows,
             always_sees: dev.always_sees.as_ref().map(|token| &*token.0),
             last_look: dev.last_look,
+            #[cfg(feature = "screen")]
+            last_look_for: dev.last_look_for,
         };
         serde_json::to_vec_pretty(&rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
@@ -492,6 +506,8 @@ pub(crate) mod tests {
             follows: false,
             always_sees: None,
             last_look: None,
+            #[cfg(feature = "screen")]
+            last_look_for: None,
         }
     }
 
@@ -551,6 +567,8 @@ pub(crate) mod tests {
                 follows: true,
                 always_sees: Some(Token("x_y".to_owned())),
                 last_look: Some(1797866001),
+                #[cfg(feature = "screen")]
+                last_look_for: Some(840),
             })
             .wait()
             .expect("save");
@@ -596,6 +614,8 @@ pub(crate) mod tests {
         assert!(!format!("{dev:?}").contains("x_y"), "it is in no log");
         // Also in a build that has no screen.
         assert_eq!(dev.last_look, Some(1797866001));
+        #[cfg(feature = "screen")]
+        assert_eq!(dev.last_look_for, Some(840));
 
         let saved = fs::read_to_string(&file_path).expect("read");
         let again = reloaded.encoded(dev).expect("JSON");
@@ -619,6 +639,12 @@ pub(crate) mod tests {
             ("lastLook", serde_json::json!(-1)),
             ("lastLook", serde_json::json!(1.5)),
             ("lastLook", serde_json::json!(1_u64 << 60)),
+            #[cfg(feature = "screen")]
+            ("lastLookFor", serde_json::json!(-1)),
+            #[cfg(feature = "screen")]
+            ("lastLookFor", serde_json::json!("long")),
+            #[cfg(feature = "screen")]
+            ("lastLookFor", serde_json::json!(1_u64 << 60)),
         ] {
             let mut file: Value = serde_json::from_str(&saved).expect("JSON");
             file[field] = wrong;
@@ -631,8 +657,18 @@ pub(crate) mod tests {
                 dev.own_colour.is_some(),
                 dev.last_seen.is_some(),
                 dev.last_look.is_some(),
+                #[cfg(feature = "screen")]
+                dev.last_look_for.is_some(),
             ];
-            let names = ["label", "colour", "ownColour", "lastSeen", "lastLook"];
+            let names = [
+                "label",
+                "colour",
+                "ownColour",
+                "lastSeen",
+                "lastLook",
+                #[cfg(feature = "screen")]
+                "lastLookFor",
+            ];
             let expected = names.map(|name| name != field);
             assert_eq!(left, expected, "{field}");
         }
@@ -841,7 +877,7 @@ pub(crate) mod tests {
         store.keep(laptop).wait().expect("save");
         let file = tmp.path().join("trusted").join(format!("{id}.json"));
         let looked = |store: &mut TrustStore, at| {
-            store.looked(&id, at);
+            store.looked(&id, at, None);
             saving::all_until(Turn::Later).wait().expect("all");
         };
         let saved = || {
@@ -868,19 +904,51 @@ pub(crate) mod tests {
         let disk = slow();
         let again = store.get(&id).expect("paired").clone();
         drop(store.keep(again));
-        store.looked(&id, 7);
+        store.looked(&id, 7, None);
         drop(disk);
         saving::all_until(Turn::Later).wait().expect("all");
         assert_eq!(saved(), Some(7), "a new pair is written, too");
         let disk = slow();
-        store.looked(&id, 8);
-        store.looked(&id, 9);
+        store.looked(&id, 8, None);
+        store.looked(&id, 9, None);
         fs::remove_file(&file).expect("remove");
         drop(disk);
         saving::all_until(Turn::Later).wait().expect("all");
         assert!(!file.exists(), "the second one knows it, too");
-        store.looked("somebody", 7);
+        store.looked("somebody", 7, None);
+        store.looked("somebody", 7, Some(1));
         assert!(store.get("somebody").is_none());
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn a_look_has_one_end() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        let mut store = TrustStore::load(tmp.path()).expect("load");
+        let mut laptop = device(&id, &[]);
+        laptop.cert_pem = cert_pem;
+        store.keep(laptop).wait().expect("save");
+        for (at, seconds, saved) in [
+            (5, Some(1), (None, None)),
+            (5, None, (Some(5), None)),
+            (6, Some(1), (Some(5), None)),
+            (5, Some(60), (Some(5), Some(60))),
+            (5, Some(59), (Some(5), Some(60))),
+            (5, None, (Some(5), Some(60))),
+            (5, Some(61), (Some(5), Some(61))),
+            (6, None, (Some(6), None)),
+        ] {
+            store.looked(&id, at, seconds);
+            saving::all_until(Turn::Later).wait().expect("all");
+            let read = TrustStore::load(tmp.path()).expect("load");
+            let read = read.get(&id).expect("paired");
+            assert_eq!(
+                (read.last_look, read.last_look_for),
+                saved,
+                "{at} {seconds:?}"
+            );
+        }
     }
 
     /// S9 of plan 11: who gets the right back is asked again.

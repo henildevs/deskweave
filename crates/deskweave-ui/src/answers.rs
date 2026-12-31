@@ -746,14 +746,15 @@ pub fn is_offline(all: &Value) -> bool {
     addresses.is_some_and(Vec::is_empty) && !entries(all).any(is_here)
 }
 
-/// When it began to look at this screen the last time. Empty: it never did.
+/// When it looked at this screen the last time. Empty: it never did. `seconds`: how long, if that is known.
 /// `calendar`: `Clock::at`, which gives nothing without a time zone.
-fn last_look(at: &Value, now: u64, calendar: fn(i64) -> Option<Clock>) -> String {
+fn last_look(at: &Value, seconds: &Value, now: u64, calendar: fn(i64) -> Option<Clock>) -> String {
     let Some(at) = at.as_i64() else {
         return String::new();
     };
+    let until = (seconds.as_i64()).and_then(|seconds| calendar(at.checked_add(seconds)?));
     match (calendar(at), calendar(now as i64)) {
-        (Some(then), Some(now)) => w::day_of(&then, &now),
+        (Some(then), Some(now)) => w::day_of(&then, until.as_ref(), &now),
         _ => w::ago(now.saturating_sub(at.unsigned_abs())),
     }
 }
@@ -817,7 +818,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             told: told(all, device),
             older: is_older(all, device),
             always_sees: device["screenAlways"] == true,
-            last_look: last_look(&device["lastLook"], now, Clock::at),
+            last_look: last_look(&device["lastLook"], &device["lastLookFor"], now, Clock::at),
             ways: ["clipboard", "files"].map(|word| (word, way(device, word))),
             other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),
@@ -945,8 +946,11 @@ mod tests {
             assert!(last.starts_with(said), "{days}: {last}");
         }
         for (at, said) in [(NOW - 3 * 3600, "3 hours ago"), (NOW - 86400, "1 day ago")] {
-            assert_eq!(last_look(&json!(at), NOW, |_| None), said);
+            assert_eq!(last_look(&json!(at), &json!(60), NOW, |_| None), said);
         }
+        all["devices"]["devices"][0]["lastLookFor"] = json!(14 * 60);
+        let last = known(&all, NOW).devices[0].last_look.clone();
+        assert!(last.starts_with("today from "), "{last}");
         all["devices"]["devices"][0]["lastLook"] = Value::Null;
         assert_eq!(known(&all, NOW).devices[0].last_look, "");
     }
