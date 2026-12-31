@@ -46,6 +46,7 @@
   stood still in the middle of the screen until you came back.
 - When a Mac stands still for a moment while you control it from another computer, a click still lands where you moved the pointer. It could
   land where the pointer was before.
+- The icon in the menu bar needs less memory: on a Mac with Apple silicon and macOS 26 about 7 MB of its own instead of 10.
 
 **Weave has moved**
 
