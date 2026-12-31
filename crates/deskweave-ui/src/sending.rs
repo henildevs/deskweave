@@ -60,11 +60,6 @@ impl Desk {
                 let it = answers::other(&self.all, &rest.to).name;
                 self.say_for(w::sent_to(&it, rest.is_there, rest.skipped), Some(WARNED));
             }
-            if let (true, at) = (rest.passes(), rest.ended) {
-                later(ARRIVED, move |desk| {
-                    desk.sent.retain(|sent| sent.ended != at);
-                });
-            }
             self.sent.push(rest);
         }
     }
