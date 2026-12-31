@@ -712,6 +712,8 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("map-stopped", &[]),
+    ("map-files-arrived", &[]),
+    ("map-files-sent", &[]),
     ("map-rest-may-come", &[]),
     ("phone-not-finished", &[]),
     (
@@ -767,6 +769,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             OPEN,
             FORGET,
         ],
+    ),
+    (
+        "mac-asks",
+        &[ALL, ("Try again", "Choice "), SEND, FOLDER, OPEN, FORGET],
     ),
     (
         "nothing-on",

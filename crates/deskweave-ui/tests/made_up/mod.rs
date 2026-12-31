@@ -350,6 +350,8 @@ pub const NAMES: &[&str] = &[
     "map-stopped",
     "map-rest-may-come",
     "phone-not-finished",
+    "map-files-arrived",
+    "map-files-sent",
     "counting",
     "saving",
     "empty-files",
@@ -369,6 +371,7 @@ pub const NAMES: &[&str] = &[
     "picture-unseen",
     "problem",
     "both-differ",
+    "mac-asks",
     "place-there",
     "nothing-on",
     "paused",
@@ -511,6 +514,16 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         "old-version" => {
             known.bar = line_on_top(w::OTHER_VERSION.into(), w::START_AGAIN, Act::Resume);
             Open::Map
+        }
+        "mac-asks" => {
+            let (title, text) = w::why("no_permission")?;
+            let problem = Problem {
+                text: text.into(),
+                ..wrong(title, w::TRY_AGAIN)?
+            };
+            known.devices[0].problem = Some(problem.clone());
+            known.devices[0].stops = Some(problem);
+            mac()
         }
         "both-differ" => {
             let place = w::PLACES[0];
@@ -780,8 +793,21 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             Open::Map
         }
         "phone-not-finished" => {
-            let lines = [w::NOT_FINISHED, &w::so_far(1, 3, false)];
-            known.early = vec![early("phone", lines, "broken_off", 2, w::SEND_REST)];
+            let lines = [w::NOT_FINISHED, w::in_doubt(1, 3, false)];
+            known.early = vec![early("phone", lines, "broken_off", 2, w::SEND_AGAIN)];
+            Open::Map
+        }
+        "map-files-arrived" | "map-files-sent" => {
+            let went = |of, files, folders| {
+                // A phone never says that it has a file.
+                let is_there = name == "map-files-arrived" && of != "phone";
+                Early {
+                    done: Some(is_there),
+                    is_folder: folders == 1,
+                    ..early(of, ["", &w::arrived(files, folders, is_there)], "", 0, "")
+                }
+            };
+            known.early = vec![went("mac", 3, 0), went("imac", 1, 1), went("phone", 1, 0)];
             Open::Map
         }
         "counting" => {
@@ -901,7 +927,7 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             mac()
         }
         "map-arrived" => {
-            known.devices[0].came = w::arrived(3, 0);
+            known.devices[0].came = w::arrived(3, 0, true);
             Open::Map
         }
         "problem" => {

@@ -303,15 +303,19 @@ pub fn in_doubt(done: u64, files: u64, stopped: bool) -> &'static str {
 pub fn may_come(files: u64) -> String {
     format!("{files} may still come")
 }
-/// `folders`: how many of them are folders.
-pub fn arrived(files: u64, folders: u64) -> String {
-    match (files, folders) {
-        (1, 0) => "1 file arrived".into(),
-        (1, _) => "1 folder arrived".into(),
-        (n, 0) => format!("{n} files arrived"),
-        (n, folders) if n == folders => format!("{n} folders arrived"),
-        (n, _) => format!("{n} arrived"),
-    }
+/// `folders`: how many of them are folders. `is_there`: as in [`so_far`].
+pub fn arrived(files: u64, folders: u64, is_there: bool) -> String {
+    let what = match (files, folders) {
+        (1, 0) => " file",
+        (1, _) => " folder",
+        (_, 0) => " files",
+        _ if files == folders => " folders",
+        _ => "",
+    };
+    format!(
+        "{files}{what} {}",
+        if is_there { "arrived" } else { "sent" }
+    )
 }
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
@@ -348,10 +352,9 @@ pub fn left(seconds: u64) -> String {
 pub fn cannot_read(name: &str) -> String {
     format!("{} cannot be read", file(name))
 }
-/// `arrived`: the other device has said so. `skipped`: what is in a folder, but cannot be sent.
+/// `arrived`: the other device has said so. `skipped`: what is in a folder, but cannot be sent. At least one.
 pub fn sent_to(it: &str, arrived: bool, skipped: u64) -> String {
     let but = match skipped {
-        0 => String::new(),
         1 => " 1 item in it was not sent, such as a link.".into(),
         _ => format!(" {skipped} items in it were not sent, such as links."),
     };
@@ -581,7 +584,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             concat!(
                 "In the System Settings, under Privacy and Security, Accessibility, turn on ",
                 name!(),
-                ". If you started it in the Terminal, turn on the Terminal."
+                ". Is it missing there? Add it with “+”. Is it on already? Take it out with “−” first. \
+                If you started it in the Terminal, turn on the Terminal."
             ),
         ),
         "password_field" => (
@@ -1187,12 +1191,12 @@ const MACOS_FIRST: &str = "macOS has to allow it first";
 const MACOS_THERE: &str = concat!(
     "There, turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 const MACOS_HERE: &str = concat!(
     "Turn on ",
     name!(),
-    " under Screen Recording. macOS asks again about once a month."
+    " under Screen Recording. If it is missing, add it with “+”. macOS asks again about once a month."
 );
 fn ask_again(seconds: Option<u64>) -> String {
     match seconds.unwrap_or(60).div_ceil(60) {
@@ -1404,6 +1408,20 @@ mod tests {
             }
         }
         assert_eq!(short("The disk is full"), "The disk is full");
+    }
+
+    #[test]
+    fn a_mac_names_the_right_list_and_the_right_button() {
+        let mouse = why("no_permission").unwrap().1;
+        for says in ["Accessibility", "Add it with “+”", "Take it out with “−”"] {
+            assert!(mouse.contains(says), "{says}: {mouse}");
+        }
+        let there = ended("permission", "MacBook", false, true, None).unwrap().1;
+        assert!(there.starts_with("There, "), "{there}");
+        for screen in [there.as_str(), MACOS_HERE] {
+            assert!(screen.contains("under Screen Recording"), "{screen}");
+            assert!(screen.contains("add it with “+”"), "{screen}");
+        }
     }
 
     #[test]

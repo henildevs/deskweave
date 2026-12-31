@@ -78,6 +78,12 @@ pub const CHOOSE_HERE: &str = "Choose here";
 /// The last two words stay in one line.
 pub const TURN_ON_ACCESS: &str = concat!("Turn on ", name!(), " under\u{a0}“Accessibility”");
 pub const MOUSE_NEEDS_IT: &str = "The mouse and keyboard need it.";
+/// After an update macOS can show a switch that is on and does nothing, or no Weave at all.
+pub const MOUSE_NEEDS_IT_MAC: &str = concat!(
+    "The mouse and keyboard need it. Is ",
+    name!(),
+    " missing there? Add it with “+”. Is it on already? Take it out with “−” first."
+);
 pub const ASKS_THERE: &str = "It asks you there.";
 pub const NOT_ALLOWED: &str = "Not allowed yet";
 pub const ASK_AGAIN: &str = "Ask again";
