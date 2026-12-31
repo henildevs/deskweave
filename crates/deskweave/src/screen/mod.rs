@@ -821,7 +821,8 @@ impl Screen {
         if let (FromMedia::Screens { of }, Some(s)) = (&message, &mut state.now)
             && s.may_choose(own)
         {
-            s.screens = Some(*of);
+            // It never changes, see docs/protocol.md.
+            s.screens = s.screens.max(Some(*of));
             return self.changed();
         }
         // Also when the other computer has just ended it.

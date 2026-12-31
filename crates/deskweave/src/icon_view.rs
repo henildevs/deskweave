@@ -365,7 +365,7 @@ impl State {
             Self::Used => "Another computer uses this one",
             Self::Moving => "Something is on its way",
             #[cfg(feature = "screen")]
-            Self::Seen => "Another computer sees this screen",
+            Self::Seen => "Another computer sees your screen",
             Self::Off => "Turned off for now",
         }
     }
@@ -709,7 +709,7 @@ mod tests {
             "Something is on its way",
             "Turned off for now",
             #[cfg(feature = "screen")]
-            "Another computer sees this screen",
+            "Another computer sees your screen",
         ];
         assert_eq!(hints, meant);
     }

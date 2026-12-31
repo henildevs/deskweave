@@ -1913,6 +1913,8 @@ on_the_clock! {
         assert!(marks.has_changed().expect("it runs"), "the icon and the app hear of it");
         assert_eq!(seen(&t), Some(Some(3)));
         program.says(r#"{"say":"drawing"}"#).await;
+        program.says(r#"{"say":"screens","of":2}"#).await;
+        assert_eq!(seen(&t), Some(Some(3)), "never fewer");
         t.looks(ends(1)).await;
         sleep(s(4)).await;
         assert_eq!((seen(&t), t.stage().as_str()), (Some(Some(3)), "none"), "also when it is over");
