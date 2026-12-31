@@ -129,13 +129,7 @@ extern "C" fn on_main(_: c_int) {
                     step(d) == Some(Step::Allow) && page(d).waits
                 });
                 presses_there();
-                // Nothing is noted while the first question of macOS is open. So this does not have to come.
-                for _ in 0..25 {
-                    if notes(other).is_some() {
-                        break;
-                    }
-                    sleep(Duration::from_millis(200));
-                }
+                at_last("macOS has asked there, too", || notes(other));
                 allow(other);
             }
             _ => {}
@@ -185,24 +179,41 @@ fn tells_there(mut what: Value) -> BufReader<UnixStream> {
     line
 }
 
-/// macOS writes to its list, too.
-const WAITS: &str = ".timeout 5000";
-
-/// Whether the app stands in the list of macOS.
+/// Whether the app stands in the list of macOS. It is read without a lock: macOS does not wait for one, but goes on without its
+/// list, notes nothing any more and says no to everybody.
 fn notes(app: &str) -> Option<()> {
+    let list = format!("file:{}?nolock=1", ALLOWED.replace(' ', "%20"));
     let row = format!("SELECT 1 FROM access WHERE client = '{app}'");
-    let rows = does("sudo", &["-n", "sqlite3", "-cmd", WAITS, ALLOWED, &row]);
+    let rows = does("sudo", &["-n", "sqlite3", &list, &row]);
     (!rows.is_empty()).then_some(())
 }
 
 /// As a person does it with the switch in the System Settings: this app may control the computer.
 fn allow(app: &str) {
+    // As long as a question is open, macOS may write its "no" once more. The next one comes a moment after this one.
+    let closes = || {
+        let mut kill = Command::new("sudo");
+        kill.args(["-n", "killall", "universalAccessAuthWarn"]);
+        kill.output().expect("sudo").status
+    };
+    at_last("no question of macOS is open", || {
+        let was_open = closes().success();
+        if was_open {
+            sleep(Duration::from_millis(500));
+        }
+        (!was_open).then_some(())
+    });
     let row = format!(
         "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, \
          indirect_object_identifier, flags) \
          VALUES ('kTCCServiceAccessibility', '{app}', 0, 2, 4, 1, 'UNUSED', 0)"
     );
-    does("sudo", &["-n", "sqlite3", "-cmd", WAITS, ALLOWED, &row]);
+    does(
+        "sudo",
+        &["-n", "sqlite3", "-cmd", ".timeout 5000", ALLOWED, &row],
+    );
+    // It may have met the lock. Started anew, it opens its list again.
+    does("sudo", &["-n", "killall", "-9", "tccd"]);
 }
 
 /// Returns what it writes.
