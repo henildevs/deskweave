@@ -327,6 +327,15 @@ if [[ "$KIND" == "window" ]]; then
   # A press beside the button would look wonderfully light. Each step wakes the window at least once.
   if (( $(wakeups "$pid") - woken < 30 )); then echo "error: the window did not send" >&2; exit 1; fi
   closes
+  opens copied "$LOOK_BIN" login-line light 1060x640
+  sleep 1
+  xdotool mousemove 961 513 click 1  # "Copy the line". What reaches the clipboard for it must not stay awake.
+  wait_for "the press" grep -q copied "${TMP}/copied/log"
+  sleep 1
+  woken="$(wakeups "$pid")"
+  sleep 10
+  check "Window: wakeups over 10 s, after a copy" "$(($(wakeups "$pid") - woken))" "<=" 5 ""
+  closes
   report
 fi
 

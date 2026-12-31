@@ -431,7 +431,7 @@ The smallest build (`--no-default-features`) has its own, tighter limits. Beside
 
 The window has a build profile (`--profile window`) and limits of its own
 (`scripts/budget.sh target/window window`): size, memory (PSS) with the
-daemon running, CPU time to start, CPU time and wakeups at rest, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
+daemon running, CPU time to start, CPU time and wakeups at rest, wakeups after a copy, CPU time while files are sent (with made-up devices), and that closing it ends the program. On macOS only
 the size and the memory (footprint) count.
 
 On Windows the same is measured for the daemon, the command and the window: size, memory (all of it, and what

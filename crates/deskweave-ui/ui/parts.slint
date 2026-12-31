@@ -199,6 +199,8 @@ export component Pressable inherits Rectangle {
                 if (!event.repeat && !Do.wait && !(Do.rest && !root.quick) && (Do.calm || !root.over)) {
                     root.clicked();
                     if (root.once) { Do.downs += 1; }
+                    // The field for the clipboard had the keyboard.
+                    if (root.press.act == Act.copy-line) { focus.focus(); }
                 }
                 return accept;
             }
