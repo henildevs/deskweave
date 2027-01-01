@@ -29,7 +29,7 @@ windows = { version = "=0.62.2", features = [
 # For files that are dropped on the window. winit has both anyway, and uses them for everything but this.
 wayland-client = "=0.31.15"
 x11rb = { version = "=0.13.2", default-features = false }
-zbus = { version = "=5.19.2", default-features = false, features = ["async-io"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"

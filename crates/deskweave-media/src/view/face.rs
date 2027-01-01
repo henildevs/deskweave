@@ -108,7 +108,7 @@ impl Area {
         self.width <= 0 || self.height <= 0
     }
 
-    fn within(self, by: i32) -> Self {
+    pub fn within(self, by: i32) -> Self {
         Self {
             x: self.x + by,
             y: self.y + by,
@@ -158,6 +158,8 @@ impl Letters {
 /// What changes only with the scale.
 pub struct Face {
     scale: f64,
+    /// The fourth byte of each dot that is drawn. 0, but on a Mac it says that the dot is seen.
+    pub over: u32,
     tone: [u32; 4],
     words: BTreeMap<String, Letters>,
     /// The words as the app made them, and for which scale.
@@ -235,6 +237,7 @@ impl Face {
         }
         let mut face = Self {
             scale: 0.0,
+            over: 0,
             tone: tone.map_or(OTHER, |(_, tone)| *tone),
             words: BTreeMap::new(),
             made: (scale, letters),
@@ -415,7 +418,7 @@ impl Face {
         }
     }
 
-    /// `dots` has `width` times `height`. All of them in this area are written, and no other one.
+    /// `dots` has `height` rows, each at least `width` long. All of them in this area are written, and no other one.
     pub fn draw(&self, scene: &Scene, picture: Option<&Picture>, dots: &mut [u32], only: Area) {
         let mode = usize::from(scene.is_dark);
         let all = Area {
@@ -425,7 +428,8 @@ impl Face {
             height: scene.height,
         };
         let mut sheet = Sheet {
-            width: scene.width,
+            row: dots.len() / scene.height.max(1) as usize,
+            over: self.over,
             only: only.and(all),
             dots,
         };
@@ -562,19 +566,25 @@ impl Face {
     }
 }
 
-/// `share` of 255 comes from `new`.
+/// A dot that hides what is below it, on a Mac.
+pub const OVER: u32 = 0xff00_0000;
+
+/// `share` of 255 comes from `new`, and the fourth byte from `old`.
 fn mix(old: u32, new: u32, share: u32) -> u32 {
     let one = |shift: u32| {
         let (old, new) = (old >> shift & 0xff, new >> shift & 0xff);
         ((old * (255 - share) + new * share + 127) / 255) << shift
     };
-    one(16) | one(8) | one(0)
+    old & OVER | one(16) | one(8) | one(0)
 }
 
 struct Sheet<'a> {
-    width: i32,
+    /// How long a row is.
+    row: usize,
     /// Nothing outside of it is touched. It is on the sheet.
     only: Area,
+    /// As in `Face`. Each dot has it from the moment it is written, as the system may look at any time.
+    over: u32,
     dots: &'a mut [u32],
 }
 
@@ -586,7 +596,7 @@ impl Sheet<'_> {
         if !(self.only.y..self.only.y + self.only.height).contains(&y) || to <= from {
             return (from, &mut []);
         }
-        let start = y as usize * self.width as usize;
+        let start = y as usize * self.row;
         (
             from,
             &mut self.dots[start + from as usize..start + to as usize],
@@ -600,6 +610,7 @@ impl Sheet<'_> {
     }
 
     fn picture(&mut self, area: Area, from: (i32, i32), picture: &Picture, ground: u32) {
+        let (over, ground) = (self.over, ground | self.over);
         for y in self.rows(self.only) {
             let (first, row) = self.row(y, 0, i32::MAX);
             if !(area.y..area.y + area.height).contains(&y) {
@@ -615,7 +626,14 @@ impl Sheet<'_> {
                 let x = first + left as i32 - area.x + from.0;
                 let start = (y - area.y + from.1) as usize * usize::from(picture.width);
                 let start = start + x as usize;
-                row[left..right].copy_from_slice(&picture.pixels[start..start + right - left]);
+                let (row, dots) = (&mut row[left..right], &picture.pixels[start..]);
+                if over == 0 {
+                    row.copy_from_slice(&dots[..right - left]);
+                } else {
+                    for (to, dot) in row.iter_mut().zip(dots) {
+                        *to = dot | over;
+                    }
+                }
             }
         }
     }
@@ -639,7 +657,7 @@ impl Sheet<'_> {
                 let one = |shift: u32| {
                     ((under >> shift & 0xff) + (new >> shift & 0xff)).min(0xff) << shift
                 };
-                *dot = one(16) | one(8) | one(0);
+                *dot = under & OVER | one(16) | one(8) | one(0);
             }
         }
     }
@@ -711,7 +729,7 @@ impl Sheet<'_> {
     fn darken(&mut self, area: Area) {
         for y in self.rows(area) {
             for dot in self.row(y, area.x, area.x + area.width).1 {
-                *dot = mix(0, *dot, OLD);
+                *dot = mix(*dot & OVER, *dot, OLD);
             }
         }
     }
@@ -723,6 +741,7 @@ impl Sheet<'_> {
             let (from_start, from_end) = (2 * (at - from) + 1, 2 * (from + length - at) - 1);
             (2 * round - from_start.min(from_end)).max(0) as f32 / 2.0
         };
+        let colour = colour | self.over;
         for y in self.rows(area) {
             let down = depth(y, area.y, area.height);
             let (first, row) = self.row(y, area.x, area.x + area.width);

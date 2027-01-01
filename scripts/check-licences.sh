@@ -10,7 +10,7 @@ grep -q '^=== Licence: ' "$1" || no "$1 is not made with packaging/licences.hbs"
 # hand), so their line must. For every other one there is a file, and about.toml has to point to it.
 known='lyon_(algorithms|extra|geom|path)|taffy|vtable(-macro)?|const-field-offset(-macro)?|block2|dispatch2?|objc-sys|objc2(-encode)?'
 # Only for the Mac: neither a file nor a name in the line. A sentence at the beginning names their author.
-apple='objc2-(app-kit|foundation|quartz-core|core-(foundation|graphics|media|text|video)|screen-capture-kit)'
+apple='objc2-(app-kit|foundation|quartz-core|io-surface|core-(foundation|graphics|media|text|video)|screen-capture-kit)'
 # Only for Windows: all have a file with one and the same line, which `cargo about` does not find. The same sentence.
 microsoft='windows([_-][a-z0-9_-]+)?'
 nameless=$(awk '/^=== Licence: / { users = ""; head = 1; next }
