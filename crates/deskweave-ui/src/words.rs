@@ -1442,6 +1442,27 @@ mod tests {
         ] {
             assert_eq!(why(word).expect(word).0, title);
         }
+        for (word, said) in [
+            ("locked", "Maybe it was locked"),
+            ("remote", "Was used remotely"),
+            ("raised", "An app blocked it"),
+            ("covered", "Screen was covered"),
+            ("password_field", "Mac kept the keys"),
+            ("no_keyboard", "Keyboard was in use"),
+            ("asleep_home", "Was asleep"),
+            ("places_home", "Mouse did not stay"),
+            ("not_now", "Pointer came back"),
+            ("peer_refused", "It took no files"),
+            ("is_folder", "It took no folders"),
+            ("cannot_read", "File was unreadable"),
+            ("too_many", "Too many at once"),
+            ("drag_keys", "A key was held"),
+            ("drag_no_file", "That was no file"),
+            ("drag_off", "Dragging was off"),
+            ("drag_slow", "Files stayed here"),
+        ] {
+            assert_eq!(super::short(why(word).expect(word).0), said);
+        }
     }
 
     /// It gets mixed up with Windows.
