@@ -18,8 +18,6 @@ use crate::view::face::Area;
 
 /// Blue, green, red, and how much of it is seen, one byte each.
 const BGRA: i32 = i32::from_be_bytes(*b"BGRA");
-/// All of it. macOS looks at that byte also in a layer that says it is opaque, and ours is 0 everywhere else.
-const SEEN: u32 = 0xff00_0000;
 /// One is seen, one can be written. The third only if macOS still reads both.
 const MOST: usize = 3;
 /// More areas than these are not kept: then all of it is written.
@@ -41,7 +39,6 @@ pub struct Surface {
 impl Surface {
     pub fn new(below: &CALayer) -> Self {
         let layer = CALayer::new();
-        layer.setOpaque(true);
         below.addSublayer(&layer);
         Self {
             layer,
@@ -78,18 +75,7 @@ impl Surface {
         };
         write(&next.memory, size.1, |dots| {
             for area in next.lacks.take().unwrap_or_else(|| vec![all]) {
-                let area = area.and(all);
                 paints(dots, area);
-                let row = dots.len() / size.1 as usize;
-                for dots in dots
-                    .chunks_mut(row)
-                    .skip(area.y as usize)
-                    .take(area.height as usize)
-                {
-                    for dot in &mut dots[area.x as usize..][..area.width as usize] {
-                        *dot |= SEEN;
-                    }
-                }
             }
         })?;
         next.lacks = Some(Vec::new());
@@ -177,8 +163,56 @@ pub fn quietly(does: impl FnOnce()) {
 }
 
 #[cfg(test)]
+use objc2_core_foundation::CGRect;
+
+/// For `rounds.rs`.
+#[cfg(test)]
+impl Surface {
+    /// Where macOS shows it, how large it is, and its dots.
+    pub fn stands(&self) -> Option<(CGRect, (i32, i32), Vec<u32>)> {
+        // SAFETY: it is only looked at.
+        let shown = unsafe { self.layer.contents() };
+        let last = self.buffers.last();
+        let is = |it: *const u8| shown.as_deref().map(|s| std::ptr::from_ref(s).cast()) == Some(it);
+        assert!(last.map_or(shown.is_none(), |b| is(
+            std::ptr::from_ref(&*b.memory).cast()
+        )));
+        let mut all = Vec::new();
+        write(&last?.memory, self.size.1, |dots| {
+            for row in dots.chunks(dots.len() / self.size.1 as usize) {
+                all.extend_from_slice(&row[..self.size.0 as usize]);
+            }
+        })
+        .expect("it can be read");
+        assert!(all.iter().all(|dot| dot >> 24 == 0xff), "it is seen");
+        Some((self.layer.frame(), self.size, all))
+    }
+
+    /// macOS begins or ends to read some of them.
+    pub fn is_read(&self, mut toss: impl FnMut() -> bool) {
+        for Buffer { memory, .. } in self.buffers.iter().filter(|_| toss()) {
+            if memory.is_in_use() {
+                memory.decrement_use_count();
+            } else {
+                memory.increment_use_count();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// macOS shows the colours as other systems mean them only if the memory says so.
+    #[test]
+    fn its_colours_are_srgb() {
+        let memory = memory((70, 9)).expect("there is room");
+        // SAFETY: words of the system.
+        let (key, name) = unsafe { (kIOSurfaceColorSpace, kCGColorSpaceSRGB) };
+        let space = CGColorSpace::with_name(Some(name)).and_then(|space| space.property_list());
+        assert_eq!(memory.value(key), Some(space.expect("macOS knows it")));
+    }
 
     /// Each buffer was written at another time, and all of them have what came since.
     #[test]
@@ -213,13 +247,15 @@ mod tests {
                         .copy_from_slice(&picture[y * size.0 as usize + x..][..width]);
                 }
             };
+            let before = surface.buffers.last().map(|last| last.memory.clone());
             surface.draw(size, new, paints).expect("it can be written");
             let seen = surface.buffers.last().expect("one");
+            // macOS would not hear of it, and a person would see how it is written.
+            assert_ne!(before.as_ref(), Some(&seen.memory), "the one that was seen");
             write(&seen.memory, size.1, |dots| {
                 let rows = dots.chunks(dots.len() / size.1 as usize);
                 for (is, should) in rows.zip(picture.chunks(size.0 as usize)) {
-                    let should: Vec<_> = should.iter().map(|dot| dot | SEEN).collect();
-                    assert_eq!(is[..size.0 as usize], should, "{n}");
+                    assert_eq!(&is[..size.0 as usize], should, "{n}");
                 }
             })
             .expect("it can be read");

@@ -116,6 +116,11 @@ fn run(view: &mut View) -> Result<(), End> {
     let mut app = App::new(face, view.says.clone(), view.mouth);
     app.title = format!("{name} - {}", deskweave_core::name!());
     app.scene.is_dark = view.dark;
+    // Whatever its layer says, macOS looks at that byte of each dot.
+    #[cfg(target_os = "macos")]
+    {
+        app.face.over = face::OVER;
+    }
     #[cfg(target_os = "linux")]
     hear_of_a_sudden_end(&view.says, view.mouth);
     let _ = events.run_app(&mut app);

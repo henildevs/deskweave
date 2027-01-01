@@ -391,7 +391,8 @@ impl Fit {
         let now = clock();
         let from = (picture.width.into(), picture.height.into());
         let mut wanted = size(from, room).filter(|_| !self.is_one);
-        if self.is_stretched && wanted.is_some_and(|to| grows(from, to)) {
+        // Not one that becomes a dot smaller on its other side: a part of it would be beside the view.
+        if self.is_stretched && wanted.is_some_and(|to| to.0 >= from.0 && to.1 >= from.1) {
             wanted = Some(from);
         }
         let has = self.fitted.as_ref();

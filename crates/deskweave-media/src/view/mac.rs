@@ -108,6 +108,19 @@ impl Dots {
         (picture, stretches): (Option<&Picture>, bool),
         new: Option<&[Area]>,
     ) -> Result<(), End> {
+        // All at once: what is new, and its place. Otherwise the bar could be seen over the whole view for a moment.
+        let mut is = Ok(());
+        quietly(|| is = self.draw_all(face, scene, (picture, stretches), new));
+        is
+    }
+
+    fn draw_all(
+        &mut self,
+        face: &Face,
+        scene: &Scene,
+        (picture, stretches): (Option<&Picture>, bool),
+        new: Option<&[Area]>,
+    ) -> Result<(), End> {
         let Some(picture) = picture.filter(|_| stretches) else {
             let paints = |dots: &mut [u32], area| face.draw(scene, picture, dots, area);
             (self.above).draw((scene.width, scene.height), new, paints)?;
@@ -261,5 +274,37 @@ pub fn takes_no_text(window: &Window) {
         let class = std::ptr::from_ref(view.class()).cast_mut();
         let text = std::mem::transmute::<Text, Imp>(text);
         ffi::class_addMethod(class, sel!(inputContext), text, c"@@:".as_ptr());
+    }
+}
+
+/// For `rounds.rs`: both layers without a view.
+#[cfg(test)]
+impl Dots {
+    pub fn alone() -> Self {
+        let view = CALayer::new();
+        let (below, above) = (Surface::new(&view), Surface::new(&view));
+        Self { view, below, above }
+    }
+
+    pub fn draws(
+        &mut self,
+        face: &Face,
+        scene: &Scene,
+        what: (Option<&Picture>, bool),
+        new: Option<&[Area]>,
+    ) {
+        let size = CGSize::new(scene.width.into(), scene.height.into());
+        self.view
+            .setBounds(CGRect::new(CGPoint::new(0.0, 0.0), size));
+        self.draw(face, scene, what, new).expect("it is drawn");
+    }
+
+    pub fn is_like(&self, other: &Self) -> bool {
+        self.below.stands() == other.below.stands() && self.above.stands() == other.above.stands()
+    }
+
+    pub fn is_read(&self, toss: &mut dyn FnMut() -> bool) {
+        self.below.is_read(&mut *toss);
+        self.above.is_read(toss);
     }
 }
