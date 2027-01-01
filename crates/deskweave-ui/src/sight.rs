@@ -442,7 +442,7 @@ mod tests {
         // What is off here is not blamed on the other one, and the other way round.
         let line = |why| w::why(why).expect("a sentence").1;
         assert!(line("not_allowed").contains("“Its screen”"));
-        assert!(line("not_there").contains("“This computer” there"));
+        assert!(line("not_there").contains("“Your screen” there"));
         let title = |why| w::ended(why, "laptop", false, false, None).expect("told").0;
         assert_eq!(title("forbidden"), "It was turned off here");
         assert!(title("not_there").ends_with(" does not allow it any more"));
@@ -547,7 +547,7 @@ mod tests {
         desk.first()["screenAlways"] = json!(false);
         desk.first()["offers"] = json!(["screen-show"]);
         let last = shown(&desk).right.lines.pop().expect("rows");
-        let said = "Last looked at this computer on 3\u{a0}January 1970";
+        let said = "Last looked at your screen on 3\u{a0}January 1970";
         assert_eq!((&*last.name, &*last.text), ("", said));
         desk.open = Open::Edit("b".into());
         assert_eq!(last_look(&desk), None);
@@ -615,7 +615,7 @@ mod tests {
         let without = text(&desk);
         assert!(without.starts_with("Not here.") && !without.contains("looked"));
         desk.first()["lastLook"] = json!(212_400);
-        let line = "\nLast looked at this computer on 3\u{a0}January 1970";
+        let line = "\nLast looked at your screen on 3\u{a0}January 1970";
         assert_eq!(text(&desk), without + line);
     }
 }
