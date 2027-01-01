@@ -503,6 +503,11 @@ Apple silicon there is room for one step of 16 KiB. The memory and the work at r
 | On a Mac with Intel | 5,500,800 | 5,521,456 | 5,505,024 | 5,529,600 |
 | On a Mac with Apple silicon | 5,012,512 | 5,029,200 | 5,029,888 | 5,046,272 |
 
+**Raised on 1 January 2027, only for the app on Linux, because of zbus 5.19.3:** from 9,179,136 to 9,224,192 bytes. The app went from 9,173,296 to
+9,217,840. What grew is the part of `zbus` with which a program offers objects to others. The app offers none, but the library always brings that part
+along. The next step takes the connections of `zbus` out of the app, as the service did before, and then the limit goes down again. The memory and the
+work at rest keep their limits.
+
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 
 **Tried, not taken: `MallocSpaceEfficient=1` for the app** (30 December, macOS 26 with Apple silicon, eight rounds in turns with the app as it is). The
