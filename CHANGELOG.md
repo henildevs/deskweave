@@ -64,6 +64,9 @@
   is on and does nothing.
 - `scripts/mac-app.sh` takes the permissions of an older build away, so that no old switch stays in the System Settings that does nothing.
 - The icon in the menu bar needs less memory: on a Mac with Apple silicon and macOS 26 about 7 MB of its own instead of 10.
+- The app needs much less of the processor while something moves in it. On a Mac with Intel it is about 15 ms for each picture of a moving ribbon
+  instead of 48, and 33 instead of 65 while a page changes. In a large app it is 34 instead of 129. Before, each small change drew and converted
+  all of the app.
 
 **Weave has moved**
 
@@ -96,6 +99,7 @@
 
 - In full screen the picture fills the screen, also when the other computer has fewer dots, as with a Mac with a fine screen that
   looks at one with 1920 x 1080. Before, it stood in the middle and was half as wide. In a view that you make larger it grows with it.
+- Looking at another computer from a Mac takes far less of the processor, most of all while only the mouse moves.
 - While you scroll on a computer with a large display, its picture is ready sooner, and that computer works less for it.
 
 **Smaller**

@@ -115,6 +115,8 @@ struct Front {
     size: (i32, i32),
     /// The next part gets lost on its way to the screen, as it can on X11 and Windows.
     loses: bool,
+    #[cfg(target_os = "macos")]
+    mac: Option<mac::Dots>,
 }
 
 impl Front {
@@ -132,6 +134,8 @@ impl Front {
             *self = Self {
                 dots: fresh(),
                 size: (all.width, all.height),
+                #[cfg(target_os = "macos")]
+                mac: self.mac.take(),
                 ..Self::default()
             };
         }
@@ -141,6 +145,20 @@ impl Front {
         let picture = app.decoder.picture().map(|all| app.fit.shown(all));
         for area in missing(&app.changes, age, all) {
             app.face.draw(&app.scene, picture, &mut buffer, area);
+        }
+        // The layers of a Mac, beside those that are new and have all of it.
+        #[cfg(target_os = "macos")]
+        if let Some(mac) = &mut self.mac {
+            let what = (picture, app.fit.needs_the_system());
+            let new = (!show_all).then_some(&*shown);
+            let mut anew = mac::Dots::alone();
+            anew.draws(&app.face, &app.scene, what, None);
+            mac.draws(&app.face, &app.scene, what, new);
+            assert!(mac.is_like(&anew), "an old dot on the Mac");
+            mac.is_read(&mut || dice.below(3) == 0);
+            if dice.below(20) == 0 {
+                mac.rests();
+            }
         }
         let is_lost = std::mem::take(&mut self.loses) && !show_all;
         for area in shown.into_iter().filter(|_| !is_lost) {
@@ -193,7 +211,10 @@ fn is_sharp(app: &App) {
 fn acts(app: &mut App, kind: i32, dice: &mut Dice) {
     match kind {
         0 | 1 => {
-            let (width, height) = dice.one(&VIEWS);
+            let (mut width, mut height) = dice.one(&VIEWS);
+            if app.can_stretch && !app.is_x11 && height > 5 {
+                (width, height) = (width + 400, height + 400);
+            }
             app.resize(PhysicalSize::new(width, height));
         }
         2 => app.scale_to(dice.one(&[0.5, 1.0, 1.25, 1.5, 2.0, 3.0])),
@@ -215,7 +236,8 @@ fn acts(app: &mut App, kind: i32, dice: &mut Dice) {
         }
         11 | 12 => app.move_by(dice.below(200) - 100, dice.below(200) - 100),
         _ => {
-            app.hand.holds = dice.below(2) == 0;
+            // It was there before.
+            app.hand.holds = dice.below(2) == 0 && app.hand.at != AWAY;
             let at = (f64::from(dice.below(700)), f64::from(dice.below(500)));
             app.pointer_at(at.into());
         }
@@ -253,13 +275,18 @@ fn app() -> (App, tokio::sync::mpsc::Receiver<Say>) {
     (App::new(face(), says, Box::leak(Box::new(mouth))), said)
 }
 
-fn runs(seed: u32) {
+fn runs(seed: u32, is_mac: bool) {
     let (mut app, mut said) = app();
-    (app.is_x11, app.pointer.every) = (true, Duration::from_millis(8));
+    (app.is_x11, app.pointer.every) = (!is_mac, Duration::from_millis(8));
     // Then the system would make it larger, which nobody does here.
-    app.can_stretch = seed.is_multiple_of(4);
+    app.can_stretch = is_mac || seed.is_multiple_of(4);
     let mut dice = Dice(seed);
     let (newest, mut front) = (Arc::new(Newest::default()), Front::default());
+    #[cfg(target_os = "macos")]
+    {
+        front.mac = is_mac.then(mac::Dots::alone);
+        app.face.over = if is_mac { face::OVER } else { 0 };
+    }
     let mut other = Other {
         size: (333, 217),
         bytes: vec![9; 333 * 217 * 4],
@@ -303,7 +330,7 @@ fn runs(seed: u32) {
             }
             // At rest it has to come by itself to what the other computer shows.
             3 | 4 => {
-                front.loses = dice.below(2) == 0;
+                front.loses = dice.below(2) == 0 && !is_mac;
                 for _ in 0..12 {
                     // Nobody else asks for it.
                     if app.answers.is_asked() {
@@ -337,7 +364,19 @@ fn runs(seed: u32) {
 #[test]
 fn every_dot_is_the_one_of_a_view_that_draws_all_of_it() {
     let all: Vec<_> = (1..=8)
-        .map(|seed| std::thread::spawn(move || runs(seed)))
+        .map(|seed| std::thread::spawn(move || runs(seed, false)))
+        .collect();
+    let bad = all.into_iter().filter_map(|one| one.join().err()).count();
+    assert_eq!(bad, 0, "of 8 runs");
+}
+
+/// The same with what macOS gets: only what is new, in memories that it gives back at any time, and a picture that it makes
+/// larger.
+#[cfg(target_os = "macos")]
+#[test]
+fn every_dot_is_right_on_a_mac_too() {
+    let all: Vec<_> = (1..=8)
+        .map(|seed| std::thread::spawn(move || runs(seed, true)))
         .collect();
     let bad = all.into_iter().filter_map(|one| one.join().err()).count();
     assert_eq!(bad, 0, "of 8 runs");
