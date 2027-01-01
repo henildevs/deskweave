@@ -4,18 +4,22 @@
 //! did. The older way to take the picture (Desktop Duplication) says it. Here it is nothing but a bell: "something changed,
 //! there". The picture itself comes as always.
 //!
-//! Without a bell everything is compared: slower, but never wrong. So it is for a turned display, one at another graphics
-//! card, or while too many programs use it.
+//! Without a bell everything is compared: slower, but never wrong. So it is while too many programs use it, for a display whose
+//! own graphics card does not take the pictures, and on Windows Server 2022 for one that is turned by a quarter.
 
 use std::time::{Duration, Instant};
 
 use windows::Graphics::RectInt32;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_IDENTITY;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
+    DXGI_MODE_ROTATION_ROTATE270,
+};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO, IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication,
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO, IDXGIAdapter, IDXGIDevice, IDXGIOutput, IDXGIOutput1,
+    IDXGIOutputDuplication,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -61,8 +65,9 @@ pub struct Bell {
     since: Instant,
     /// How long it stays away the next time because of that.
     pause: Duration,
-    /// How many dots the display has.
-    whole: i64,
+    /// How large the picture is, and how the display is turned.
+    shown: (i32, i32),
+    turned: DXGI_MODE_ROTATION,
     /// Where the pointer was drawn last, and its size.
     pointer: RECT,
     size: (i32, i32),
@@ -89,23 +94,61 @@ fn now() -> i64 {
     time(ticks)
 }
 
-fn open(device: &ID3D11Device, monitor: HMONITOR) -> Answer<IDXGIOutputDuplication> {
-    // SAFETY: the calls take what the ones before them gave. The last display is followed by an error.
-    unsafe {
-        let card = device.cast::<IDXGIDevice>()?.GetAdapter()?;
-        for n in 0.. {
+/// The display, if it is connected to this card, and how it is turned.
+pub fn output(card: &IDXGIAdapter, monitor: HMONITOR) -> Answer<(IDXGIOutput, DXGI_MODE_ROTATION)> {
+    for n in 0.. {
+        // SAFETY: both only give something. The last display is followed by an error.
+        let (output, is) = unsafe {
             let output = card.EnumOutputs(n)?;
             let is = output.GetDesc()?;
-            if is.Monitor == monitor {
-                // On a turned one the places are other ones than in the picture.
-                if is.Rotation != DXGI_MODE_ROTATION_IDENTITY {
-                    break;
-                }
-                return output.cast::<IDXGIOutput1>()?.DuplicateOutput(device);
-            }
+            (output, is)
+        };
+        if is.Monitor == monitor {
+            return Ok((output, is.Rotation));
         }
     }
     Err(not_ours())
+}
+
+fn open(
+    device: &ID3D11Device,
+    monitor: HMONITOR,
+) -> Answer<(IDXGIOutputDuplication, DXGI_MODE_ROTATION)> {
+    // SAFETY: the calls take what the ones before them gave.
+    unsafe {
+        let card = device.cast::<IDXGIDevice>()?.GetAdapter()?;
+        let (output, turned) = output(&card, monitor)?;
+        let source = output.cast::<IDXGIOutput1>()?.DuplicateOutput(device)?;
+        Ok((source, turned))
+    }
+}
+
+/// The reports name places as they are on a display that nobody has turned. Here they are as in the picture of this size.
+fn upright(part: RECT, (width, height): (i32, i32), turned: DXGI_MODE_ROTATION) -> RECT {
+    let (left, top, right, bottom) = match turned {
+        DXGI_MODE_ROTATION_ROTATE90 => {
+            (width - part.bottom, part.left, width - part.top, part.right)
+        }
+        DXGI_MODE_ROTATION_ROTATE180 => (
+            width - part.right,
+            height - part.bottom,
+            width - part.left,
+            height - part.top,
+        ),
+        DXGI_MODE_ROTATION_ROTATE270 => (
+            part.top,
+            height - part.right,
+            part.bottom,
+            height - part.left,
+        ),
+        _ => return part,
+    };
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
 }
 
 impl Bell {
@@ -113,9 +156,11 @@ impl Bell {
         Self::with(open(device, monitor).ok())
     }
 
-    fn with(source: Option<IDXGIOutputDuplication>) -> Self {
+    fn with(source: Option<(IDXGIOutputDuplication, DXGI_MODE_ROTATION)>) -> Self {
+        let (source, turned) = source.unzip();
         Self {
             source,
+            turned: turned.unwrap_or_default(),
             try_again: Instant::now() + TRY_AGAIN,
             parts: Vec::new(),
             deaf_until: Some(now()),
@@ -124,7 +169,7 @@ impl Bell {
             more: 0,
             since: Instant::now(),
             pause: TRY_AGAIN,
-            whole: 0,
+            shown: (0, 0),
             pointer: RECT::default(),
             size: (0, 0),
             #[cfg(test)]
@@ -145,7 +190,7 @@ impl Bell {
         device: &ID3D11Device,
         monitor: HMONITOR,
         picture: i64,
-        whole: i64,
+        shown: (i32, i32),
     ) -> Option<Vec<RectInt32>> {
         // Only now, with a picture of which all is compared: so nothing is lost that it would have told later.
         if self.large > LARGE {
@@ -165,7 +210,7 @@ impl Bell {
                 ..Self::new(device, monitor)
             };
         }
-        self.whole = whole;
+        self.shown = shown;
         if !self.listen() {
             return None;
         }
@@ -282,7 +327,9 @@ impl Bell {
                         &raw mut is,
                     )
                 }?;
-                self.size = (is.Width as i32, is.Height as i32);
+                // On a turned display it may lie on its side.
+                let side = is.Width.max(is.Height) as i32;
+                self.size = (side, side);
             }
             let told = time(news.LastMouseUpdateTime);
             let (place, (width, height)) = (news.PointerPosition, self.size);
@@ -307,10 +354,14 @@ impl Bell {
             self.deaf_until = Some(told);
         }
         let moved = moved.iter().map(|part| part.DestinationRect);
-        let parts: Vec<_> = moved.chain(drawn.iter().copied()).collect();
+        let parts = moved.chain(drawn.iter().copied());
+        let parts: Vec<_> = parts
+            .map(|part| upright(part, self.shown, self.turned))
+            .collect();
+        let whole = i64::from(self.shown.0) * i64::from(self.shown.1);
         let area =
             |part: &RECT| i64::from(part.right - part.left) * i64::from(part.bottom - part.top);
-        if parts.len() > MANY || parts.iter().map(area).sum::<i64>() > self.whole / 4 {
+        if parts.len() > MANY || parts.iter().map(area).sum::<i64>() > whole / 4 {
             self.large += 1;
         } else {
             (self.large, self.pause) = (0, TRY_AGAIN);
@@ -320,7 +371,9 @@ impl Bell {
 
     fn pointed(&mut self, told: i64, new: RECT) {
         let old = std::mem::replace(&mut self.pointer, new);
-        self.add(told, [old, new]);
+        // No machine of the tests draws it by its graphics card on a turned display. So both places count that it can mean.
+        let turned = [old, new].map(|part| upright(part, self.shown, self.turned));
+        self.add(told, [old, new].into_iter().chain(turned));
     }
 
     fn add(&mut self, told: i64, parts: impl IntoIterator<Item = RECT>) {

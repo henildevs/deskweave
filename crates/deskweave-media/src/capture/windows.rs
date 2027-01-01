@@ -27,7 +27,9 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{CO_E_NOTINITIALIZED, HANDLE, HMODULE, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
+};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
@@ -36,7 +38,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGIFactory1};
 use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
@@ -251,7 +253,23 @@ impl Film {
         if tests::FAILS.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(not_ours());
         }
-        let (device, context) = device()?;
+        // For most it is the same. Should the other one not take it, this one does as well, only without a bell.
+        let first = device(None)?;
+        if let Some(own) = other_card(&first.0, display.monitor)
+            && let Ok(own) = device(Some(&own))
+            && let Ok(film) = Self::on(own, display, size, signal)
+        {
+            return Ok(film);
+        }
+        Self::on(first, display, size, signal)
+    }
+
+    fn on(
+        (device, context): (ID3D11Device, ID3D11DeviceContext),
+        display: Display,
+        size: Option<SizeInt32>,
+        signal: &Arc<Signal>,
+    ) -> Answer<Self> {
         // SAFETY: the calls take what the ones before them gave.
         let (item, for_pool) = unsafe {
             let items: IGraphicsCaptureItemInterop = of_windows(GraphicsCaptureItem::NAME)?;
@@ -316,8 +334,8 @@ impl Film {
     fn changes(&mut self, frame: &Direct3D11CaptureFrame, monitor: HMONITOR) -> Option<Vec<Rect>> {
         let parts = if let Some(bell) = &mut self.bell {
             let time = frame.SystemRelativeTime().ok()?.Duration;
-            let whole = i64::from(self.width) * i64::from(self.height);
-            bell.changes(&self.device, monitor, time, whole)?
+            let shown = (self.width.into(), self.height.into());
+            bell.changes(&self.device, monitor, time, shown)?
         } else {
             let regions = frame.DirtyRegions().ok()?;
             if self.session.DirtyRegionMode().ok()? != GraphicsCaptureDirtyRegionMode::ReportOnly {
@@ -461,13 +479,29 @@ fn inside(start: i32, length: i32, all: u16) -> Option<(u16, u16)> {
     (start < end).then(|| (start as u16, (end - start) as u16))
 }
 
-fn device() -> Answer<(ID3D11Device, ID3D11DeviceContext)> {
+/// The graphics card that the display is connected to, if it is not the one of this device. Only there it has a bell.
+fn other_card(device: &ID3D11Device, monitor: HMONITOR) -> Option<IDXGIAdapter> {
+    // SAFETY: the calls take what the ones before them gave. The last card is followed by an error.
+    unsafe {
+        let card = device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?;
+        if bell::output(&card, monitor).is_ok() {
+            return None;
+        }
+        let all: IDXGIFactory1 = card.GetParent().ok()?;
+        (0..)
+            .map_while(|n| all.EnumAdapters(n).ok())
+            .find(|card| bell::output(card, monitor).is_ok())
+    }
+}
+
+/// On this card, or on the first one.
+fn device(card: Option<&IDXGIAdapter>) -> Answer<(ID3D11Device, ID3D11DeviceContext)> {
     let make = |kind| {
         let (mut device, mut context) = (None, None);
         // SAFETY: it only writes the two, and both are there if it says so.
         unsafe {
             D3D11CreateDevice(
-                None,
+                card,
                 kind,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -480,6 +514,9 @@ fn device() -> Answer<(ID3D11Device, ID3D11DeviceContext)> {
         }?;
         device.zip(context).ok_or_else(Error::empty)
     };
+    if card.is_some() {
+        return make(D3D_DRIVER_TYPE_UNKNOWN);
+    }
     // Without a graphics card Windows computes it itself.
     make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))
 }
@@ -527,7 +564,8 @@ pub struct Windows {
     handed_out: Vec<Rect>,
     /// Windows sends pictures by itself. Only then a bell is trusted, as what it says can come later than the picture.
     is_steady: bool,
-    says: Box<dyn Fn() + Send>,
+    /// Once.
+    says: Option<Box<dyn Fn() + Send>>,
 }
 
 impl Windows {
@@ -560,7 +598,7 @@ impl Windows {
             changes: Vec::new(),
             handed_out: Vec::new(),
             is_steady: false,
-            says,
+            says: Some(says),
         })
     }
 
@@ -570,8 +608,8 @@ impl Windows {
         (shown.map_or(1, |at| at as u8 + 1), self.screens.len() as u8)
     }
 
-    /// Shows this one from now on, or the next one that can be shown. If there is none, the old one begins anew. `false`: it
-    /// just stays.
+    /// Shows this one from now on, or the next one that can be shown. If there is none, the old one begins anew, or
+    /// another one if that is gone by then. `false`: it just stays.
     pub fn choose(&mut self, number: u8) -> Result<bool, End> {
         let (first, all) = (usize::from(number).wrapping_sub(1), self.screens.len());
         if first >= all {
@@ -594,7 +632,10 @@ impl Windows {
             }
         }
         if is_over {
-            self.start_again(None)?;
+            // While a display is pulled out Windows finds none for a moment. Then the old one never comes back, another one does.
+            let others = (0..all).map(|at| self.screens[(first + at) % all]);
+            let ones: Vec<_> = [self.display].into_iter().chain(others).collect();
+            self.start_one_of(&ones, None)?;
         }
         Ok(is_over)
     }
@@ -750,7 +791,9 @@ impl Windows {
         let has_bell = self.film.bell.is_some();
         if !self.is_steady && self.film.bell.as_ref().is_some_and(|bell| bell.is_steady) {
             self.is_steady = true;
-            (self.says)();
+            if let Some(says) = self.says.take() {
+                says();
+            }
         }
         let changes = match changes {
             Some(changes) if !self.all && (self.is_steady || !has_bell) => changes,
@@ -782,11 +825,16 @@ impl Windows {
     }
 
     fn start_again(&mut self, size: Option<SizeInt32>) -> Result<(), End> {
+        self.start_one_of(&[self.display], size)
+    }
+
+    /// The first of them that is there.
+    fn start_one_of(&mut self, ones: &[Display], size: Option<SizeInt32>) -> Result<(), End> {
         self.stop();
         let mut end = End::Gone;
         for pause in LOOK_AGAIN {
             sleep(pause);
-            let Some(display) = self.display.again() else {
+            let Some(display) = ones.iter().find_map(|one| one.again()) else {
                 end = End::Gone;
                 continue;
             };

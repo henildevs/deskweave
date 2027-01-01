@@ -642,7 +642,7 @@ jobs:
       # As before Windows 11 24H2, which no other machine here is.
       - run: |
           cargo test -p deskweave-media --lib --locked -- --nocapture --test-threads=1 _rest every_change nobody_fetches the_pointer_is another_size another_screen begins_anew wakes_the_program nothing_behind a_long_list | Tee-Object -Variable said
-          if ($LASTEXITCODE -or !($said -match 'the bell is there: true')) { throw 'the bell was not tested' }
+          if ($LASTEXITCODE -or !($said -match 'the bell is there: true') -or !($said -match '## another screen$')) { throw 'the bell was not tested' }
         env:
           DESKWEAVE_TEST_SCREEN: windows
           DESKWEAVE_TEST_BELL: 1
