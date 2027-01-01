@@ -1058,7 +1058,11 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
+ "objc2-quartz-core 0.3.2",
  "png",
  "serde_json",
  "slint",
@@ -1824,7 +1828,7 @@ dependencies = [
 [[package]]
 name = "i-slint-backend-winit"
 version = "1.19.1"
-source = "git+https://github.com/withweave/weave?rev=85b2787be331af12e1efa6b75c7226451bd7a4ad#85b2787be331af12e1efa6b75c7226451bd7a4ad"
+source = "git+https://github.com/withweave/weave?rev=dd8cdf74897d5629ae057ef62ec3ae434b47d59a#dd8cdf74897d5629ae057ef62ec3ae434b47d59a"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1844,7 +1848,10 @@ dependencies = [
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
  "pin-weak",

@@ -267,15 +267,14 @@ if [[ "$KIND" == "window" ]]; then
   wait_for "daemon 'idle'" ready idle
   if [[ "$OS" == "Darwin" ]]; then  # CI cannot press a window on a Mac reliably, but it can open one
     mkdir "${TMP}/window"
-    # Each frame is a new picture, and the old ones must be given back. Twice the scale makes them larger,
-    # here about 4 MB each, because the screen of CI cuts the window. A real Retina display needs more.
+    # There are up to three pictures, and at rest only one may stay. Twice the scale makes them larger.
     HOME="${TMP}/window" TMPDIR="${TMP}/idle/run" SLINT_SCALE_FACTOR=2 \
       "$WINDOW_BIN" > "${TMP}/window/log" 2>&1 &
     echo $! > "${TMP}/window/pid"
     DAEMONS="${DAEMONS} window"
     look() { bytes="$(footprint_of "$(pid_of window)")"; }
-    # Without any picture it would need up to 7 MB, with Apple silicon 10.7, and look wonderfully light. With one at least 15.
-    drawn() { look; (( ${bytes:-0} >= 12582912 )); }
+    # Without any picture it would need up to 7 MB, with Apple silicon 10.7, and look wonderfully light. With one at least 13.
+    drawn() { look; (( ${bytes:-0} >= 11534336 )); }
     wait_for "the first picture of the window" drawn
     # 20 s after it, the window says that it has found nothing: that late picture must be given back, too.
     sleep 23
@@ -285,7 +284,7 @@ if [[ "$KIND" == "window" ]]; then
       sleep 1
     done
     check "Window: memory (footprint)" "$((${bytes:-0} / 1024))" "<=" "$MAX_WINDOW_OWN_KIB" KiB
-    if (( ${bytes:-0} < 12582912 )); then echo "error: the window is gone" >&2; exit 1; fi
+    if (( ${bytes:-0} < 11534336 )); then echo "error: the window is gone" >&2; exit 1; fi
     report
   fi
   # opens <name> <program> [argument...]

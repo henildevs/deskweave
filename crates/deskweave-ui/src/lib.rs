@@ -3,6 +3,10 @@
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 slint::include_modules!();
 pub mod frame;
+// Only its tests: our copy of Slint uses it.
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../../../vendor/i-slint-backend-winit/renderer/layer.rs"]
+mod layer;
 pub mod letters;
 mod loom;
 #[cfg(test)]
