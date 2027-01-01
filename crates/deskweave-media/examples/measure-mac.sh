@@ -25,7 +25,7 @@ PY
 
 try() {  # try <name> <what to draw> [with the mouse]
   "$out/draw" "$2" &
-  [[ -z "${3:-}" ]] || python3 "$out/mouse.py" &
+  [[ -z "${3:-}" ]] || exec python3 "$out/mouse.py" &
   sleep 4
   echo "$1: $("$measure" 5 30)"
   [[ -z "${VIEW:-}" ]] || echo "$1, with the view: $("$measure" 5 30 view)"

@@ -218,6 +218,12 @@ impl Both {
         assert_eq!(usize::from(picture.width), screen.width);
         assert_eq!(usize::from(picture.height), screen.height);
         assert!(picture.pixels == screen.pixels(), "another picture");
+        // Both ends have to mean the same when something is copied.
+        let kept = self.coder.there.as_chunks::<4>().0.iter();
+        let kept: Vec<u32> = kept
+            .map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0]))
+            .collect();
+        assert!(kept == screen.pixels(), "the coder kept another picture");
     }
 }
 
@@ -317,6 +323,193 @@ fn what_scrolled_is_copied() {
         screen.scroll(right, -90, |x, y| text(x, y + 2000 * step));
         let bytes = both.show(&screen, &[left, right], 0);
         assert!(bytes * 2 < first, "{bytes} of {first} bytes");
+    }
+}
+
+/// What scrolled: an area, and how far down lies what is there now.
+type Scroll = (Rect, isize);
+
+fn area(x: u16, y: u16, width: u16, height: u16) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// Every tile that is now what stood `by` rows further down, and was something else before. Dot for dot, without any search.
+fn could_be_copied(before: &Screen, now: &Screen, by: isize) -> Vec<usize> {
+    let (old, new, size) = (before.pixels(), now.pixels(), now.frame().size);
+    let is = |tile: Rect, by: isize| {
+        tile.rows().all(|y| {
+            let from = y as isize + by;
+            (0..now.height as isize).contains(&from)
+                && tile
+                    .columns()
+                    .all(|x| new[y * now.width + x] == old[from as usize * now.width + x])
+        })
+    };
+    let tiles = (0..size.tiles()).map(|index| (index, size.tile(index)));
+    let tiles = tiles.filter(|(_, tile)| !is(*tile, 0) && is(*tile, by));
+    tiles.map(|(index, _)| index).collect()
+}
+
+#[test]
+fn all_that_scrolled_is_found_and_nothing_else_is_copied() {
+    // Not a whole number of tiles.
+    let (width, height) = (1001, 777);
+    let (w, h) = (width as u16, height as u16);
+    let whole = area(0, 0, w, h);
+    let (left, right) = (area(0, 0, w / 2, h), area(w / 2, 0, w - w / 2, h));
+    let part = area(203, 71, w - 400, h - 150);
+    let mut scrolls: Vec<Vec<Scroll>> = [1, 37, 64, 101]
+        .iter()
+        .flat_map(|by| [*by, -by])
+        .flat_map(|by| [vec![(whole, by)], vec![(part, by)]])
+        .collect();
+    scrolls.extend([
+        vec![(whole, h as isize / 2)],
+        vec![(whole, h as isize / -2)],
+        vec![(left, 48), (right, -91)],
+        vec![(left, -5), (right, 6)],
+        // Only one column of the eight that are searched went another way.
+        vec![(area(0, 0, w - 130, h), 33), (area(w - 130, 0, 130, h), 77)],
+        vec![(area(0, 0, 130, h), 33), (area(130, 0, w - 130, h), 77)],
+    ]);
+    for scrolls in scrolls {
+        let mut both = Both::new();
+        let mut screen = Screen::new(width, height, text);
+        both.show(&screen, &[], 0);
+        // Twice, as the second time what was copied is what has to be found.
+        for time in 1..3 {
+            let before = screen.clone();
+            for (area, by) in &scrolls {
+                screen.scroll(*area, *by, |x, y| text(x, y + 1000 * time));
+            }
+            let changed: Vec<Rect> = scrolls.iter().map(|(area, _)| *area).collect();
+            let offer = both.coder.offer(both.now, screen.frame(), &changed);
+            assert_eq!(offer, Offer::Begun);
+            let copied: Vec<usize> = (both.coder.tiles.iter())
+                .filter(|(_, what)| matches!(what, What::Copy(_)))
+                .map(|(index, _)| *index)
+                .collect();
+            for (_, by) in &scrolls {
+                let could = could_be_copied(&before, &screen, *by);
+                assert!(could.len() > 9, "{scrolls:?} shows nothing");
+                for index in could {
+                    assert!(copied.contains(&index), "{index} of {scrolls:?} went whole");
+                }
+            }
+            let parts = both.parts(0);
+            both.arrive(parts);
+            both.same(&screen);
+        }
+    }
+}
+
+#[test]
+fn nothing_is_copied_from_beyond_the_screen() {
+    let mut both = Both::new();
+    // The text ends in the lowest tiles. When it has gone up, they are as empty as the last row was.
+    let mut screen = Screen::new(
+        640,
+        832,
+        |x, y| if y < 800 { text(x, y) } else { plain(x, y) },
+    );
+    both.show(&screen, &[], 0);
+    let whole = screen.whole();
+    screen.scroll(whole[0], 37, plain);
+    both.show(&screen, &whole, 0);
+    // And down, with nothing but the first row again above it.
+    let first = screen.pixels();
+    screen.scroll(whole[0], -37, |x, _| first[x]);
+    both.show(&screen, &whole, 0);
+}
+
+#[test]
+fn what_cannot_be_copied_goes_whole_and_exactly() {
+    type Look = fn(usize, usize, usize) -> u32;
+    let looks: [(&str, Look); 5] = [
+        ("to the left", |x, y, t| text(x + 21 * t, y)),
+        ("to the right", |x, y, t| text(x + 9000 - 21 * t, y)),
+        ("rows that repeat", |x, y, t| noise(x, (y + 3 * t) % 8)),
+        ("one colour", |_, _, t| 0x10_1010 * (t as u32 + 1)),
+        ("a film", |x, y, t| noise(x + 31 * t, y * 3 + t)),
+    ];
+    for (name, look) in looks {
+        let mut both = Both::new();
+        for t in 0..4 {
+            let screen = Screen::new(650, 700, |x, y| look(x, y, t));
+            let offer = both.coder.offer(both.now, screen.frame(), &screen.whole());
+            assert_eq!(offer, Offer::Begun);
+            let mut whats = both.coder.tiles.iter().map(|(_, what)| what);
+            assert!(whats.all(|what| matches!(what, What::Pixels)), "{name}");
+            let parts = both.parts(0);
+            both.arrive(parts);
+            both.same(&screen);
+        }
+    }
+}
+
+thread_local! {
+    /// How many columns were searched. The search is the dear part, and nothing else shows it.
+    pub static SEARCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+#[test]
+fn only_what_no_move_explains_is_searched() {
+    type Look = fn(usize, usize, usize) -> u32;
+    // No two rows are the same, so the search cannot fail.
+    let looks: [(&str, Look, usize); 6] = [
+        ("all of it", |x, y, t| noise(x, y + 48 * t), 1),
+        (
+            "two parts",
+            |x, y, t| {
+                noise(
+                    x,
+                    if x < 640 {
+                        y + 48 * t
+                    } else {
+                        y + 9000 - 37 * t
+                    },
+                )
+            },
+            2,
+        ),
+        // Too much is left for one look: seven columns of the twenty are tried.
+        ("a third of a page", |x, y, t| noise(x, y + 260 * t), 7),
+        // Most of it is new, and that may have come from somewhere else.
+        ("most of a page", |x, y, t| noise(x, y + 560 * t), 7),
+        ("a film", |x, y, t| noise(x + 31 * t, y * 3 + t), 7),
+        (
+            "a letter",
+            |x, y, t| if x < 20 * t && y < 18 { 0 } else { text(x, y) },
+            0,
+        ),
+    ];
+    for (name, look, most) in looks {
+        let mut both = Both::new();
+        for t in 0..3 {
+            let screen = Screen::new(1280, 800, |x, y| look(x, y, t));
+            SEARCHES.set(0);
+            both.show(&screen, &screen.whole(), 0);
+            let most = if t == 0 { 0 } else { most };
+            assert_eq!(SEARCHES.get(), most, "{name}");
+        }
+    }
+}
+
+#[test]
+fn every_dot_of_a_row_counts_for_its_sum_and_nothing_else() {
+    for dots in 1..=64 {
+        let row: Vec<u8> = (0..dots * 4).map(|i| i as u8).collect();
+        for at in 0..row.len() {
+            let mut other = row.clone();
+            other[at] ^= 1;
+            let means_something = at % 4 != 3;
+            assert_eq!(sum(&row) != sum(&other), means_something, "{at} of {dots}");
+        }
     }
 }
 
