@@ -1222,6 +1222,118 @@ fn another_monitor_is_never_shown() {
     assert!(begin.elapsed() > ms(3000), "{:?}", begin.elapsed());
 }
 
+fn made_up(n: u16, left: i32, top: i32) -> Display {
+    Display {
+        monitor: HMONITOR(std::ptr::without_provenance_mut(n.into())),
+        name: [n; 32],
+        path: Some([n; 128]),
+        area: RECT {
+            left,
+            top,
+            right: left + 1920,
+            bottom: top + 1080,
+        },
+    }
+}
+
+#[test]
+fn the_screens_to_choose_from() {
+    let main = made_up(1, 0, 0);
+    let (left, right) = (made_up(2, -1920, 0), made_up(3, 1920, 0));
+    let above = made_up(4, 0, -1080);
+    let unknown = Display {
+        path: None,
+        ..made_up(5, 3840, 0)
+    };
+    let numbers = |main: Display, all: &[Display]| -> Vec<u16> {
+        let screens = main.choice(all.to_vec());
+        screens.iter().map(|one| one.name[0]).collect()
+    };
+    let all = [main, unknown, right, above, left];
+    assert_eq!(numbers(main, &all), [2, 4, 1, 3]);
+    // Without a path nobody could go back to it. So it stays alone.
+    assert_eq!(numbers(unknown, &all), [5]);
+    assert_eq!(numbers(main, &[]), [1]);
+    let many: Vec<_> = (1..=40)
+        .map(|n| made_up(n, i32::from(n) * 1920, 0))
+        .collect();
+    assert_eq!(numbers(many[39], &many).last(), Some(&40));
+    assert_eq!(numbers(many[39], &many).len(), crate::capture::MOST);
+}
+
+/// This machine has one display. The other ones are made up, so Windows does not find them.
+#[test]
+fn another_screen_is_shown() {
+    let Some(_one) = is_on("another screen") else {
+        return;
+    };
+    let canvas = Canvas::new();
+    let mut screen = open().expect("a capture");
+    let here = screen.display;
+    assert!(screen.screens.iter().any(|one| one.is(&here)));
+    let (one, two) = (made_up(1, -1920, 0), made_up(2, 1920, 0));
+    screen.screens = vec![one, here, two];
+    for turn in 0..10 {
+        // As if another one had been shown until now.
+        screen.display = one;
+        assert_eq!(screen.screens(), (1, 3));
+        for number in [0, 1, 4] {
+            assert!(!screen.choose(number).expect("it stays"), "{number}");
+        }
+        // The third one is gone, and the one after it is the one that is shown.
+        assert!(!screen.choose(3).expect("it stays"));
+        screen.news().expect("news");
+        canvas.fill(50, 60, 200, 100, |x, y| (x * y * (turn + 1)) as u32);
+        assert!(screen.choose(2).expect("another one"));
+        assert_eq!(screen.screens(), (2, 3));
+        assert!(!screen.came && screen.changes.is_empty(), "of the old one");
+        Both::new().until_exact(&mut screen, "another screen");
+    }
+    // It cannot be shown. So the old one has to begin anew, and that one is gone.
+    screen.display = one;
+    FAILS.store(true, SeqCst);
+    let end = screen.choose(2);
+    FAILS.store(false, SeqCst);
+    assert!(matches!(end, Err(End::Gone)), "{end:?}");
+}
+
+/// The next film does not begin.
+pub static FAILS: AtomicBool = AtomicBool::new(false);
+
+/// A wish of the other side does not wait for the next picture.
+#[test]
+fn a_wish_wakes_the_program() {
+    let Some(_one) = is_on("a wish") else {
+        return;
+    };
+    let alone = open().expect("a capture");
+    let has_bell = crate::screen::Real::of(alone).bell().is_some();
+    let mut screen = open().expect("a capture");
+    assert_eq!(has_bell, screen.screens.len() > 1);
+    screen.screens = vec![screen.display, made_up(1, 1920, 0)];
+    let mut source = crate::screen::Real::of(screen);
+    let mut bell = source.bell().expect("a bell");
+    for _ in 0..5 {
+        let begin = Instant::now();
+        let ringer = std::thread::spawn(move || {
+            sleep(ms(300));
+            bell();
+            bell
+        });
+        loop {
+            match source.wait(Some(ms(5000))).expect("it goes on") {
+                Some(New::Wish) => break,
+                Some(New::Picture) => drop(source.grab().expect("a picture")),
+                Some(_) => {}
+                None => panic!("nothing woke it"),
+            }
+        }
+        let after = begin.elapsed();
+        assert!(after > ms(290) && after < ms(800), "{after:?}");
+        bell = ringer.join().expect("the bell");
+    }
+}
+
 /// Else the other side would go on seeing the last one.
 #[test]
 fn without_a_first_picture_it_ends() {

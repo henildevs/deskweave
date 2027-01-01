@@ -36,7 +36,7 @@ It is in no version yet. How far each step is in `main` stands under [Steps](#st
 | What is drawn | Only what looks different from the last time, on a Mac all of it, as its buffers are always new | A mouse that moves all the time took 13 % to 34 % of a core before |
 | Heavy parts of a system (PipeWire, ScreenCaptureKit, Direct3D) | Only in `deskweave-media`, PipeWire loaded at run time | Without PipeWire everything else still works |
 | Several at once | One session on a computer, in one direction. Everybody else hears "busy" | |
-| Which display | The main one first. With several, a button in the bar has a small screen for each and goes on to the next one: so far on X11, sway, Hyprland and labwc (11h). One that is turned is not among them on Wayland yet. Where the desktop or macOS lets the person choose, that one | No second question and no list: whoever says yes says it for all screens, and the sign says how many they are |
+| Which display | The main one first. With several, a button in the bar has a small screen for each and goes on to the next one: so far on Windows, X11, sway, Hyprland and labwc (11h). One that is turned is not among them on Wayland yet. Where the desktop or macOS lets the person choose, that one | No second question and no list: whoever says yes says it for all screens, and the sign says how many they are |
 | Screen switched off, sleep | Looking keeps no screen on. A display that only goes dark does not end the session: it goes on when the display is back. A reads that it is dark where we can know it. On sway and labwc that is only sure for somebody who connects while it is dark: if it goes dark later, we often cannot see that, and the last picture stays | |
 | Phones | No | |
 
@@ -398,7 +398,7 @@ its pull request (#261) has the number 11h, but it is not the 11h of this table.
 | **11f** | macOS: the picture, with the permission or the chooser; lock, dark display | S8 |
 | **11f2** | macOS, directly after 11f: the fence, the bundle, the chooser for "Once" in a session, and no capture while nobody looks (S6). **`screen` goes into no package for the Mac before this** | S3 while macOS asks; S14; the permission survives an update |
 | **11g** | Windows: capture, lock, fence. Then, and only when 11e has met its conditions for losses and for the mouse, `screen` comes into `full` and `deskweave-media` into the installers | A lock and another desktop in front end the picture within 1 s |
-| **11h** | Choosing one of several displays, also rotated ones and those left of zero. First X11 and all between the two ends, then sway, Hyprland and labwc, then Windows and macOS. Not GNOME and KDE | Done on X11, sway, Hyprland and labwc, there without turned ones: the next screen comes within 1 s though nothing moves on it, one that is gone is passed over, and the sign says "MacBook sees all 3 screens" |
+| **11h** | Choosing one of several displays, also rotated ones and those left of zero. First X11 and all between the two ends, then sway, Hyprland and labwc, then Windows and macOS. Not GNOME and KDE | Done on X11, sway, Hyprland and labwc, there without turned ones, and on Windows: the next screen comes within 1 s though nothing moves on it, one that is gone is passed over, and the sign says "MacBook sees all 3 screens" |
 | **11i** | The graphics card for large moving parts | A film on the whole screen, both have it |
 | **11j** | Using the other computer from here: a plan of its own | |
 

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The main display on Windows. Windows.Graphics.Capture makes a picture when something changed, and says where. Before
-//! Windows 11 24H2 it does neither, and [`bell`] says it. The picture comes through ordinary memory, with the pointer in
-//! it. The yellow border around the display stays, and is not in the picture: Windows itself says "this is seen".
+//! One display on Windows, first the main one. Windows.Graphics.Capture makes a picture when something changed, and
+//! says where. Before Windows 11 24H2 it does neither, and [`bell`] says it. The picture comes through ordinary memory,
+//! with the pointer in it. The yellow border around the display stays, and is not in the picture: Windows itself says
+//! "this is seen".
 //!
 //! **Windows goes on filming behind the lock and behind the question for administrator rights.** So nothing leaves here
 //! without a look at the desktop in front ([`is_in_front`]), and [`watch`] hears of a lock while nothing else happens.
@@ -63,6 +64,7 @@ use windows::core::{
     BOOL, Error, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result as Answer, RuntimeName,
 };
 
+use super::in_order;
 pub use super::{End, News, NotOpen, Pointer};
 use crate::tiles::{Frame, Rect, fits};
 use bell::Bell;
@@ -164,9 +166,8 @@ impl Display {
         })
     }
 
-    /// The same monitor on the same output, after the displays were set up anew. Never another one, and none if Windows does
-    /// not tell which monitor it is: somebody has said yes to this one only.
-    fn again(self) -> Option<Self> {
+    /// All that belong to the desktop. Some that show the same are one.
+    fn all() -> impl Iterator<Item = Self> {
         extern "system" fn one(monitor: HMONITOR, _: HDC, _: *mut RECT, all: LPARAM) -> BOOL {
             // SAFETY: it is the list below, and it is used only while the call lasts.
             unsafe { &mut *(all.0 as *mut Vec<HMONITOR>) }.push(monitor);
@@ -176,8 +177,25 @@ impl Display {
         // SAFETY: the list outlives the call, and `one` takes it for what it is.
         let _ =
             unsafe { EnumDisplayMonitors(None, None, Some(one), LPARAM(&raw mut all as isize)) };
-        let mut all = all.into_iter().filter_map(Self::of);
-        all.find(|now| self.is(now))
+        all.into_iter().filter_map(Self::of)
+    }
+
+    /// The same monitor on the same output, after the displays were set up anew. Never another one, and none if Windows does
+    /// not tell which monitor it is.
+    fn again(self) -> Option<Self> {
+        Self::all().find(|now| self.is(now))
+    }
+
+    /// The ones to choose from. Without a path one could never be found again.
+    fn choice(self, mut all: Vec<Self>) -> Vec<Self> {
+        all.retain(|one| one.path.is_some());
+        let Some(main) = all.iter().position(|one| self.is(one)) else {
+            return vec![self];
+        };
+        let place = |at: RECT| (at.left, at.top, at.right - at.left, at.bottom - at.top);
+        let places = all.iter().zip(0..).map(|(one, n)| (place(one.area), n));
+        let order = in_order(&places.collect::<Vec<_>>(), main as u32);
+        order.into_iter().map(|n| all[n as usize]).collect()
     }
 
     fn is(&self, now: &Self) -> bool {
@@ -218,8 +236,8 @@ struct Film {
     /// Kept until the next film has its own: with the last one Windows ends its connection to what makes the pictures, and leaves
     /// a handle behind each time.
     _item: GraphicsCaptureItem,
-    /// The picture as it was last, where the processor can read it.
-    memory: ID3D11Texture2D,
+    /// The picture as it was last, where the processor can read it. `None`: it is over.
+    memory: Option<ID3D11Texture2D>,
     /// While the processor reads there: the first byte, and how many lie from one row to the next.
     mapped: Option<(*const u8, usize)>,
     width: u16,
@@ -229,6 +247,10 @@ struct Film {
 impl Film {
     /// `size` if it is known better than by the display itself.
     fn start(display: Display, size: Option<SizeInt32>, signal: &Arc<Signal>) -> Answer<Self> {
+        #[cfg(test)]
+        if tests::FAILS.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(not_ours());
+        }
         let (device, context) = device()?;
         // SAFETY: the calls take what the ones before them gave.
         let (item, for_pool) = unsafe {
@@ -262,7 +284,7 @@ impl Film {
         let says = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly);
         #[cfg(test)]
         let says = says.and(tests::says_what_changed());
-        let memory = memory(&device, FORM, width, height)?;
+        let memory = Some(memory(&device, FORM, width, height)?);
         // Else a driver that starts anew leaves us waiting for a picture.
         if let Ok(device) = device.cast::<ID3D11Device4>() {
             // SAFETY: the event lives as long as `signal`, which `Windows` keeps longer than each film with its device.
@@ -334,6 +356,7 @@ impl Film {
             return Err(not_ours());
         }
         self.give_back();
+        let to = self.memory.as_ref().ok_or_else(not_ours)?;
         for part in parts {
             let (left, top) = (u32::from(part.x), u32::from(part.y));
             let area = D3D11_BOX {
@@ -347,26 +370,26 @@ impl Film {
             // SAFETY: the area lies inside of both, and nobody reads our memory now: it was given back.
             unsafe {
                 let area: *const D3D11_BOX = &raw const area;
-                let (to, from) = (&self.memory, picture);
-                (self.context).CopySubresourceRegion(to, 0, left, top, 0, from, 0, Some(area));
+                (self.context).CopySubresourceRegion(to, 0, left, top, 0, picture, 0, Some(area));
             }
         }
         Ok(())
     }
 
     fn give_back(&mut self) {
-        if self.mapped.take().is_some() {
+        if let (Some(_), Some(memory)) = (self.mapped.take(), &self.memory) {
             // SAFETY: whoever had the bytes borrowed `self`, and is done.
-            unsafe { self.context.Unmap(&self.memory, 0) };
+            unsafe { self.context.Unmap(memory, 0) };
         }
     }
 
     /// Waits until all is copied, and makes it ready for `bytes`.
     fn read(&mut self) -> Answer<()> {
         self.give_back();
+        let memory = self.memory.as_ref().ok_or_else(not_ours)?;
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: it only writes where the bytes are.
-        unsafe { (self.context).Map(&self.memory, 0, D3D11_MAP_READ, 0, Some(&raw mut map)) }?;
+        unsafe { (self.context).Map(memory, 0, D3D11_MAP_READ, 0, Some(&raw mut map)) }?;
         self.mapped = Some((map.pData.cast_const().cast(), map.RowPitch as usize));
         if map.pData.is_null() || (map.RowPitch as usize) < usize::from(self.width) * 4 {
             return Err(not_ours());
@@ -384,14 +407,22 @@ impl Film {
         // there. It stays until it is given back, which needs `&mut self`.
         (stride, unsafe { slice::from_raw_parts(start, length) })
     }
-}
 
-/// Then the border goes at once, too.
-impl Drop for Film {
-    fn drop(&mut self) {
+    /// Nothing large stays, so that the next film does not need the same again beside it. The border goes at once, too.
+    fn stop(&mut self) {
         self.give_back();
         let _ = self.session.Close();
         let _ = self.pool.Close();
+        // Windows gives no program two bells.
+        (self.bell, self.memory) = (None, None);
+        // SAFETY: it takes nothing. Without it the card keeps what is given back for its next work.
+        unsafe { self.context.Flush() };
+    }
+}
+
+impl Drop for Film {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -484,6 +515,8 @@ pub struct Windows {
     film: Film,
     watch: Watch,
     display: Display,
+    /// To choose from, as they were at the beginning.
+    screens: Vec<Display>,
     scale: u16,
     /// Our memory does not have the whole picture yet, and since when.
     all: bool,
@@ -519,6 +552,7 @@ impl Windows {
             film: Film::start(display, None, watch.signal()).map_err(text)?,
             watch,
             display,
+            screens: display.choice(Display::all().collect()),
             scale: display.scale().unwrap_or(120),
             all: true,
             since: Instant::now(),
@@ -528,6 +562,51 @@ impl Windows {
             is_steady: false,
             says,
         })
+    }
+
+    /// Which one is shown, and how many there are, both from 1.
+    pub fn screens(&self) -> (u8, u8) {
+        let shown = self.screens.iter().position(|one| one.is(&self.display));
+        (shown.map_or(1, |at| at as u8 + 1), self.screens.len() as u8)
+    }
+
+    /// Shows this one from now on, or the next one that can be shown. If there is none, the old one begins anew. `false`: it
+    /// just stays.
+    pub fn choose(&mut self, number: u8) -> Result<bool, End> {
+        let (first, all) = (usize::from(number).wrapping_sub(1), self.screens.len());
+        if first >= all {
+            return Ok(false);
+        }
+        let mut is_over = false;
+        for at in 0..all {
+            let next = self.screens[(first + at) % all];
+            if next.is(&self.display) {
+                break;
+            }
+            let Some(next) = next.again() else {
+                continue;
+            };
+            self.stop();
+            is_over = true;
+            if let Ok(film) = Film::start(next, None, self.watch.signal()) {
+                (self.film, self.display) = (film, next);
+                return Ok(true);
+            }
+        }
+        if is_over {
+            self.start_again(None)?;
+        }
+        Ok(is_over)
+    }
+
+    /// Ends a `wait`, from any thread. [`Self::was_rung`] then says so once.
+    pub fn bell(&self) -> Box<dyn Fn() + Send> {
+        let signal = self.watch.signal().clone();
+        Box::new(move || signal.ring())
+    }
+
+    pub fn was_rung(&self) -> bool {
+        self.watch.signal().was_rung()
     }
 
     /// Windows makes the pictures by itself, so there is nothing to ask for.
@@ -692,13 +771,18 @@ impl Windows {
         Ok(None)
     }
 
-    fn start_again(&mut self, size: Option<SizeInt32>) -> Result<(), End> {
+    /// Nothing of the old capture goes out any more.
+    fn stop(&mut self) {
+        self.film.stop();
         (self.all, self.came, self.since) = (true, false, Instant::now());
         self.changes.clear();
         self.handed_out.clear();
-        let _ = self.film.session.Close();
-        // Windows gives no program two of them. Another display has to earn the trust anew.
-        (self.film.bell, self.is_steady) = (None, false);
+        // Another display has to earn the trust anew.
+        self.is_steady = false;
+    }
+
+    fn start_again(&mut self, size: Option<SizeInt32>) -> Result<(), End> {
+        self.stop();
         let mut end = End::Gone;
         for pause in LOOK_AGAIN {
             sleep(pause);
