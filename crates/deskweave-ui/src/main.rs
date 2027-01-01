@@ -439,6 +439,11 @@ fn in_window(change: impl FnOnce(&mut Desk) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || with(change));
 }
 
+/// Something is told differently by then.
+fn draw_after(time: Duration) {
+    later(time, |_| ());
+}
+
 fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
     slint::Timer::single_shot(time, move || with(change));
 }
@@ -728,7 +733,7 @@ impl Desk {
         self.sending();
         // What waits a moment longer is said.
         if answers::list(&self.all["files"]["transfers"]).any(early::may_begin) {
-            later(early::AT_ONCE, |_| ());
+            draw_after(early::AT_ONCE);
         }
         if let Some(failed) = failed.filter(|_| self.all["files"].is_object()) {
             self.sees_broken(&failed);
@@ -782,7 +787,7 @@ impl Desk {
         let is_loading = answers::transfer(&self.all).is_some();
         if is_loading && self.loads.is_none() {
             // A little later, or it could be too early by a hair.
-            later(SHOWS + Duration::from_millis(10), |_| ());
+            draw_after(SHOWS + Duration::from_millis(10));
             self.ask_calm();
         }
         self.loads = is_loading.then(|| self.loads.unwrap_or_else(Instant::now));

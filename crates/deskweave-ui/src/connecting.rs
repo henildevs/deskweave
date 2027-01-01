@@ -498,10 +498,10 @@ impl Desk {
                 if self.away.is_none() {
                     self.press(vec![("refresh", json!({}))], |_, _| {});
                 }
-                later(FINDS, |_| {});
+                draw_after(FINDS);
             }
-            Open::Pair(Step::Go) => later(GOES_OVER, |_| {}),
-            Open::Pair(Step::Allow | Step::Desktop | Step::Stands) => later(FINDS, |_| {}),
+            Open::Pair(Step::Go) => draw_after(GOES_OVER),
+            Open::Pair(Step::Allow | Step::Desktop | Step::Stands) => draw_after(FINDS),
             Open::Pair(_) => {}
             _ => {
                 self.going = Going {

@@ -524,7 +524,7 @@ fn here(known: &Known, opened: Option<&Device>, me: bool) -> Screen {
             .map(|it| it.how.as_str().into())
             .unwrap_or_default(),
         moving: shown.is_some(),
-        sign: way.map(|way| sign(way.0.incoming)).unwrap_or_default(),
+        sign: way.map_or("", |way| sign(way.0.incoming)).into(),
         // Its own page has the button, too, and one is enough.
         press: shown
             .filter(|it| opened.is_none_or(|open| open.id != it.to))
@@ -872,8 +872,8 @@ fn note(device: &Device) -> Option<&str> {
 }
 
 /// Which way the files go, on the screen where they arrive or leave.
-fn sign(arrives: bool) -> slint::SharedString {
-    if arrives { "receive" } else { "send" }.into()
+fn sign(arrives: bool) -> &'static str {
+    if arrives { "receive" } else { "send" }
 }
 
 fn stop(sending: &Sending) -> Press {
@@ -944,19 +944,20 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
             _ if way.is_some() => sign(way.is_some_and(|way| !way.0.incoming)),
             Some(early) if here || early.is_over || early.done.is_some() => {
                 if early.is_folder {
-                    "folder".into()
+                    "folder"
                 } else {
-                    "files".into()
+                    "files"
                 }
             }
-            _ => "".into(),
-        },
+            _ => "",
+        }
+        .into(),
         ended: early.is_some_and(|early| early.is_over),
         there: early.is_some_and(|early| early.done == Some(true)),
-        press: match early {
-            Some(early) => early.press.clone(),
-            None => shown.map(stop).unwrap_or_default(),
-        },
+        press: early
+            .map(|early| early.press.clone())
+            .or_else(|| shown.map(stop))
+            .unwrap_or_default(),
         ..known.inside(&device.id)
     }
 }
