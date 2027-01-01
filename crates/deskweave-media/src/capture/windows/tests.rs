@@ -1282,11 +1282,19 @@ fn another_screen_is_shown() {
         }
         // The third one is gone, and the one after it is the one that is shown.
         assert!(!screen.choose(3).expect("it stays"));
-        screen.news().expect("news");
+        // A picture of the old one waits, and its bell was trusted.
+        canvas.fill(50, 60, 200, 100, |x, y| (x + y + turn) as u32);
+        while !screen.news().expect("news").picture {
+            screen.wait(Some(ms(1000)));
+        }
+        screen.is_steady = true;
         canvas.fill(50, 60, 200, 100, |x, y| (x * y * (turn + 1)) as u32);
         assert!(screen.choose(2).expect("another one"));
         assert_eq!(screen.screens(), (2, 3));
         assert!(!screen.came && screen.changes.is_empty(), "of the old one");
+        assert!(screen.all && !screen.is_steady, "of the old one");
+        // There is only one for each display.
+        assert!(screen.film.bell.as_ref().is_none_or(Bell::is_there));
         Both::new().until_exact(&mut screen, "another screen");
     }
     // It cannot be shown. So the old one has to begin anew, and that one is gone.

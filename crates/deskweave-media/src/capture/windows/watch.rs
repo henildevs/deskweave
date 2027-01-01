@@ -337,6 +337,17 @@ mod tests {
             assert_eq!(signal.was_lost(), message == WM_DWMCOMPOSITIONCHANGED);
         }
     }
+
+    #[test]
+    fn a_ring_wakes_it_and_is_told_once() {
+        let signal = Signal::new(Box::new(|| {})).expect("an event");
+        signal.ring();
+        let begin = std::time::Instant::now();
+        signal.wait(Some(Duration::from_secs(20)));
+        assert!(begin.elapsed() < Duration::from_secs(10), "nobody woke");
+        assert_eq!((signal.was_rung(), signal.was_rung()), (true, false));
+    }
+
     #[test]
     fn it_knows_whether_the_display_is_dark() {
         let signal = Arc::new(Signal::new(Box::new(|| {})).expect("an event"));
