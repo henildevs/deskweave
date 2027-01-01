@@ -95,6 +95,7 @@ pub fn open_this(
     READY.with(|()| ());
     let app = window().unwrap();
     app.global::<Look>().set_theme(theme);
+    made_up::put_bar(&app, name);
     app.window().set_size(PhysicalSize::new(w, h));
     show(&app, view(known, open));
     app.show().unwrap();
@@ -106,7 +107,7 @@ pub fn open_this(
     on.on_placed(move |id, to| places.borrow_mut().push(format!("{id} {to:?}")));
     Case {
         app,
-        name,
+        name: made_up::page(name),
         view: view(known, open),
         what: format!("{name}-{theme:?}-{w}x{h}").to_lowercase(),
         w: w as f32,

@@ -2,6 +2,7 @@
 //! The window of Deskweave. It decides nothing: it shows a [`state::View`] and says what was pressed.
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 slint::include_modules!();
+pub mod frame;
 pub mod letters;
 pub mod loads;
 mod loom;
@@ -32,6 +33,9 @@ pub fn window() -> Result<App, slint::PlatformError> {
     say.set_settings(words::SETTINGS.into());
     say.set_edit(words::EDIT.into());
     say.set_close(words::CLOSE.into());
+    say.set_minimize(words::MINIMIZE.into());
+    say.set_maximize(words::MAXIMIZE.into());
+    say.set_restore(words::RESTORE.into());
     say.set_undo(words::UNDO.into());
     say.set_or_drop(words::OR_DROP.into());
     say.set_let_go(words::LET_GO.into());

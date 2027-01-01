@@ -8,11 +8,12 @@ mod measure;
 use deskweave_ui::state::{COLOURS, Known, Open, View, view};
 use deskweave_ui::words::{ICON, ICON_BROKE, JUST_CONNECTED, NO_PANEL};
 use deskweave_ui::{
-    Act, App, Course, Do, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, show, window,
+    Act, App, Course, Do, Frame, Kind, LineKind, Look, Page, Place, Switch, Theme, Tone, frame,
+    show, window,
 };
 use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
-use slint::platform::{Key, WindowEvent};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{
     Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel,
     SharedPixelBuffer, SharedString,
@@ -886,6 +887,7 @@ fn every_button_says_what_it_does() {
     assert!(BUTTONS.iter().all(|b| made_up::NAMES.contains(&b.0)));
     for name in made_up::NAMES {
         // The sentence about what is on here changes no button.
+        let name = &made_up::page(name);
         let expected = of(name).or_else(|| of(name.strip_suffix("-here")?));
         let (_, expected) = expected.expect(name);
         for size in SIZES {
@@ -992,7 +994,7 @@ fn every_switch_and_icon_says_what_it_does() {
         };
         assert_eq!(press_all("Toggle"), switches, "{}", c.what);
         let edit = c.view.can_edit.then_some("Edit ");
-        let icons: Vec<&str> = match c.view.page {
+        let mut icons: Vec<&str> = match c.view.page {
             _ if c.asks() => vec![],
             Page::Pair => vec!["Close "],
             // There the offer stands in place of it, as a button with words.
@@ -1005,8 +1007,327 @@ fn every_switch_and_icon_says_what_it_does() {
                 .collect(),
             Page::Side => edit.into_iter().chain(["Close "]).collect(),
         };
-        assert_eq!(press_all("IconButton"), icons, "{}", c.what);
+        // The app can be put away while a question waits, too.
+        if c.what.starts_with("bar-") {
+            icons.pop();
+            icons.extend(["Minimize ", "Maximize ", "Close "]);
+        }
+        let mut found = press_all("IconButton");
+        if c.what.starts_with("bar-windows") {
+            found.rotate_left(3); // they begin higher
+        }
+        assert_eq!(found, icons, "{}", c.what);
     });
+}
+
+/// The buttons of the app itself, from the left.
+fn captions(c: &Case) -> Vec<Rect> {
+    let mut all: Vec<_> = c.by_id("Captions::own").iter().map(Rect::of).collect();
+    all.sort_by(|a, b| a.x.total_cmp(&b.x));
+    all
+}
+
+/// With all three, on each page and with a question: nothing else reaches below them, and what was free stays so.
+#[test]
+fn the_buttons_of_the_app_cover_nothing() {
+    for shape in [frame::WINDOWS, frame::THREE] {
+        each(&[(760, 620), (420, 680), (380, 480)], |c| {
+            frame::put(&c.app, shape.clone());
+            mock_elapsed_time(Duration::from_millis(20));
+            let own = captions(c);
+            assert_eq!(own.len(), 3, "{}", c.what);
+            let end = if shape.corner { c.w } else { c.w - c.m + 9.0 };
+            let at_page = c.view.page != Page::Pair || shape.corner;
+            assert!(!at_page || near(own[2].right, end), "{}: {own:?}", c.what);
+            // One line: the others stand in its middle, and in the corner of Windows a button is as high as it.
+            if c.view.page == Page::Map && !c.asks() {
+                let settings = Rect::of(&c.any("IconButton")[0]).middle().y;
+                assert!(near(own[0].middle().y, settings), "{}: {own:?}", c.what);
+                assert!(near(settings, shape.line / 2.0), "{}: {settings}", c.what);
+                let mut icons: Vec<_> = c.any("IconButton").iter().map(Rect::of).collect();
+                icons.retain(|it| !own.contains(it));
+                let last = icons.iter().map(|it| it.right).fold(0.0, f32::max);
+                assert!(own[0].x - last >= 4.0, "{}: {last} {own:?}", c.what);
+            }
+            let mut others = c.on_top("Pressable");
+            // Only the edge of a thing that is as wide as the app reaches there. Its name does not.
+            others.retain(|it| c.view.page != Page::Pair || it.size().width < c.w);
+            others.extend(c.on_top("Words"));
+            others.extend(c.on_top("Meaning"));
+            for it in &others {
+                let mut r = Rect::of(it);
+                // The letters of a name stand in the middle of its room.
+                if c.view.page == Page::Pair && r.bottom - r.y > 30.0 && !own.contains(&r) {
+                    (r.y, r.bottom) = (r.middle().y - 7.0, r.middle().y + 7.0);
+                }
+                let meets = r.x < c.w
+                    && r.right > own[0].x + 1.0
+                    && r.y + 1.0 < own[0].bottom
+                    && r.right > r.x
+                    && r.bottom > r.y;
+                assert!(
+                    !meets || own.contains(&r),
+                    "{}: {:?} at {r:?} is below {own:?}",
+                    c.what,
+                    it.accessible_label()
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn a_press_on_a_button_of_the_app_does_only_that() {
+    let open = |name| {
+        let c = open(name, Theme::Light, (1060, 640));
+        c.heard.take();
+        c
+    };
+    for name in [
+        "bar-windows",
+        "bar-windows-device",
+        "bar-windows-connect",
+        "bar-windows-question",
+        "bar-three",
+        "bar-three-connect",
+    ] {
+        let c = open(name);
+        let own = captions(&c);
+        let at = |i: usize| own[i].middle();
+        for (i, says) in ["Minimize ", "Maximize ", "Close "].iter().enumerate() {
+            assert_eq!(c.press(at(i)), [*says], "{name}");
+            // The finger slides to the next one before it is let go.
+            c.down(at(i));
+            c.up(at((i + 1) % 3));
+            assert_eq!(c.heard.take(), [""; 0], "{name}: {says}");
+        }
+        // The corner of the screen is a button, too: the largest target there is.
+        if name.starts_with("bar-windows") {
+            let corner = LogicalPosition::new(c.w - 0.5, 0.5);
+            assert_eq!(c.press(corner), ["Close "], "{name}");
+        }
+    }
+
+    // What was meant for closing does not answer the question that it brings up.
+    let c = open("bar-three");
+    let (known, open_) = made_up::situation("screen-leaves").unwrap();
+    show(&c.app, view(&known, &open_));
+    mock_elapsed_time(Duration::from_millis(20));
+    let close = captions(&c)[2].middle();
+    assert_eq!(c.press(close), [""; 0]);
+    mock_elapsed_time(Duration::from_secs(1));
+    assert_eq!(c.press(close), ["Close "]);
+
+    // When only other buttons came on the page, these are still what they were.
+    let c = open("bar-three");
+    c.app.invoke_waits();
+    let settings = c.any("IconButton")[1].clone();
+    assert_eq!(c.press(Rect::of(&settings).middle()), [""; 0]);
+    assert_eq!(c.press(captions(&c)[0].middle()), ["Minimize "]);
+
+    // Two of them, one, and what a double click does then.
+    let free = LogicalPosition::new(300.0, 20.0);
+    let c = open("map-1");
+    frame::put(&c.app, frame::TWO);
+    mock_elapsed_time(Duration::from_secs(1));
+    assert_eq!(captions(&c).len(), 2);
+    assert_eq!(c.press(captions(&c)[0].middle()), ["Maximize "]);
+    mock_elapsed_time(Duration::from_secs(1));
+    let twice = [c.press(free), c.press(free)].concat();
+    assert_eq!(twice, ["Maximize "]);
+    let c = open("map-1");
+    assert_eq!(captions(&c).len(), 1);
+    assert!([c.press(free), c.press(free)].concat().is_empty());
+}
+
+#[test]
+fn only_a_double_click_on_the_free_line_fills_the_screen() {
+    for name in ["bar-windows", "bar-windows-question", "bar-windows-connect"] {
+        let c = open(name, Theme::Light, (1060, 640));
+        let free = LogicalPosition::new(560.0, 20.0);
+        for _ in 0..2 {
+            let twice = [c.press(free), c.press(free)];
+            assert_eq!(twice.concat(), ["Maximize "], "{name}");
+            mock_elapsed_time(Duration::from_secs(1));
+        }
+        // Two slow ones are no double click.
+        c.press(free);
+        mock_elapsed_time(Duration::from_secs(1));
+        assert_eq!(c.press(free), [""; 0], "{name}");
+    }
+    // The line is lower on Windows, and what is below it belongs to the page.
+    let c = open("bar-windows", Theme::Light, (1060, 640));
+    let below = LogicalPosition::new(200.0, 52.0);
+    assert_eq!([c.press(below), c.press(below)].concat(), [""; 0]);
+    // A button takes the first click and goes, and the line takes the second.
+    let c = open("bar-three", Theme::Light, (1060, 640));
+    let icons = c.any("IconButton");
+    let mut icons: Vec<_> = icons.iter().map(Rect::of).collect();
+    icons.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let settings = icons[1].middle();
+    c.press(LogicalPosition::new(300.0, 20.0));
+    assert_eq!(c.press(settings), ["Settings "]);
+    let (known, open_) = made_up::situation("code-types").unwrap();
+    show(&c.app, view(&known, &open_));
+    mock_elapsed_time(Duration::from_millis(20));
+    assert_eq!(
+        [c.press(settings), c.press(settings)].concat(),
+        ["Maximize "]
+    );
+    let c = open("bar-three", Theme::Light, (1060, 640));
+    assert_eq!(c.press(settings), ["Settings "]);
+    show(&c.app, view(&known, &open_));
+    mock_elapsed_time(Duration::from_millis(20));
+    // The hand does not move between the clicks.
+    let (position, button) = (settings, PointerEventButton::Left);
+    c.send(WindowEvent::PointerPressed { position, button });
+    c.up(settings);
+    assert_eq!(c.heard.take(), [""; 0], "a button took the first click");
+}
+
+/// Something else lies under the pointer then.
+#[test]
+fn nothing_is_pressed_right_after_the_size_has_changed() {
+    let c = open("bar-windows-question", Theme::Light, (500, 480));
+    assert_eq!(c.press(captions(&c)[1].middle()), ["Maximize "]);
+    // Also when the desktop puts it to one half of the screen.
+    c.app.window().set_size(PhysicalSize::new(960, 1080));
+    mock_elapsed_time(Duration::from_millis(20));
+    let answers = c.on_top("Button");
+    let once = Rect::of(&answers[0]).middle();
+    assert_eq!(c.press(once), [""; 0]);
+    mock_elapsed_time(Duration::from_secs(1));
+    assert_eq!(c.press(once).len(), 1);
+}
+
+/// Another computer may ask while one is being connected.
+#[test]
+fn a_question_over_a_page_of_connecting_shows_them_once() {
+    let (mut known, open_) = made_up::situation("code-types").unwrap();
+    known.sight = made_up::situation("screen-question").unwrap().0.sight;
+    for shape in [frame::WINDOWS, frame::THREE] {
+        for size in [(1060, 640), (420, 680), (380, 480)] {
+            let c = open_this("code-types", &known, &open_, Theme::Light, size);
+            frame::put(&c.app, shape.clone());
+            mock_elapsed_time(Duration::from_secs(1));
+            assert!(c.asks());
+            let own = captions(&c);
+            assert_eq!(own.len(), 3, "{size:?}: {own:?}");
+            assert_eq!(c.press(own[0].middle()), ["Minimize "]);
+        }
+    }
+}
+
+/// As large as the screen, the button for that leads back.
+#[test]
+fn the_button_leads_back_from_the_whole_screen() {
+    let c = open("bar-windows", Theme::Light, (1060, 640));
+    let says = |c: &Case| {
+        c.point(LogicalPosition::new(500.0, 300.0));
+        mock_elapsed_time(Duration::from_secs(1));
+        c.point(captions(c)[1].middle());
+        mock_elapsed_time(Duration::from_secs(3));
+        c.any("Hint").iter().find_map(words_in)
+    };
+    assert_eq!(says(&c).as_deref(), Some("Maximize"));
+    let large = |is| c.app.global::<Frame>().set_maximized(is);
+    let small = c.draw();
+    large(true);
+    let filled = c.draw();
+    assert!(filled.differs(&small) > 0, "the same sign");
+    let place = filled.where_it_differs(&small);
+    let own = captions(&c)[1];
+    assert!(place.x >= own.x && place.right <= own.right && place.bottom <= own.bottom);
+    // Only the square of the one for maximizing has something in this corner. The other sign has two, and one of them starts lower.
+    let part = 4.5 / 24.0 * frame::WINDOWS.icon;
+    let corner = |picture: &Picture| {
+        let (x, y) = (own.middle().x - part, own.middle().y - part);
+        contrast(picture.at(x, y), picture.at(own.x + 2.0, own.y + 2.0))
+    };
+    assert!(corner(&small) > 1.2, "{}", corner(&small));
+    assert!(corner(&filled) < 1.05, "{}", corner(&filled));
+    large(false);
+    c.app.window().set_maximized(true);
+    mock_elapsed_time(Duration::from_millis(50));
+    assert_eq!(says(&c).as_deref(), Some("Restore"));
+    c.app.window().set_maximized(false);
+    mock_elapsed_time(Duration::from_millis(50));
+    assert_eq!(says(&c).as_deref(), Some("Maximize"));
+}
+
+/// On a coloured page they have its colour, as all that is written there.
+#[test]
+fn the_buttons_of_the_app_have_the_ink_of_the_page() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for name in ["bar-windows", "bar-three", "bar-windows-device"] {
+            let c = open(name, theme, (1060, 640));
+            let look = c.app.global::<Look>();
+            let ink = match c.view.page {
+                Page::Side => look.invoke_ink(c.app.get_right().tone),
+                _ => look.get_plain(),
+            };
+            let (surface, ink) = (rgb(ink.surface), rgb(ink.second));
+            let (own, picture) = (captions(&c)[0], c.draw());
+            // The line of the first one. Its edges are soft, so the ink may be thinner, but it has no other colour.
+            let line = (own.y as usize..own.bottom as usize)
+                .map(|y| picture.at(own.middle().x, y as f32))
+                .max_by(|a, b| contrast(*a, surface).total_cmp(&contrast(*b, surface)))
+                .expect("a line");
+            let part = |of: [u8; 3], i: usize| f32::from(of[i]) - f32::from(surface[i]);
+            let most = (0..3)
+                .max_by_key(|i| part(ink, *i).abs() as u32)
+                .expect("three");
+            let thick = part(line, most) / part(ink, most);
+            assert!(thick > 0.4, "{}: {line:?}", c.what);
+            for i in 0..3 {
+                let should = thick * part(ink, i);
+                assert!((part(line, i) - should).abs() < 4.0, "{}: {line:?}", c.what);
+            }
+        }
+    }
+}
+
+/// The name is taken over before the app is put away, and Tab goes round behind a question.
+#[test]
+fn the_keyboard_and_the_buttons_of_the_app() {
+    for i in 0..3 {
+        let c = open("edit", Theme::Light, (1060, 640));
+        frame::put(&c.app, frame::WINDOWS);
+        mock_elapsed_time(Duration::from_millis(20));
+        c.press(Rect::of(&c.any("Field")[0]).middle());
+        c.key("x");
+        c.key("y");
+        let says = c.press(captions(&c)[i].middle());
+        assert!(says[0].starts_with("Name ") && says[0].contains("xy"));
+        assert_eq!(says[1..], [["Minimize ", "Maximize ", "Close "][i]]);
+    }
+    // First what is on the page, and these at the end.
+    let c = open("bar-windows", Theme::Light, (1060, 640));
+    let mut says = vec![];
+    for _ in 0..20 {
+        if says.last().is_some_and(|it| it == "Close ") {
+            break;
+        }
+        c.key(Key::Tab);
+        c.key(Key::Return);
+        mock_elapsed_time(Duration::from_secs(2));
+        says.extend(c.heard.take());
+    }
+    assert_eq!(says[..3], ["Add ", "Settings ", "Settings "]);
+    let last = says.len() - 3;
+    assert!(
+        says[3..last].iter().all(|it| it.starts_with("Open ")),
+        "{says:?}"
+    );
+    assert_eq!(says[last..], ["Minimize ", "Maximize ", "Close "]);
+    let c = open("bar-windows-question", Theme::Light, (1060, 640));
+    for _ in 0..8 {
+        c.key(Key::Tab);
+        c.key(Key::Return);
+        mock_elapsed_time(Duration::from_secs(2));
+        let says = c.heard.take();
+        assert!(says.iter().all(|it| it.starts_with("Sight ")), "{says:?}");
+    }
 }
 
 /// Also when the app is the only sign.
@@ -1384,14 +1705,15 @@ fn the_keyboard_reaches_and_shows(theme: Theme) {
         let without = c.draw();
         let round = round(&c);
         assert_eq!(round.len(), count, "{}", c.what);
-        // As one reads, from the top and from the left, and "Close" last. The arrows of one way stand beside "Go on", and
+        // As one reads, from the top and from the left, and the buttons of the app last. The arrows of one way stand beside "Go on", and
         // are chosen before it.
         if c.view.page == Page::Pair {
             let at: Vec<_> = round
                 .iter()
                 .map(|p| p.where_it_differs(&without).middle())
                 .collect();
-            for (i, pair) in at[..at.len() - 1].windows(2).enumerate() {
+            let own = captions(&c).len();
+            for (i, pair) in at[..at.len() - own].windows(2).enumerate() {
                 let is_beside = (pair[1].y - pair[0].y).abs() < 12.0;
                 let is_next = if is_beside {
                     pair[1].x > pair[0].x || c.view.scene.arrow >= 0

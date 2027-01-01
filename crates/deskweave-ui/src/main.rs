@@ -34,6 +34,8 @@ mod windows_shell;
 
 use answers::{TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
+#[cfg(not(target_os = "macos"))]
+use deskweave_ui::frame;
 use deskweave_ui::{App, Do, Look, end_typing, show};
 use deskweave_ui::{loads, state::*, window, words as w};
 use dropping::hear_drag;
@@ -42,7 +44,8 @@ use known::bar;
 use sending::{file_name, named, sized};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
-use slint::winit_030::winit::{event::WindowEvent, window::UserAttentionType};
+use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::winit::window::{UserAttentionType, Window};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -89,6 +92,8 @@ struct Desk {
     /// The last answer to each command.
     all: Value,
     away: Option<Away>,
+    /// With our button for it, and nobody has looked at the app since.
+    minimized: bool,
     open: Open,
     /// Presses without an answer. Until they have one, what the daemon says of connecting is old.
     pending: u32,
@@ -301,6 +306,7 @@ fn open() -> Result<App, slint::PlatformError> {
             WindowEvent::Focused(true) => in_window(|desk| {
                 #[cfg(not(target_os = "macos"))]
                 daemon::front(true);
+                desk.is_back();
                 desk.updated = daemon::was_replaced();
                 // The disk with the folder may be there again.
                 if desk.all["files"]["why"] == "folder_missing" {
@@ -343,6 +349,11 @@ fn open() -> Result<App, slint::PlatformError> {
     }
     daemon::listen(wanted, !is_first, |news| in_window(|desk| desk.hear(news)));
     Ok(app)
+}
+
+fn knows_minimized(app: &App) -> bool {
+    let knows = |window: &Window| window.is_minimized().is_some();
+    app.window().with_winit_window(knows).unwrap_or(true)
 }
 
 fn quit() {
@@ -462,6 +473,7 @@ impl Desk {
             start,
             all: json!({}),
             away: Some(Away::Starting),
+            minimized: false,
             opens: true,
             open: Open::Map,
             pending: 0,
@@ -528,13 +540,31 @@ impl Desk {
         self.updated = daemon::was_replaced();
         match news {
             News::Elsewhere => return quit(),
+            // Wayland does not say whether it is minimized, and lets no program end that. A new window is in front.
+            News::Front if self.minimized && !knows_minimized(&app) => {
+                let (size, is_large) = (app.window().size(), app.window().is_maximized());
+                let _ = app.hide(); // the old one goes at the end of this turn of the loop
+                slint::Timer::single_shot(Duration::from_millis(20), move || {
+                    let _ = app.show();
+                    // One that was as large as the screen comes back in its normal size.
+                    if !is_large {
+                        app.window().set_size(size);
+                    }
+                    app.invoke_turned();
+                    with(|desk| desk.minimized = false);
+                });
+                return;
+            }
             News::Front => {
+                // A desktop can ignore what the button asked for. Then it is there all the time.
+                self.minimized = false;
                 app.window().set_minimized(false);
                 app.window().with_winit_window(|window| {
                     window.focus_window();
                     // Wayland lets no program do that itself.
                     window.request_user_attention(Some(UserAttentionType::Informational));
                 });
+                self.rest();
             }
             News::Away(Away::Stopped) if self.away == Some(Away::Ending) => return quit(),
             // Its last changes. They must not look as if it went on.
@@ -546,6 +576,14 @@ impl Desk {
         if !app.window().is_visible() {
             #[cfg(windows)]
             windows_shell::place(&app);
+            #[cfg(target_os = "linux")]
+            let shape = frame::of_this_desktop();
+            #[cfg(windows)]
+            let shape = windows_shell::shape(&app);
+            #[cfg(not(target_os = "macos"))]
+            if let Some(shape) = shape {
+                frame::put(&app, shape);
+            }
             app.show()
                 .expect("the display is there: the loop runs on it");
         }
@@ -895,12 +933,35 @@ impl Desk {
         });
     }
 
+    /// It has the keyboard, so it is on the screen.
+    fn is_back(&mut self) {
+        if std::mem::take(&mut self.minimized) {
+            self.rest();
+        }
+    }
+
+    /// The app came to the front. Whoever presses in the next moment has not read what lies there.
+    fn rest(&self) {
+        let app = self.app.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(app) = app.upgrade() {
+                app.invoke_waits();
+            }
+        });
+    }
+
+    fn on_window(&self, does: impl FnOnce(&Window)) {
+        if let Some(app) = self.app.upgrade() {
+            app.window().with_winit_window(does);
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "a flat list: one arm for each press")]
     fn act(&mut self, act: Act, of: &str) {
         let id = opened(&self.open);
         let index = of.parse::<usize>().unwrap_or(0);
         // Who has not seen it has not answered it.
-        if self.away.is_none() {
+        if self.away.is_none() && !matches!(act, Act::Minimize | Act::Maximize) {
             self.bar = None;
         }
         match act {
@@ -908,6 +969,14 @@ impl Desk {
             Act::None => {}
             Act::Close if self.asks_to_stay() => {}
             Act::Close => quit(),
+            // Not with Slint's own switches. Where the desktop refuses, Slint would believe it for ever, and on
+            // Wayland nobody tells it that the app is back.
+            Act::Minimize => {
+                // In the next turn: that the same press brought the app to the front is said in this one.
+                in_window(|desk| desk.minimized = true);
+                self.on_window(|window| window.set_minimized(true));
+            }
+            Act::Maximize => self.on_window(|window| window.set_maximized(!window.is_maximized())),
             Act::Sight => self.sight(&id, of),
             Act::Map => self.open = Open::Map,
             Act::Cancel => self.escape(),
@@ -1670,6 +1739,10 @@ mod tests {
             desk.unsay();
         });
         after(60);
+        assert_eq!(says().expect("still there").text, warning);
+        // Nobody has read it by that.
+        with(|desk| desk.act(Act::Minimize, ""));
+        with(|desk| desk.act(Act::Maximize, ""));
         assert_eq!(says().expect("still there").text, warning);
         with(|desk| desk.act(Act::None, ""));
         assert!(says().is_none());
