@@ -831,7 +831,7 @@ fn the_map_keeps_its_distances() {
 fn every_problem_has_room_on_the_map() {
     let words = "portal_asks portal_refused no_permission not_possible after_lock portal_gone stopped_here control_stopped \
         desktop_ended mouse_hung policy_locked policy_unreadable image_failed disk_full folder_missing cannot_write password_field \
-        covered too_many is_folder cannot_read peer_refused drag_keys drag_cross_key drag_no_file drag_no_end drag_slow \
+        covered no_keyboard too_many is_folder cannot_read peer_refused drag_keys drag_cross_key drag_no_file drag_no_end drag_slow \
         drag_needs_control drag_off raised locked remote not_now raised_here remote_here raised_home locked_home remote_home \
         asleep_home places_home";
     let titles = words
