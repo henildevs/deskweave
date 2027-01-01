@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::Instant;
 
+use objc2_core_graphics::CGDisplayBounds;
+
 use super::*;
 use crate::tiles::{Coder, Decoder, Offer};
 
@@ -525,6 +527,136 @@ fn another_display_changes_nothing() {
     both.until_exact(&mut screen, &canvas, "after it went");
 }
 
+/// Four of them: the one of the machine, whose colours are its own, and three that are made up.
+#[test]
+fn each_display_can_be_chosen() {
+    let Some(_one) = is_on("each display") else {
+        return;
+    };
+    let mut made = [Canvas::new(), Canvas::new(), Canvas::new()];
+    made[2].order("display 1440 900 1 9 0");
+    made[1].order("display 1024 768 1 8 0");
+    // The last one that comes, or macOS makes another one the main one again.
+    made[0].order("display 1280 800 1 7 1");
+    made[0].order("pointer 1500 300");
+    for (at, canvas) in made.iter_mut().enumerate() {
+        canvas.lay(at as u32);
+    }
+    let mut screen = open().expect("a capture");
+    let all: Vec<_> = screen.screens.iter().map(|one| size(one.number)).collect();
+    println!("{all:?}, the main one is {}", screen.at + 1);
+    assert_eq!(screen.screens[screen.at].number, CGMainDisplayID());
+    assert_eq!(screen.screens(), (screen.at as u8 + 1, 4));
+    let left = |one: &Display| CGDisplayBounds(one.number).origin.x;
+    assert!(screen.screens.is_sorted_by_key(|one| left(one) as i32));
+    let number = |width: u16| {
+        let at = all
+            .iter()
+            .position(|size| size.is_some_and(|size| size.0 == width));
+        at.expect("it is there") as u8 + 1
+    };
+    let numbers = [number(1280), number(1024), number(1440)];
+    let mut both = Both::new();
+    both.until_exact(&mut screen, &made[0], "the main one");
+    assert_eq!(screen.screens().0, numbers[0]);
+    // The one that is shown, and one that is not there.
+    for wrong in [numbers[0], 0, 5] {
+        assert_eq!(screen.choose(wrong), Ok(false));
+    }
+    let mut took = Vec::new();
+    for turn in 0..9 {
+        let (before, at) = (turn % 3, (turn + 1) % 3);
+        // A picture of the one before that nobody has fetched must not come as one of the next.
+        made[before].fill(9, 9, 300, 300, 40 + turn as u32);
+        let begin = Instant::now();
+        while screen.shared.lock().newest.is_none() {
+            assert!(begin.elapsed() < ms(5000), "nothing comes");
+            sleep(ms(5));
+        }
+        let (old, begin) = (screen.stream.clone(), Instant::now());
+        assert_eq!(screen.choose(numbers[at]), Ok(true));
+        {
+            let state = screen.shared.lock();
+            assert_eq!(state.awaited.is_some(), state.came == (0, 0));
+        }
+        assert_eq!(screen.screens().0, numbers[at]);
+        // What changes on the one before is not seen.
+        made[before].fill(9, 9, 300, 300, 50 + turn as u32);
+        both.until_exact(&mut screen, &made[at], "another one");
+        took.push(begin.elapsed());
+        made[at].fill(40, 40, 30, 30, 90 + turn as u32);
+        both.until_exact(&mut screen, &made[at], "a change on it");
+        assert!(!is_stopped(&old), "two at a time");
+        if turn < 3 {
+            // As after the dark.
+            screen.shared.lock().again = true;
+            made[at].fill(80, 40, 30, 30, 70);
+            both.until_exact(&mut screen, &made[at], "begun again");
+        }
+    }
+    println!(
+        "from the wish to the last dot, median and worst: {:?}",
+        median(took)
+    );
+    // One that has gone is passed over.
+    made[1].order("gone");
+    sleep(ms(1500));
+    let next = numbers[1] % 4 + 1;
+    let is_new = next != numbers[0];
+    assert_eq!(screen.choose(numbers[1]), Ok(is_new));
+    assert_eq!(screen.screens(), (next, 4));
+    assert_eq!(screen.choose(numbers[0]), Ok(is_new));
+    // None can be filmed: the one before begins anew, and its picture comes again.
+    let number = screen.screens[screen.at].number;
+    for at in (0..4).filter(|at| *at != screen.at) {
+        screen.screens[at] = Display {
+            number,
+            // SAFETY: a plain call. macOS films with the filter of one that is gone, but not with an empty one.
+            filter: unsafe { SCContentFilter::new() },
+        };
+    }
+    both.until_exact(&mut screen, &made[0], "the main one");
+    made[0].fill(120, 40, 30, 30, 71);
+    assert_eq!(screen.choose(numbers[2]), Ok(true));
+    assert_eq!(screen.screens().0, numbers[0]);
+    both.until_exact(&mut screen, &made[0], "it goes on");
+    // What the one before says does not count, but for a Stop in the sign of macOS: that was meant for all.
+    let old = screen.stream.clone();
+    assert_eq!(screen.choose(numbers[2]), Ok(true));
+    says(&screen, &old, SCStreamErrorCode::NoCaptureSource);
+    both.until_exact(&mut screen, &made[0], "the main one again");
+    says(&screen, &old, SCStreamErrorCode::UserStopped);
+    assert_eq!(screen.news(), Err(End::Stopped));
+}
+
+/// From another thread, also while nothing moves.
+#[test]
+fn a_wish_wakes() {
+    let Some(_one) = is_on("a wish") else {
+        return;
+    };
+    let mut screen = open().expect("a capture");
+    first(&mut screen);
+    sleep(ms(2000));
+    let bell = screen.bell();
+    let begin = Instant::now();
+    std::thread::spawn(move || {
+        sleep(ms(300));
+        bell();
+    });
+    while !screen.was_rung() {
+        assert!(begin.elapsed() < ms(2000), "it sleeps on");
+        screen.news().expect("news");
+        screen.wait(None);
+    }
+    println!("awake after {:?}", begin.elapsed());
+    assert!(!screen.was_rung(), "once");
+    // A new picture would have ended the `wait` above as well.
+    screen.news().expect("news");
+    screen.bell()();
+    assert!(screen.shared.lock().woken);
+}
+
 /// While nobody fetches no change is forgotten. macOS often says at last that all has changed, so the test above cannot see it.
 #[test]
 fn changes_wait_until_somebody_fetches() {
@@ -586,6 +718,23 @@ fn only_without_a_first_picture_it_begins_again() {
     assert!(!state.begins_again(late));
     state.awaits(begin);
     assert!(state.begins_again(late));
+    // Another display has a first picture of its own, and a try of its own.
+    state.changes_to((300, 200));
+    assert!(state.changes.is_empty() && state.asked == (300, 200));
+    assert!(!state.begins_again(late));
+    state.awaits(begin);
+    assert!(state.begins_again(late));
+}
+
+/// Whether it ran until now.
+fn is_stopped(stream: &SCStream) -> bool {
+    let (tell, told) = channel();
+    let done = RcBlock::new(move |error: *mut NSError| {
+        let _ = tell.send(error.is_null());
+    });
+    // SAFETY: a plain call, and macOS copies the block.
+    unsafe { stream.stopCaptureWithCompletionHandler(Some(&done)) };
+    told.recv_timeout(ANSWER).expect("an answer")
 }
 
 /// As if macOS had forgotten the first picture.
@@ -606,13 +755,7 @@ fn without_a_first_picture_it_begins_again() {
     assert!(took >= NO_FIRST && took < NO_FIRST + ms(4000));
     assert!(screen.shared.is_ours(&screen.stream) && !screen.shared.is_ours(&old));
     // The old one has ended: macOS cannot stop it a second time.
-    let (tell, told) = channel();
-    let done = RcBlock::new(move |error: *mut NSError| {
-        let _ = tell.send(error.is_null());
-    });
-    // SAFETY: a plain call, and macOS copies the block.
-    unsafe { old.stopCaptureWithCompletionHandler(Some(&done)) };
-    assert_eq!(told.recv_timeout(ANSWER), Ok(false));
+    assert!(!is_stopped(&old));
     // After it was hidden the first picture is awaited, too. It is often there at once, so here none arrives before `go`.
     let (go, wait) = channel::<()>();
     screen.queue.exec_async(move || {
@@ -907,6 +1050,16 @@ fn only_what_a_person_chooses_is_shown() {
 
 /// With the message that macOS sends when somebody presses Stop in its sign. The sign itself has a Stop only for a program
 /// that lies in an app.
+/// As macOS says that a capture has ended.
+fn says(screen: &Mac, of: &SCStream, why: SCStreamErrorCode) {
+    let to = ProtocolObject::<dyn SCStreamDelegate>::from_ref(&*screen.hears);
+    // SAFETY: a name that is there since macOS 12.3, and then the call that macOS makes.
+    unsafe {
+        let domain = objc2_screen_capture_kit::SCStreamErrorDomain;
+        to.stream_didStopWithError(of, &NSError::new(why.0, domain));
+    }
+}
+
 #[test]
 fn a_stop_is_final() {
     let Some(_one) = is_on("a stop") else {
@@ -914,19 +1067,12 @@ fn a_stop_is_final() {
     };
     let mut screen = open().expect("a capture");
     first(&mut screen);
-    let error = |code| {
-        // SAFETY: a name that is there since macOS 12.3.
-        let domain = unsafe { objc2_screen_capture_kit::SCStreamErrorDomain };
-        NSError::new(code, domain)
-    };
-    let stream = screen.stream.clone();
-    let say = |code| {
-        let to = ProtocolObject::<dyn SCStreamDelegate>::from_ref(&*screen.hears);
-        // SAFETY: as macOS calls it.
-        unsafe { to.stream_didStopWithError(&stream, &error(code)) };
-    };
-    say(SCStreamErrorCode::UserStopped.0);
-    say(SCStreamErrorCode::SystemStoppedStream.0);
+    says(&screen, &screen.stream, SCStreamErrorCode::UserStopped);
+    says(
+        &screen,
+        &screen.stream,
+        SCStreamErrorCode::SystemStoppedStream,
+    );
     for _ in 0..3 {
         sleep(ms(700));
         assert_eq!(screen.news(), Err(End::Stopped));

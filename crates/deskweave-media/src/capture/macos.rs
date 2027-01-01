@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The main display on macOS 13 and later. ScreenCaptureKit makes a picture when something changed, and says where. It comes
+//! A display on macOS 13 and later, the main one first. ScreenCaptureKit makes a picture when something changed, and says where. It comes
 //! through ordinary memory, with the pointer in it. The sign of macOS stays in the menu bar meanwhile: it says "this is
 //! seen", too, and a person can stop it there.
 //!
@@ -27,9 +27,10 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGRect};
 use objc2_core_graphics::{
-    CGDisplayCopyDisplayMode, CGDisplayIsAsleep, CGDisplayMode, CGMainDisplayID,
-    CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation,
-    CGRequestScreenCaptureAccess, CGSessionCopyCurrentDictionary, kCGColorSpaceSRGB,
+    CGDirectDisplayID, CGDisplayCopyDisplayMode, CGDisplayIsActive, CGDisplayIsAsleep,
+    CGDisplayMode, CGMainDisplayID, CGPreflightScreenCaptureAccess,
+    CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess,
+    CGSessionCopyCurrentDictionary, kCGColorSpaceSRGB,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -46,8 +47,8 @@ use objc2_screen_capture_kit::{
     SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 
-use super::clock;
 pub use super::{Ask, End, News, NotOpen, Pointer, Told};
+use super::{clock, in_order};
 use crate::tiles::{Frame, Rect, fits};
 
 /// One is read here, one waits, and macOS draws into the others.
@@ -60,6 +61,8 @@ const MANY: usize = 1000;
 const NO_FIRST: Duration = Duration::from_secs(5);
 /// For an answer of macOS. The first one after a start takes a third of a second.
 const ANSWER: Duration = Duration::from_secs(10);
+/// Of a display that does not say its size. Its first picture does.
+const UNKNOWN: (u16, u16) = (1920, 1080);
 /// For the person in front of the chooser.
 const CHOICE: Duration = Duration::from_secs(60);
 
@@ -228,6 +231,8 @@ struct State {
     stream: Option<Address>,
     /// Something is new for who waits.
     woken: bool,
+    /// Somebody wishes for another display.
+    rung: bool,
     /// When it was seen last that it is not locked.
     looked: Option<Instant>,
     hidden: Option<Hidden>,
@@ -272,6 +277,13 @@ impl State {
         (self.again, self.came) = (false, (0, 0));
         // What the old one still says does not count any more.
         self.stream = None;
+    }
+
+    /// Another display is shown from now on: nothing of the one before counts.
+    fn changes_to(&mut self, size: (u16, u16)) {
+        self.starts_over();
+        (self.tried, self.asked, self.newest) = (false, size, None);
+        self.changes.clear();
     }
 
     /// Whether the display has another size than the pictures that macOS was asked for.
@@ -371,11 +383,11 @@ impl Shared {
     }
 
     fn failed(&self, stream: &SCStream, error: &NSError) {
-        // If it is locked, that is the reason.
-        if self.look_now().is_err() || !self.is_ours(stream) {
+        let end = why(error);
+        // If it is locked, that is the reason. A Stop of the person counts for all of it, also for one that was before.
+        if self.look_now().is_err() || end != End::Stopped && !self.is_ours(stream) {
             return;
         }
-        let end = why(error);
         // A display that goes dark is gone for macOS, too. `news` begins again when it is lit.
         if end != End::Gone || !self.lock().again {
             self.end(end);
@@ -635,8 +647,27 @@ fn displays(then: impl Fn(Result<Handed<Retained<SCShareableContent>>, NotOpen>)
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&block) };
 }
 
-/// The whole main display. It needs the permission "Screen & System Audio Recording".
-fn main_display() -> Result<Retained<SCContentFilter>, NotOpen> {
+/// The size of a display in pixels, if we can send a picture of it.
+fn size(display: CGDirectDisplayID) -> Option<(u16, u16)> {
+    let mode = CGDisplayCopyDisplayMode(display)?;
+    let mode = Some(&*mode);
+    ours((
+        CGDisplayMode::pixel_width(mode),
+        CGDisplayMode::pixel_height(mode),
+    ))
+}
+
+/// What can be filmed.
+struct Display {
+    /// macOS's own number.
+    number: CGDirectDisplayID,
+    /// The whole of it. Also when it begins again it is this and nothing else.
+    filter: Retained<SCContentFilter>,
+}
+
+/// All displays as somebody can choose them, and which one is the main one. It needs the permission "Screen & System Audio
+/// Recording".
+fn all_displays() -> Result<(Vec<Display>, usize), NotOpen> {
     // The second call lets macOS say it to the person, and answers without waiting for them.
     if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
         return Err(NotOpen::SaidNo);
@@ -649,16 +680,33 @@ fn main_display() -> Result<Retained<SCContentFilter>, NotOpen> {
     let Handed(all) = told.recv_timeout(ANSWER).map_err(silent)??;
     let main = CGMainDisplayID();
     // SAFETY: plain calls.
-    unsafe {
-        let all = all.displays();
-        let display = all.iter().find(|display| display.displayID() == main);
-        let display = display.ok_or(NotOpen::NotThere("no display".into()))?;
-        Ok(SCContentFilter::initWithDisplay_excludingWindows(
-            SCContentFilter::alloc(),
-            &display,
-            &NSArray::new(),
-        ))
+    let all = unsafe { all.displays() };
+    let (mut places, mut filters) = (Vec::new(), Vec::new());
+    for display in &all {
+        // SAFETY: plain calls.
+        let (number, area, filter) = unsafe {
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::new(),
+            );
+            (display.displayID(), display.frame(), filter)
+        };
+        if number == main || size(number).is_some() {
+            let CGRect { origin, size } = area;
+            let place = [origin.x, origin.y, size.width, size.height].map(|is| is as i32);
+            places.push((place.into(), number));
+            filters.push(Display { number, filter });
+        }
     }
+    let mut screens = Vec::new();
+    for number in in_order(&places, main) {
+        let at = filters.iter().position(|one| one.number == number);
+        screens.extend(at.map(|at| filters.swap_remove(at)));
+    }
+    let shown = screens.iter().position(|one| one.number == main);
+    let shown = shown.ok_or(NotOpen::NotThere("no display".into()))?;
+    Ok((screens, shown))
 }
 
 type Choice = Result<Handed<Retained<SCContentFilter>>, NotOpen>;
@@ -834,8 +882,9 @@ fn permission(shared: &Arc<Shared>, queue: &DispatchQueue) -> Result<Ear, NotOpe
 
 pub struct Mac {
     stream: Retained<SCStream>,
-    /// What the person allowed, and nothing else, also when it begins again.
-    filter: Retained<SCContentFilter>,
+    /// Only these, and the one that is shown. If a person has picked one, there is only that.
+    screens: Vec<Display>,
+    at: usize,
     /// macOS does not hold it.
     hears: Retained<Hears>,
     queue: DispatchRetained<DispatchQueue>,
@@ -855,31 +904,26 @@ impl Mac {
         }
         // macOS 13 has no chooser.
         if ask.always || AnyClass::get(c"SCContentSharingPicker").is_none() {
-            return Self::of(main_display()?, None, ask.tell);
+            return Self::of(all_displays()?, None, ask.tell);
         }
         (ask.tell)(Told::Asks(true));
         let chosen = Chooser::ask();
         (ask.tell)(Told::Asks(false));
         let (chooser, filter) = chosen?;
-        Self::of(filter, Some(chooser), ask.tell)
+        // If it is not the main one, the first picture says how large it is.
+        let number = CGMainDisplayID();
+        let only = vec![Display { number, filter }];
+        Self::of((only, 0), Some(chooser), ask.tell)
     }
 
     fn of(
-        filter: Retained<SCContentFilter>,
+        (screens, at): (Vec<Display>, usize),
         chooser: Option<Chooser>,
         tell: Box<dyn FnMut(Told) + Send>,
     ) -> Result<Self, NotOpen> {
-        let size = CGDisplayCopyDisplayMode(CGMainDisplayID()).map(|mode| {
-            let mode = Some(&*mode);
-            (
-                CGDisplayMode::pixel_width(mode),
-                CGDisplayMode::pixel_height(mode),
-            )
-        });
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                // If the person chose another one, the first picture says how large that is.
-                asked: size.and_then(ours).unwrap_or((1920, 1080)),
+                asked: size(screens[at].number).unwrap_or(UNKNOWN),
                 ..State::default()
             }),
             woke: Condvar::new(),
@@ -898,13 +942,14 @@ impl Mac {
             None => Some(permission(&shared, &queue)?),
             Some(_) => None,
         };
-        let stream = begin(&filter, &hears, &queue).map_err(not_open)?;
+        let stream = begin(&screens[at].filter, &hears, &queue).map_err(not_open)?;
         shared.lock().awaits(Instant::now());
         let mac = Self {
             stream,
             _ear: ear,
             _chooser: chooser,
-            filter,
+            screens,
+            at,
             hears,
             queue,
             shared,
@@ -916,6 +961,69 @@ impl Mac {
             false => Ok(mac),
             true => Err(NotOpen::Locked),
         }
+    }
+
+    /// Which one is shown, and how many there are, both from 1.
+    pub fn screens(&self) -> (u8, u8) {
+        (self.at as u8 + 1, self.screens.len() as u8)
+    }
+
+    /// Shows this one from now on, or the next one that can be shown. If there is none, the old one begins anew. `false`: it
+    /// just stays, also in the dark, when macOS films none.
+    pub fn choose(&mut self, number: u8) -> Result<bool, End> {
+        let (first, all) = (usize::from(number).wrapping_sub(1), self.screens.len());
+        if first >= all || self.shared.look()? {
+            return Ok(false);
+        }
+        let mut is_over = false;
+        for at in (first..first + all).map(|at| at % all) {
+            if at == self.at {
+                break;
+            }
+            let Display { number, filter } = &self.screens[at];
+            if !CGDisplayIsActive(*number) {
+                continue;
+            }
+            is_over = true;
+            let size = size(*number).unwrap_or(UNKNOWN);
+            self.shared.lock().changes_to(size);
+            // The old one ends after the new one has begun, so the sign of macOS stays.
+            match begin(filter, &self.hears, &self.queue) {
+                Ok(stream) => {
+                    let old = std::mem::replace(&mut self.stream, stream);
+                    // SAFETY: a plain call.
+                    unsafe { old.stopCaptureWithCompletionHandler(None) };
+                    self.at = at;
+                    self.shared.lock().awaits(Instant::now());
+                    return Ok(true);
+                }
+                Err(end @ (End::Stopped | End::Forbidden)) => {
+                    self.shared.end(end.clone());
+                    return Err(end);
+                }
+                Err(_) => {}
+            }
+        }
+        if is_over {
+            let size = size(self.screens[self.at].number).unwrap_or(UNKNOWN);
+            self.shared.lock().changes_to(size);
+            self.begin_again()?;
+        }
+        Ok(is_over)
+    }
+
+    /// Ends a `wait`, from any thread. [`Self::was_rung`] then says so once.
+    pub fn bell(&self) -> Box<dyn Fn() + Send> {
+        let shared = self.shared.clone();
+        Box::new(move || {
+            let mut state = shared.lock();
+            state.rung = true;
+            shared.wake(&mut state);
+        })
+    }
+
+    pub fn was_rung(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().rung)
     }
 
     /// macOS makes the pictures by itself, so there is nothing to ask for.
@@ -958,7 +1066,7 @@ impl Mac {
         self.shared.lock().starts_over();
         // SAFETY: a plain call. If it does not run any more, macOS only says so to nobody.
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
-        match begin(&self.filter, &self.hears, &self.queue) {
+        match begin(&self.screens[self.at].filter, &self.hears, &self.queue) {
             Ok(stream) => {
                 self.stream = stream;
                 self.shared.lock().awaits(Instant::now());
