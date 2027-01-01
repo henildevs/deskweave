@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
         assert_eq!(
             go(&mut desk, "running", 1 << 29).as_deref(),
-            Some("2 seconds left")
+            Some("1 file, 2 sec left")
         );
         let unknown = json!({ "transfers": [{ "id": 7, "direction": "in", "device": "b",
             "kind": "file", "state": "running", "name": "a", "bytes": null, "bytesDone": 1 << 30 }] });
@@ -477,7 +477,11 @@ mod tests {
                 "'a.txt': Le chemin d'accès est introuvable.",
                 "a.txt cannot be read. Is it ",
             ),
-            ("cannot_read", "something", "A file cannot be read. Is it "),
+            (
+                "cannot_read",
+                "something",
+                "A file could not be read. Is it ",
+            ),
             (
                 "no_answer",
                 "",

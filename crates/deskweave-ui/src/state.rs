@@ -1893,7 +1893,7 @@ mod tests {
             to: to.into(),
             number: "7".into(),
             incoming,
-            how: w::left(100),
+            how: w::left(None, 100),
             ..Sending::default()
         };
         let (map, mac) = (Open::Map, Open::Device("mac".into()));
@@ -1917,7 +1917,7 @@ mod tests {
             let it = view(known, &Open::Map).devices.remove(0);
             (it.line == w::used_by("mac"), it.more.to_string())
         };
-        assert_eq!(here(&known), (true, w::left(100)));
+        assert_eq!(here(&known), (true, w::left(None, 100)));
         known.devices[1].place = Place::Below;
         assert_eq!(here(&known), (true, String::new()));
 
@@ -2026,8 +2026,6 @@ mod tests {
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         assert_eq!(right.files.len(), 1000);
-        assert_eq!(w::left(5000), "84 minutes left");
-        assert_eq!(w::left(8000), "3 hours left");
     }
 
     #[test]

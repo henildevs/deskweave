@@ -409,7 +409,8 @@ a new Mac. More than that would need another permission. What was sent from a Ma
 shows there.
 
 With the app open, the map shows files on their way: the screen where they arrive is dark, and its picture comes back from the left. An arrow on both
-screens says from where to where, and "Stop" is on it. For a phone this computer shows it.
+screens says from where to where, and "Stop" is on it. For a phone this computer shows it. Below it stands how many are not there yet, and
+about how long it takes: "3 files, 2 min left". If files and folders are mixed, or if it comes from another computer, only the time stands there.
 
 What has just come stands for ten seconds: on the map as "3 files arrived", and on the page of the device with "Show". Then it
 is the first one in the list below. The list of all is in the app and in `deskweave files`. What you have sent is told there for ten seconds, too: "3 files arrived"
