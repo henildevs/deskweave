@@ -607,8 +607,9 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "It may be a lock screen, so the pointer stays here. Close that app, then go over the edge again.",
         ),
         "no_keyboard" => (
-            "Another app keeps the keyboard",
-            "It may be an open menu. Close it, then go over the edge again.",
+            // Only that the desktop did not give it in time, and not why.
+            concat!(name!(), " got no keyboard"),
+            "An open menu may have kept it, or the desktop was slow. Close the menu, then go over the edge again.",
         ),
         "not_possible" => (
             "Not possible on this desktop",
@@ -793,7 +794,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "drag_no_file" => (
             "Only files can go over the edge",
-            "Save it as a file first, then drag that.",
+            "Save it as a file on this computer first, then drag that.",
         ),
         "drag_no_end" => (
             "The files stayed here",
@@ -938,7 +939,7 @@ const SHORT: &[(&[&str], &str)] = &[
     ),
     (&["covered"], "Screen was covered"),
     (&["password_field"], "Mac kept the keys"),
-    (&["no_keyboard"], "Keyboard was in use"),
+    (&["no_keyboard"], "Got no keyboard"),
     (&["asleep_home"], "Was asleep"),
     (&["places_home"], "Mouse did not stay"),
     (&["not_now", "locked_home"], POINTER_BACK),
@@ -946,8 +947,8 @@ const SHORT: &[(&[&str], &str)] = &[
     (&["is_folder"], "It took no folders"),
     (&["cannot_read"], "File was unreadable"),
     (&["too_many"], "Too many at once"),
-    (&["drag_keys"], "A key was held"),
-    (&["drag_no_file"], "That was no file"),
+    (&["drag_keys"], "A key was held here"),
+    (&["drag_no_file"], "No file to send"),
     (&["drag_off"], "Dragging was off"),
     (
         &[
@@ -1438,28 +1439,36 @@ mod tests {
         for (word, title) in [
             ("disk_full", "Not enough room here"),
             ("password_field", "macOS kept the keyboard"),
-            ("no_keyboard", "Another app keeps the keyboard"),
+            ("no_keyboard", "Weave got no keyboard"),
         ] {
             assert_eq!(why(word).expect(word).0, title);
         }
         for (word, said) in [
             ("locked", "Maybe it was locked"),
             ("remote", "Was used remotely"),
+            ("remote_here", "Was used remotely"),
+            ("remote_home", "Was used remotely"),
             ("raised", "An app blocked it"),
+            ("raised_here", "An app blocked it"),
+            ("raised_home", "An app blocked it"),
             ("covered", "Screen was covered"),
             ("password_field", "Mac kept the keys"),
-            ("no_keyboard", "Keyboard was in use"),
+            ("no_keyboard", "Got no keyboard"),
             ("asleep_home", "Was asleep"),
             ("places_home", "Mouse did not stay"),
             ("not_now", "Pointer came back"),
+            ("locked_home", "Pointer came back"),
             ("peer_refused", "It took no files"),
             ("is_folder", "It took no folders"),
             ("cannot_read", "File was unreadable"),
             ("too_many", "Too many at once"),
-            ("drag_keys", "A key was held"),
-            ("drag_no_file", "That was no file"),
+            ("drag_keys", "A key was held here"),
+            ("drag_no_file", "No file to send"),
             ("drag_off", "Dragging was off"),
             ("drag_slow", "Files stayed here"),
+            ("drag_no_end", "Files stayed here"),
+            ("drag_cross_key", "Files stayed here"),
+            ("drag_needs_control", "Files stayed here"),
         ] {
             assert_eq!(super::short(why(word).expect(word).0), said);
         }
