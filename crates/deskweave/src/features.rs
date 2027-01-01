@@ -344,7 +344,7 @@ pub const WORDS: &[Word] = &[
     #[cfg(feature = "screen")]
     Word {
         word: SCREEN_LOOK,
-        text: "let it ask to see this screen",
+        text: "let it ask to see your screen",
         features: &[SCREEN_LOOK],
         not_for: PHONES,
     },
