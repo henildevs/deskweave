@@ -81,7 +81,7 @@ fn portal(
     what: zbus::zvariant::Value<'_>,
     options: bus::Options<'_>,
 ) -> Result<Result<bus::Results, u32>, String> {
-    let bus = Connection::with(&bus::bus_path()?, bus::LONGEST_OF_ALL)?;
+    let bus = Connection::with(&bus::bus_address()?, bus::LONGEST_OF_ALL)?;
     portal_of(bus, CALL, (interface, method), what, options)
 }
 
@@ -249,7 +249,7 @@ const LOOKS: [(&str, &str); 3] = [
 
 #[cfg(target_os = "linux")]
 fn looks() -> Result<Looks, String> {
-    let mut bus = Connection::open(&bus::bus_path()?)?;
+    let mut bus = Connection::open(&bus::bus_address()?)?;
     let groups = LOOKS.map(|(group, _)| group).to_vec();
     let interface = "org.freedesktop.portal.Settings";
     let all = bus::call(bus::PORTAL, bus::PATH, interface, "ReadAll", &(groups,));

@@ -209,7 +209,7 @@ async fn desktop(desk: Desk) -> (dbus::Connection, zbus::Connection) {
         }
     };
     tokio::spawn(there);
-    let connection = dbus::connect(&path).await.expect("the bus");
+    let connection = dbus::connect(&path.into()).await.expect("the bus");
     (connection, bus.await.expect("the bus"))
 }
 

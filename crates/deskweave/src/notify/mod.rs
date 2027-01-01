@@ -870,7 +870,7 @@ fn start(ctx: &LinkContext, limits: PayloadLimits, icons: PathBuf) {
     let all = &mut registry.notifications;
     all.problem = None;
     #[cfg(target_os = "linux")]
-    let pop_ups = match crate::dbus::bus_path() {
+    let pop_ups = match crate::dbus::bus_address() {
         Ok(bus) => {
             let (registry, wake) = (Rc::clone(&ctx.registry), Rc::clone(&all.store.wake));
             Some(crate::task::spawn(linux::run(registry, wake, bus)))

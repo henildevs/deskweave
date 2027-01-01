@@ -2,10 +2,9 @@
 //! How the desktop looks: light or dark, its colour, its font, and how fast things blink and click. The portal says it, and
 //! says at once when it changes. Slint hears it from here, as it would bring the connection of `zbus` along.
 use std::convert::Infallible;
-use std::path::Path;
 
 use deskweave_core::bus::{
-    BUS_NAME, PATH, PORTAL, bus_path, call, is_from, new_owner, reply_to, serial,
+    Address, BUS_NAME, PATH, PORTAL, bus_address, call, is_from, new_owner, reply_to, serial,
 };
 use deskweave_core::dbus_thread::Connection;
 use i_slint_backend_winit::{DesktopSetting, set_desktop_settings_source};
@@ -33,7 +32,7 @@ pub fn follow() {
                 Heard::Setting(setting) => hears.tell(setting),
                 Heard::All => hears.is_known(),
             };
-            if let Ok(path) = bus_path() {
+            if let Ok(path) = bus_address() {
                 let _ = listen(&path, hear);
             }
             // Without a bus nobody can say it.
@@ -77,7 +76,7 @@ fn ask_all(bus: &mut Connection) -> Result<Vec<Asked>, String> {
 }
 
 /// Until the bus is gone.
-fn listen(path: &Path, mut hear: impl FnMut(Heard)) -> Result<Infallible, String> {
+fn listen(path: &Address, mut hear: impl FnMut(Heard)) -> Result<Infallible, String> {
     let mut bus = Connection::open(path)?;
     bus.watch_name(PORTAL)?;
     // Before the questions, so that no change is missed.
@@ -218,8 +217,8 @@ pub mod tests {
     }
 
     impl Bus {
-        pub fn path(&self) -> PathBuf {
-            self.2.join("bus")
+        pub fn path(&self) -> Address {
+            self.2.join("bus").into()
         }
 
         pub fn address(&self) -> &str {

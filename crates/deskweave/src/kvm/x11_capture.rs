@@ -109,9 +109,9 @@ type Announcement = Pin<Box<dyn Future<Output = ()>>>;
 /// before that. On another desktop, or without a bus, this never ends.
 #[cfg(feature = "kvm-portal")]
 async fn kde_locks() {
-    use crate::dbus::{bus_path, connect, next, send, to_bus};
+    use crate::dbus::{bus_address, connect, next, send, to_bus};
     let listen = async {
-        let mut bus = connect(&bus_path()?).await?;
+        let mut bus = connect(&bus_address()?).await?;
         let rule = "type='signal',interface='org.kde.screensaver',member='AboutToLock'";
         let rule = to_bus("AddMatch", &rule).map_err(|_| "no message")?;
         send(&bus.to, &rule).await?;

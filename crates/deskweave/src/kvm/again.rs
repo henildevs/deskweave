@@ -7,7 +7,6 @@
 //! And both are open only while a paired computer is there that may use them: as long as one of them is, GNOME
 //! shows its sign for sharing.
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -65,7 +64,7 @@ pub enum End {
 }
 
 pub struct Desktop {
-    pub bus: PathBuf,
+    pub bus: dbus::Address,
     pub token: Token,
     /// The one for the capture.
     pub capture: Token,
@@ -81,13 +80,13 @@ fn gives(desktop: &str) -> bool {
     is_gnome(desktop) || desktop.contains("KDE")
 }
 
-async fn connect(bus: &Path) -> Option<dbus::Connection> {
+async fn connect(bus: &dbus::Address) -> Option<dbus::Connection> {
     timeout(RELEASE, dbus::connect(bus)).await.ok()?.ok()
 }
 
 /// Whether a lock was why it ended, or did not begin.
 pub(super) async fn was_locked(
-    bus: &Path,
+    bus: &dbus::Address,
     is_gnome: bool,
     end: End,
     locks: Duration,
@@ -108,7 +107,7 @@ impl Desktop {
     pub fn here() -> Result<Self, Reason> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         Ok(Self {
-            bus: dbus::bus_path()?,
+            bus: dbus::bus_address()?,
             token: Token::here()?,
             capture: Token::of_capture()?,
             is_gnome: is_gnome(&desktop),
@@ -608,7 +607,7 @@ mod tests {
             // Where a lock comes in time, a busy machine must not be too late for it.
             let is_late = world.borrow().locks_at > 0;
             rig.mgr.again.desktop = Some(Rc::new(Desktop {
-                bus,
+                bus: bus.into(),
                 token: Token {
                     ours: token,
                     old: None,
