@@ -4,12 +4,12 @@
 //! what arrives. `dbus` waits for it as the service does, `dbus_thread` as the app does.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -47,12 +47,47 @@ pub(crate) const PIECE: usize = 8 * 1024;
 /// An answer while we introduce ourselves.
 pub(crate) const LONGEST_LINE: usize = 512;
 
-/// Where the session bus is, if it is a Unix socket.
-pub fn bus_path() -> Result<PathBuf, Problem> {
-    path_in(|name| std::env::var_os(name))
+/// Where a bus is, and how it greets us: the start of its first line. That has the number of the bus, if the address has one.
+#[derive(Debug, PartialEq)]
+pub struct Address {
+    /// The path, and then the greeting. One piece of memory keeps the service small.
+    text: Vec<u8>,
+    path: usize,
 }
 
-fn path_in(environment: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Problem> {
+impl Address {
+    pub(crate) fn new(mut text: Vec<u8>, number: Option<&[u8]>) -> Self {
+        let path = text.len();
+        text.extend(b"OK ");
+        if let Some(number) = number {
+            text.extend(number);
+            text.extend(b"\r\n");
+        }
+        Self { text, path }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        OsStr::from_bytes(&self.text[..self.path]).as_ref()
+    }
+
+    pub(crate) fn greeting(&self) -> &[u8] {
+        &self.text[self.path..]
+    }
+}
+
+/// Without a number.
+impl From<PathBuf> for Address {
+    fn from(path: PathBuf) -> Self {
+        Self::new(path.into_os_string().into_vec(), None)
+    }
+}
+
+/// The session bus, if it is a Unix socket.
+pub fn bus_address() -> Result<Address, Problem> {
+    address_in(|name| std::env::var_os(name))
+}
+
+fn address_in(environment: impl Fn(&str) -> Option<OsString>) -> Result<Address, Problem> {
     if let Some(addresses) = environment("DBUS_SESSION_BUS_ADDRESS") {
         return match addresses.is_empty() {
             true => Err(NO_BUS),
@@ -61,24 +96,24 @@ fn path_in(environment: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Pr
     }
     let folder = environment("XDG_RUNTIME_DIR").map(PathBuf::from);
     let folder = folder.or_else(|| Some(format!("/run/user/{}", this_user().ok()?).into()));
-    Ok(folder.ok_or(NO_BUS)?.join("bus"))
+    Ok(folder.ok_or(NO_BUS)?.join("bus").into())
 }
 
 /// The first of these addresses that is there.
-fn find(addresses: &[u8]) -> Result<PathBuf, Problem> {
+fn find(addresses: &[u8]) -> Result<Address, Problem> {
     let mut known = addresses.split(|b| *b == b';').filter_map(socket);
     let first = known.next().ok_or(NOT_OURS)?;
-    let is_there = |path: &PathBuf| path.as_os_str().as_bytes()[0] == 0 || path.exists();
+    let is_there = |it: &Address| it.text[0] == 0 || it.path().exists();
     if is_there(&first) {
         return Ok(first);
     }
     Ok(known.find(is_there).unwrap_or(first))
 }
 
-/// `unix:path=...` or `unix:abstract=...`.
-fn socket(address: &[u8]) -> Option<PathBuf> {
-    let mut parts = address.strip_prefix(b"unix:")?.split(|b| *b == b',');
-    let path = parts.find_map(|part| {
+/// `unix:path=...` or `unix:abstract=...`, and `guid=...` is the number.
+fn socket(address: &[u8]) -> Option<Address> {
+    let parts = address.strip_prefix(b"unix:")?.split(|b| *b == b',');
+    let path = parts.clone().find_map(|part| {
         let hidden = part
             .strip_prefix(b"abstract=")
             .map(|name| (&b"\0"[..], name));
@@ -96,7 +131,8 @@ fn socket(address: &[u8]) -> Option<PathBuf> {
             _ => *byte,
         });
     }
-    (!path.is_empty()).then(|| OsString::from_vec(path).into())
+    let number = parts.clone().find_map(|part| part.strip_prefix(b"guid="));
+    (!path.is_empty()).then(|| Address::new(path, number))
 }
 
 pub(crate) fn this_user() -> io::Result<u32> {
@@ -317,24 +353,50 @@ pub fn response(message: &Message, request: &str) -> Option<Result<Results, u32>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// What an address may say of a bus that says `OK 12ab`, and whether it is that one.
+    pub(crate) const NUMBERS: [(Option<&[u8]>, bool); 5] = [
+        (None, true),
+        (Some(b"12ab"), true),
+        (Some(b"12"), false),
+        (Some(b"12abc"), false),
+        (Some(b""), false),
+    ];
 
     #[test]
     fn the_address_is_read_as_the_specification_says() {
-        let found = |address: &str| find(address.as_bytes()).map(PathBuf::into_os_string);
-        for (address, path) in [
-            ("unix:path=/run/user/1/bus", "/run/user/1/bus"),
-            ("unix:path=/a%20b%2c%3B/bus,guid=12ab", "/a b,;/bus"),
-            ("unix:guid=12ab,path=/bus", "/bus"),
-            ("unix:abstract=/tmp/dbus-1,guid=12ab", "\0/tmp/dbus-1"),
-            ("tcp:host=localhost,port=1;unix:path=/bus", "/bus"),
+        for (address, path, number) in [
+            ("unix:path=/run/user/1/bus", "/run/user/1/bus", ""),
+            ("unix:path=/a%20b%2c%3B/bus,guid=12ab", "/a b,;/bus", "12ab"),
+            ("unix:guid=12ab,path=/bus", "/bus", "12ab"),
+            (
+                "unix:abstract=/tmp/dbus-1,guid=12ab",
+                "\0/tmp/dbus-1",
+                "12ab",
+            ),
+            (
+                "tcp:host=localhost,port=1,guid=1;unix:path=/bus",
+                "/bus",
+                "",
+            ),
             // The first one that is there, or else the first one.
-            ("unix:path=/none;unix:path=/;unix:path=/tmp", "/"),
-            ("unix:path=/none;unix:abstract=x", "\0x"),
-            ("unix:path=/none;unix:path=/none2", "/none"),
+            (
+                "unix:path=/none,guid=1;unix:path=/,guid=2;unix:path=/tmp",
+                "/",
+                "2",
+            ),
+            ("unix:path=/none,guid=1;unix:abstract=x", "\0x", ""),
+            ("unix:path=/none,guid=1;unix:path=/none2", "/none", "1"),
         ] {
-            assert_eq!(found(address), Ok(path.into()), "{address}");
+            let found = find(address.as_bytes()).expect(address);
+            assert_eq!(found.path(), Path::new(path), "{address}");
+            let greeting = match number {
+                "" => "OK ".to_owned(),
+                number => format!("OK {number}\r\n"),
+            };
+            assert_eq!(found.greeting(), greeting.as_bytes(), "{address}");
         }
         for address in [
             "",
@@ -343,21 +405,23 @@ mod tests {
             "unixexec:path=/bin/false",
             "unix:tmpdir=/tmp",
             "unix:path=",
+            "unix:guid=12ab",
             "unix:path=/a%2",
             "unix:path=/a%zz",
             "unix:path=/a%\u{e4}",
         ] {
-            assert_eq!(found(address), Err(NOT_OURS), "{address}");
+            assert_eq!(find(address.as_bytes()), Err(NOT_OURS), "{address}");
         }
     }
 
     #[test]
     fn without_an_address_the_bus_is_in_the_folder_of_the_user() {
         let path = |given: &[(&str, &str)]| {
-            path_in(|name| {
+            let found = address_in(|name| {
                 let value = given.iter().find(|(known, _)| *known == name);
                 value.map(|(_, value)| value.into())
-            })
+            });
+            found.map(|it| it.path().to_owned())
         };
         let address = "DBUS_SESSION_BUS_ADDRESS";
         let folder = ("XDG_RUNTIME_DIR", "/folder");

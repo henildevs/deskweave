@@ -97,7 +97,7 @@ pub async fn show(
     wait: Option<Duration>,
     is_first: &mut bool,
 ) -> Result<(), Problem> {
-    let connect = async { dbus::connect(&dbus::bus_path()?).await };
+    let connect = async { dbus::connect(&dbus::bus_address()?).await };
     let connected = tokio::time::timeout(TIMEOUT, connect).await;
     let mut stream = connected.unwrap_or(Err(NO_BUS))?;
     // The next loss is a new one.
