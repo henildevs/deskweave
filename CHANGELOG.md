@@ -46,9 +46,10 @@
 
 - If the settings cannot be read, the line about it names the file to the end, also in a narrow app.
 - The names of the keys that stop the control of a computer, such as Control+Option+Command+Esc, do not break in the middle of a word any more.
-- Next to closing there are now buttons to minimize and to maximize: on Windows 10, on KDE, Xfce and other Linux desktops with X11, and on smaller Wayland
+- Next to closing there are now buttons to minimize and to maximize: on Windows, on KDE, Xfce and other Linux desktops with X11, and on smaller Wayland
   desktops. A double click on the free part of the line at the top makes the app as large as the screen, and one more leads back. On niri there is only
-  the one for maximizing. Windows 11, Macs, GNOME, and KDE with Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
+  the one for maximizing. On Windows 11 the buttons are those of Windows itself, with its menu for placing an app. Macs, GNOME, and KDE with
+  Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
 
 **On a Mac**
 
