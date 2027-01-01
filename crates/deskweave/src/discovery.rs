@@ -2,8 +2,9 @@
 // Derived from KDE Connect (GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL) @ bf3a4a0f: core/backends/lan/lanlinkprovider.cpp
 // SPDX-FileCopyrightText: 2013 Albert Vaca <albertvaka@gmail.com>
 
+use std::cell::RefCell;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -12,7 +13,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
 use crate::link::{self, LinkContext};
-use crate::netif::Adapter;
+use crate::netif::{self, Adapter};
 use crate::packet::{self, Packet};
 
 pub fn parse_announce_to(entries: &[String]) -> Vec<SocketAddrV4> {
@@ -69,9 +70,12 @@ pub fn announce_targets(
 
 pub fn bind_listen_socket(port: u16) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    sock.set_reuse_address(true)?;
-    #[cfg(unix)]
-    sock.set_reuse_port(true)?;
+    // Nobody shares a port that the system gives.
+    if port != 0 {
+        sock.set_reuse_address(true)?;
+        #[cfg(unix)]
+        sock.set_reuse_port(true)?;
+    }
     sock.set_broadcast(true)?;
     sock.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
     sock.set_nonblocking(true)?;
@@ -79,11 +83,7 @@ pub fn bind_listen_socket(port: u16) -> io::Result<UdpSocket> {
 }
 
 pub fn bind_send_only_socket() -> io::Result<UdpSocket> {
-    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    sock.set_broadcast(true)?;
-    sock.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0).into())?;
-    sock.set_nonblocking(true)?;
-    UdpSocket::from_std(sock.into())
+    bind_listen_socket(0)
 }
 
 pub async fn announce(
@@ -105,7 +105,24 @@ pub async fn announce(
     targets.len()
 }
 
-pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: u16) {
+/// Where our ID begins in an announcement of ours.
+const OUR_ID: usize =
+    r#"{"id":1700000000000,"type":"kdeconnect.identity","body":{"deviceId":""#.len();
+
+/// Whether this is our own announcement, which comes back to us. Another Weave can have our address, too: in another account of
+/// this computer. It looks at one place only, which costs less than the limit itself.
+fn is_our_own(packet: &[u8], sender: IpAddr, id: &str, adapters: &RefCell<Vec<Adapter>>) -> bool {
+    // From loopback something comes only in a test.
+    matches!(sender, IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST || netif::is_ours(adapters, ip))
+        && packet.get(OUR_ID..OUR_ID + id.len()) == Some(id.as_bytes())
+}
+
+pub async fn listen_loop(
+    socket: Rc<UdpSocket>,
+    ctx: Rc<LinkContext>,
+    tcp_port: u16,
+    adapters: Rc<RefCell<Vec<Adapter>>>,
+) {
     let mut buf = vec![0u8; packet::MAX_IDENTITY_LEN + 1];
     loop {
         let (len, sender) = match socket.recv_from(&mut buf).await {
@@ -125,6 +142,12 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
             continue;
         }
 
+        // Before the limit, or what we say ourselves uses up the turn of another one at our address.
+        let said = &buf[..len];
+        if is_our_own(said, sender_ip, &ctx.identity.device_id, &adapters) {
+            continue;
+        }
+
         if ctx
             .registry
             .borrow_mut()
@@ -134,7 +157,7 @@ pub async fn listen_loop(socket: Rc<UdpSocket>, ctx: Rc<LinkContext>, tcp_port: 
             continue;
         }
 
-        let pkt = match packet::decode(&buf[..len]) {
+        let pkt = match packet::decode(said) {
             Ok(p) => p,
             Err(_) => continue,
         };
@@ -214,6 +237,29 @@ mod tests {
             prefix,
             broadcast: bc.parse().expect("bc"),
         }
+    }
+
+    #[test]
+    fn only_what_we_say_ourselves_from_an_address_of_ours_is_our_own() {
+        let (ours, other) = ("a".repeat(32), "b".repeat(32));
+        let adapters = RefCell::new(vec![
+            adapter("eth0", "192.168.1.10", 24, "192.168.1.255"),
+            adapter("wlan0", "10.0.0.5", 24, "10.0.0.255"),
+        ]);
+        let is_own = |packet: Packet, from: &str| {
+            let sender = from.parse().expect("ip");
+            is_our_own(&packet::encode(&packet), sender, &ours, &adapters)
+        };
+        let say = |id: &str| Packet::udp_announcement(id, "Ours", 1716);
+        for from in ["192.168.1.10", "10.0.0.5", "127.0.0.1"] {
+            assert!(is_own(say(&ours), from), "{from}");
+            assert!(!is_own(say(&other), from), "{from}");
+        }
+        for from in ["192.168.1.11", "127.0.0.2", "::1"] {
+            assert!(!is_own(say(&ours), from), "{from}");
+        }
+        let short = is_our_own(b"{}", Ipv4Addr::LOCALHOST.into(), &ours, &adapters);
+        assert!(!short);
     }
 
     #[test]

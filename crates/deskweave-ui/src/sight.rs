@@ -347,14 +347,16 @@ mod tests {
         assert_eq!(desk.tried[0].1["do"], "ask");
         assert_eq!(desk.tried[0].1["id"], "b");
         assert_eq!(desk.tried[0].1["dark"], false);
-        for (stage, line, button) in [
-            ("waits", w::HAS_TO_ANSWER, w::CANCEL),
-            ("starts", w::A_MOMENT, w::CANCEL),
-            ("on", "", w::CLOSE),
+        let waits = w::waits_for("laptop");
+        for (stage, title, line, button) in [
+            ("waits", &waits, w::MAY_HAVE_TO, w::CANCEL),
+            ("starts", &waits, w::A_MOMENT, w::CANCEL),
+            ("on", &w::looks_at("laptop"), "", w::CLOSE),
         ] {
             desk.all["screen"] =
                 json!({ "now": { "number": 7, "device": "b", "shows": false, "stage": stage } });
             let said = shown(&desk).right.said;
+            assert_eq!(said.sight.title, title, "{stage}");
             assert_eq!((&*said.sight.text, &*said.sight.press.text), (line, button));
             assert_eq!(
                 said.sight.press.of, "close 7 b",
@@ -397,7 +399,7 @@ mod tests {
             (
                 "no",
                 Some(60),
-                "laptop said no",
+                "laptop did not say yes",
                 "You can ask again in a minute.",
             ),
             (
@@ -648,7 +650,7 @@ mod tests {
             page.said.text.to_string()
         };
         let without = text(&desk);
-        assert!(without.starts_with("Not here.") && !without.contains("looked"));
+        assert!(without.starts_with("Disconnected.") && !without.contains("looked"));
         desk.first()["lastLook"] = json!(212_400);
         let line = "\nLast looked at your screen on 3\u{a0}January 1970";
         assert_eq!(text(&desk), without + line);

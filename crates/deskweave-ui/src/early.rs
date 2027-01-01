@@ -1060,7 +1060,7 @@ mod tests {
             ["Not finished", "1 of 3 arrived", "cross", ""]
         );
         desk.open = Open::Device("b".into());
-        let text = "1 of 3 arrived. The disk is full. Make room, then try again.";
+        let text = "1 of 3 arrived. Not enough room here. Weave leaves a part of the disk free. Make room, then try again.";
         let part = seen(&desk);
         assert_eq!((&*part.arrived[0].text, part.files.len()), (text, 0));
         assert_eq!(part.said.send.act, Act::Send);
@@ -1367,7 +1367,7 @@ mod tests {
             says(&desk, "b"),
             ["Not finished", "2 of 3 arrived", "cross", ""]
         );
-        let text = "2 of 3 arrived. The disk is full. Make room, then try again.";
+        let text = "2 of 3 arrived. Not enough room here. Weave leaves a part of the disk free. Make room, then try again.";
         assert_eq!(seen(&desk).arrived[0].text, text);
         hear(&mut desk, &[&rest("done", 2), &first]);
         assert!(desk.known().early.is_empty(), "all are here");
