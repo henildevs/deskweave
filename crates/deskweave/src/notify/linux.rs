@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -17,7 +16,9 @@ use zbus::message::{Flags, Type};
 use zbus::zvariant::{DynamicType, Value};
 
 use super::{Event, Job, PopUp};
-use crate::dbus::{self, BUS_NAME, ENTRY, LOST, NO_BUS, Problem, TIMEOUT, bus_path, to_bus};
+use crate::dbus::{
+    self, Address, BUS_NAME, ENTRY, LOST, NO_BUS, Problem, TIMEOUT, bus_address, to_bus,
+};
 use crate::devices::Registry;
 
 const NAME: &str = "org.freedesktop.Notifications";
@@ -36,7 +37,7 @@ const NO_SERVICE: Problem = "this desktop has no notification service that works
 const REFUSED: Problem = "it was refused, or came at a bad moment";
 
 /// Shows the pop-ups, one after the other, until receiving is turned off.
-pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: PathBuf) {
+pub async fn run(registry: Rc<RefCell<Registry>>, wake: Rc<Notify>, path: Address) {
     let mut on_event = |event| registry.borrow_mut().on_pop_up_event(event);
     // Only from the first pop-up on.
     let mut bus: Option<Bus> = None;
@@ -104,7 +105,7 @@ fn stuck() -> PopUp {
 }
 
 async fn show_once(pop_up: &PopUp) {
-    let show = async { show(&mut None, &bus_path()?, pop_up, &|| true, &mut |_| ()).await };
+    let show = async { show(&mut None, &bus_address()?, pop_up, &|| true, &mut |_| ()).await };
     if let Err(problem) = show.await {
         debug!("kvm: no pop-up: {problem}");
     }
@@ -113,7 +114,7 @@ async fn show_once(pop_up: &PopUp) {
 /// `is_wanted`: asked once more just before, because to find the service can take seconds.
 async fn show(
     bus: &mut Option<Bus>,
-    path: &Path,
+    path: &Address,
     pop_up: &PopUp,
     is_wanted: &dyn Fn() -> bool,
     on_event: &mut dyn FnMut(Event),
@@ -145,7 +146,7 @@ struct Service {
 }
 
 impl Bus {
-    async fn connect(path: &Path) -> Result<Self, Problem> {
+    async fn connect(path: &Address) -> Result<Self, Problem> {
         let connect = async {
             let mut bus = Self {
                 stream: dbus::connect(path).await?,

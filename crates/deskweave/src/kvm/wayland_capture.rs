@@ -411,7 +411,7 @@ impl WaylandCapture {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         #[cfg(feature = "kvm-portal")]
         if (is_on(&desktop, "GNOME") || is_on(&desktop, "KDE"))
-            && let Ok(bus) = crate::dbus::bus_path()
+            && let Ok(bus) = crate::dbus::bus_address()
             && let token = super::remote_desktop::Token::of_capture()?
             && let Some(portal) = Portal::open(&bus, &token, !is_on(&desktop, "GNOME")).await?
         {

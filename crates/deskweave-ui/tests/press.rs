@@ -15,7 +15,7 @@ use i_slint_backend_testing::mock_elapsed_time;
 use measure::{Case, Rect, SIZES, contrast, near, open, open_this, words_in};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{
-    Color, ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, Rgba8Pixel,
+    Color, ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, Rgba8Pixel,
     SharedPixelBuffer, SharedString,
 };
 use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
@@ -711,6 +711,10 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
             ("Send again", "Rest media"),
         ],
     ),
+    ("map-sending", &[("Stop", "Stop 7")]),
+    ("map-sending-folder", &[("Stop", "Stop 7")]),
+    ("map-coming", &[("Stop", "Stop 7")]),
+    ("map-to-phone", &[("Stop", "Stop 7")]),
     ("map-stopped", &[]),
     ("map-files-arrived", &[]),
     ("map-files-sent", &[]),
@@ -914,6 +918,8 @@ fn every_button_says_what_it_does() {
             for ((text, r), (_, says)) in found.into_iter().zip(expected) {
                 if r.bottom <= bar || (r.y >= bar && r.bottom <= c.h) {
                     let says = [*says].into_iter().filter(|says| !says.is_empty());
+                    // After "Stop" all of them rest.
+                    mock_elapsed_time(Duration::from_millis(600));
                     assert!(
                         c.press(r.middle()).into_iter().eq(says),
                         "{}: {text}",
@@ -1515,6 +1521,8 @@ fn stop_is_heard_while_the_line_on_top_changes() {
         known.gone = with_note.gone.clone();
         let c = open_this(page, &known, &at, Theme::Light, HIGH);
         for turn in 0..10 {
+            // One press on "Stop" is not followed by another one at once.
+            mock_elapsed_time(Duration::from_millis(600));
             known.no_network = !known.no_network;
             show(&c.app, view(&known, &at));
             mock_elapsed_time(Duration::ZERO);
@@ -2893,6 +2901,110 @@ fn how_things_are_is_said() {
     }
 }
 
+/// The edge follows in small steps, and nothing runs when there is none to draw.
+#[test]
+fn the_edge_follows_the_files() {
+    let (known, open) = made_up::situation("map-sending").unwrap();
+    let c = open_this("map-sending", &known, &open, Theme::Light, (1060, 640));
+    let now = || c.app.global::<deskweave_ui::Now>().get_part();
+    let sent = |part: f32| {
+        let mut known = known.clone();
+        known.sending = Some(made_up::sending(part));
+        show(&c.app, view(&known, &open));
+    };
+    let near = |part: f32| (now() - part).abs() < 0.01;
+    // How often it moves in three seconds, looked at every 20 ms.
+    let steps = || {
+        let mut all = vec![now()];
+        for _ in 0..150 {
+            mock_elapsed_time(Duration::from_millis(20));
+            all.push(now());
+        }
+        assert!(all.is_sorted(), "{all:?}");
+        all.dedup();
+        all.len() - 1
+    };
+    assert!(near(0.4), "it is there at once");
+    sent(0.6);
+    assert!(near(0.4), "not in one step");
+    let first = (0..10).map(|_| {
+        mock_elapsed_time(Duration::from_millis(20));
+        now()
+    });
+    let mut first: Vec<_> = first.collect();
+    first.dedup();
+    assert!(first.len() <= 2, "five a second: {first:?}");
+    let count = first.len() + steps();
+    assert!((4..=10).contains(&count) && near(0.6), "{count} {}", now());
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    sent(0.601);
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    sent(0.1);
+    assert!(near(0.1), "others go");
+
+    // A page lies over the map in a narrow app, and is beside it in a wide one.
+    let (_, page) = made_up::situation("sending").unwrap();
+    for (width, moves) in [(740, false), (741, true)] {
+        c.app.window().set_size(PhysicalSize::new(width, 640));
+        for part in [0.1, 0.3] {
+            let mut known = known.clone();
+            known.sending = Some(made_up::sending(part));
+            show(&c.app, view(&known, &page));
+        }
+        let next = slint::platform::duration_until_next_timer_update();
+        assert_eq!(next.is_some(), moves, "{width}");
+    }
+    c.app.window().set_size(PhysicalSize::new(1060, 640));
+    sent(0.1);
+
+    // It is away: no screen shows them, so nothing runs.
+    let mut away = known.clone();
+    away.devices.iter_mut().for_each(|d| d.here = false);
+    for part in [0.3, 0.6] {
+        away.sending = Some(made_up::sending(part));
+        show(&c.app, view(&away, &open));
+        assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    }
+
+    // Nobody can see it. Then it is where it should be.
+    deskweave_ui::loads::cover(&c.app, true);
+    for part in [0.5, 0.4, 0.5] {
+        sent(part);
+        assert!(near(0.1) && steps() == 0);
+    }
+    deskweave_ui::loads::cover(&c.app, false);
+    assert!(near(0.5) && steps() == 0);
+    sent(0.7);
+    mock_elapsed_time(Duration::from_millis(100));
+    deskweave_ui::loads::cover(&c.app, true);
+    assert_eq!(steps(), 0);
+    deskweave_ui::loads::cover(&c.app, false);
+    assert!(near(0.7));
+
+    c.app.window().set_minimized(true);
+    sent(0.8);
+    assert!(near(0.7) && steps() == 0);
+    c.app.window().set_minimized(false);
+    sent(0.8);
+    assert!(near(0.8), "at once: nobody saw the picture before");
+
+    // A switch that works moves by itself, so this does not.
+    let (mut known, open) = made_up::situation("working").unwrap();
+    let mut both = |part| {
+        known.sending = Some(made_up::sending(part));
+        show(&c.app, view(&known, &open));
+    };
+    both(0.85);
+    assert!(near(0.85) && steps() == 0);
+
+    // The system wants that nothing moves: ten times in all.
+    c.app.global::<deskweave_ui::Loom>().set_calm(true);
+    for (part, is) in [(0.85, 0.8), (0.89, 0.8), (0.91, 0.9), (1.0, 1.0)] {
+        sent(part);
+        assert!(near(is) && steps() == 0, "{part}: {}", now());
+    }
+}
+
 #[test]
 fn how_much_is_sent_is_drawn() {
     let (known, open) = made_up::situation("sending").unwrap();
@@ -2902,18 +3014,26 @@ fn how_much_is_sent_is_drawn() {
         let mut known = known.clone();
         known.sending = Some(made_up::sending(part));
         show(&c.app, view(&known, &open));
+        (0..30).for_each(|_| mock_elapsed_time(Duration::from_millis(100)));
         c.draw()
     };
-    let white = |p: &Picture| {
-        let across = |y| (screen.x as u16..screen.right as u16).map(move |x| (f32::from(x), y));
-        let all = (screen.y as u16..screen.bottom as u16).flat_map(|y| across(f32::from(y)));
-        all.filter(|&(x, y)| p.at(x, y) == [255; 3]).count() as f32
-    };
     let [none, some, more] = [0.0, 0.25, 0.75].map(sent);
-    let (some_white, more_white) = (white(&some) - white(&none), white(&more) - white(&none));
-    assert!(some_white > 40.0, "on the map: {some_white}");
-    let times = more_white / some_white;
-    assert!((2.5..3.5).contains(&times), "on the map: {times}");
+    let y = screen.y + 12.0; // above the arrow
+    let light = |p: &Picture| {
+        // From the left, behind the frame.
+        let across = (screen.x as u16 + 4..screen.right as u16).map(f32::from);
+        across.take_while(|&x| p.at(x, y) != none.at(x, y)).count() as f32
+    };
+    // A step draws only this much again.
+    for part in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        sent(part);
+        let strip = c.by_id("Loads::strip")[0].size().width;
+        assert!(strip <= 16.0, "{part}: {strip}");
+    }
+    for (picture, part) in [(&some, 0.25), (&more, 0.75)] {
+        let (is, should) = (light(picture), part * (screen.right - screen.x - 4.0));
+        assert!((is - should).abs() < 3.0, "on the map: {is} of {should}");
+    }
     let file = Rect::of(&c.any("FileView")[0]);
     let y = file.y + 4.0; // above its name
     let filled = (file.x as u16..file.right as u16)
@@ -2961,4 +3081,68 @@ fn the_line_goes_to_the_clipboard_as_it_is() {
     mock_elapsed_time(Duration::from_secs(3));
     let next = i_slint_core::timers::TimerList::next_timeout();
     assert!(next.is_none(), "something goes on waking the app");
+}
+
+/// The next files follow at once, and their button lies where the one before was.
+#[test]
+fn a_double_click_on_stop_stops_only_one() {
+    for page in ["map-sending", "map-coming", "sending"] {
+        let (mut known, at) = made_up::situation(page).unwrap();
+        let c = open_this(page, &known, &at, Theme::Light, HIGH);
+        let buttons = c.buttons();
+        let stop = buttons.iter().find(|b| b.0 == "Stop").expect(page);
+        let stop = stop.1.middle();
+        assert_eq!(c.press(stop), ["Stop 7"], "{page}");
+        known.sending.as_mut().unwrap().number = "8".into();
+        show(&c.app, view(&known, &at));
+        mock_elapsed_time(Duration::from_millis(100));
+        assert_eq!(c.press(stop), [""; 0], "{page}");
+        mock_elapsed_time(Duration::from_millis(600));
+        assert_eq!(c.press(stop), ["Stop 8"], "{page}");
+    }
+}
+
+/// Up where they leave, down where they arrive. And what this computer has to say stays below it.
+#[test]
+fn the_arrows_say_from_where_to_where() {
+    for (page, is_up) in [
+        ("map-sending", [true, false]),
+        ("map-coming", [false, true]),
+    ] {
+        let (mut known, at) = made_up::situation(page).unwrap();
+        let c = open_this(page, &known, &at, Theme::Light, HIGH);
+        let picture = c.draw();
+        let icons = c.any("Icon");
+        let screens = c.by_id("Standing::glass");
+        for (name, is_up) in ["Home PC", "MacBook"].into_iter().zip(is_up) {
+            let at = c.app.get_devices().iter().position(|d| d.name == name);
+            let screen = Rect::of(&screens[at.expect(name)]);
+            let inside = |r: &Rect| {
+                r.x > screen.x
+                    && r.right < screen.right
+                    && r.y > screen.y
+                    && r.bottom < screen.bottom
+            };
+            let icon = icons.iter().map(Rect::of).find(inside).expect(name);
+            // On an arm of the one, and on an arm of the other.
+            let white = |y: f32| {
+                let unit = (icon.right - icon.x) / 24.0;
+                picture
+                    .at(icon.x + 8.5 * unit, icon.y + y * unit)
+                    .iter()
+                    .all(|c| *c > 150)
+            };
+            assert_eq!([white(8.0), white(12.5)], [is_up, !is_up], "{page}: {name}");
+        }
+        known.driven = "mac".into();
+        show(&c.app, view(&known, &at));
+        let says = deskweave_ui::words::used_by("MacBook");
+        let all = c.any("Words");
+        assert!(
+            all.iter()
+                .filter_map(|e| e.accessible_label())
+                .any(|text| text == says),
+            "{page}"
+        );
+    }
 }

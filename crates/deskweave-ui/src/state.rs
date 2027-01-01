@@ -240,6 +240,8 @@ pub struct Sending {
     pub incoming: bool,
     /// The time that is left, or why there is none.
     pub how: String,
+    /// It began just now. What is over in a moment is told only at its end.
+    pub is_new: bool,
 }
 
 /// Files to or from a device that do not move: they wait, or it ended before all were there.
@@ -366,8 +368,8 @@ pub struct View {
     pub can_place: bool,
     /// Another device can be connected.
     pub can_add: bool,
-    /// How much of the files is sent, from 0 to 1, and how long the rest takes.
-    pub sent: f32,
+    /// How much of the files is there, from 0 to 1, if a screen shows it, and how long the rest takes.
+    pub sent: Option<f32>,
     pub drag: Option<String>,
     pub remains: String,
     /// The side.
@@ -494,6 +496,54 @@ fn over(known: &Known, step: Step) -> Scene {
     scene
 }
 
+/// This computer on the map.
+fn here(known: &Known, opened: Option<&Device>, me: bool) -> Screen {
+    let driver = known.driver();
+    let ours = known.our_problem().map(|(_, problem)| problem);
+    // Where the pointer is, the page of that device says it.
+    let way_back = known
+        .device(&known.pointer)
+        .filter(|there| opened.is_none_or(|open| open.id != there.id) && !known.paused)
+        .and_then(|there| back(there.place));
+    let is_locked = known.is_locked();
+    let way = known.on_the_way();
+    let shown = way.filter(|way| way.1).map(|way| way.0);
+    let line = match (driver, ours, way_back) {
+        (Some(it), ..) => w::used_by(&it.name),
+        // Nothing stands before the way back but the reason why there is none.
+        (.., Some(_)) if is_locked => w::short(w::LOCKED).into(),
+        (.., Some(edge)) => w::come_back(edge),
+        (_, Some(problem), _) => w::short(&problem.title).into(),
+        _ if shown.is_some() => String::new(),
+        _ => this_one(known).into(),
+    };
+    let has_room = !line.is_empty() && known.devices.iter().all(|d| d.place != Place::Below);
+    Screen {
+        more: shown
+            .filter(|_| has_room)
+            .map(|it| it.how.as_str().into())
+            .unwrap_or_default(),
+        moving: shown.is_some(),
+        sign: way.map_or("", |way| sign(way.0.incoming)).into(),
+        // Its own page has the button, too, and one is enough.
+        press: shown
+            .filter(|it| opened.is_none_or(|open| open.id != it.to))
+            .map(stop)
+            .unwrap_or_default(),
+        name: w::shown(&known.name).into(),
+        line: line.into(),
+        needs_you: driver.is_none() && way_back.is_none() && ours.is_some_and(asks),
+        used: driver.is_some(),
+        by: driver.map(|it| it.tone).unwrap_or_default(),
+        tone: known.tone,
+        place: Place::Middle,
+        here: true,
+        open: me,
+        pointer: (known.pointer.is_empty() || known.paused) && way.is_none(),
+        ..known.inside("")
+    }
+}
+
 fn page(known: &Known, open: &Open) -> View {
     if let Open::Pair(step) = open {
         return View {
@@ -512,34 +562,7 @@ fn page(known: &Known, open: &Open) -> View {
         },
         ..View::default()
     };
-    let driver = known.driver();
-    let ours = known.our_problem().map(|(_, problem)| problem);
-    // Where the pointer is, the page of that device says it.
-    let way_back = known
-        .device(&known.pointer)
-        .filter(|there| opened.is_none_or(|open| open.id != there.id) && !known.paused)
-        .and_then(|there| back(there.place));
-    let is_locked = known.is_locked();
-    view.devices.push(Screen {
-        name: w::shown(&known.name).into(),
-        line: match (driver, ours, way_back) {
-            (Some(it), ..) => w::used_by(&it.name).into(),
-            // Nothing stands before the way back but the reason why there is none.
-            (.., Some(_)) if is_locked => w::short(w::LOCKED).into(),
-            (.., Some(edge)) => w::come_back(edge).into(),
-            (_, Some(problem), _) => w::short(&problem.title).into(),
-            _ => this_one(known).into(),
-        },
-        needs_you: driver.is_none() && way_back.is_none() && ours.is_some_and(asks),
-        used: driver.is_some(),
-        by: driver.map(|it| it.tone).unwrap_or_default(),
-        tone: known.tone,
-        place: Place::Middle,
-        here: true,
-        open: me,
-        pointer: known.pointer.is_empty() || known.paused,
-        ..known.inside("")
-    });
+    view.devices.push(here(known, opened, me));
     for device in &known.devices {
         let screen = screen(known, device, opened.is_some_and(|o| o.id == device.id));
         if screen.place == Place::Nowhere {
@@ -564,8 +587,8 @@ fn page(known: &Known, open: &Open) -> View {
         _ => Course::Beside,
     };
     view.said = known.moved();
+    view.sent = known.on_the_way().map(|way| way.0.part);
     if let Some(sending) = &known.sending {
-        view.sent = sending.part;
         view.remains = sending.how.clone();
     }
     view.drag.clone_from(&known.drag);
@@ -640,6 +663,14 @@ impl Known {
     fn early_of(&self, device: &Device) -> Option<&Early> {
         let mut early = self.early.iter().filter(|_| !self.paused);
         early.find(|early| early.of == device.id)
+    }
+    /// Files on their way, and whether this computer shows how far they are: they come here, or go to one that is too
+    /// small for it.
+    fn on_the_way(&self) -> Option<(&Sending, bool)> {
+        let sending = self.sending.as_ref().filter(|s| !s.is_new)?;
+        let device = self.device(&sending.to).filter(|d| self.is_here(d))?;
+        let is_small = self.place(device) == Place::Nowhere;
+        Some((sending, sending.incoming || is_small))
     }
     fn is_here(&self, device: &Device) -> bool {
         device.here && !self.paused
@@ -840,25 +871,35 @@ fn note(device: &Device) -> Option<&str> {
     }
 }
 
+/// Which way the files go, on the screen where they arrive or leave.
+fn sign(arrives: bool) -> &'static str {
+    if arrives { "receive" } else { "send" }
+}
+
+fn stop(sending: &Sending) -> Press {
+    on(&sending.number, press(w::STOP, Act::Stop))
+}
+
 fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let here = known.is_here(device);
     let place = known.place(device);
-    let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
+    let way = known.on_the_way().filter(|way| way.0.to == device.id);
     // That it controls this computer is said below this one, where the pointer is.
     let told = here && known.driven != device.id;
     let theirs = device.problem.as_ref().filter(|p| !p.ours);
     let needs_you = told && (device.emergency || theirs.is_some_and(asks));
     let note = note(device).filter(|_| told);
     // What somebody has to do comes first.
-    let news = !device.came.is_empty() && !needs_you && sending.is_none();
+    let news = !device.came.is_empty() && !needs_you && way.is_none();
     let early = known
         .early_of(device)
-        .filter(|_| !needs_you && !news && sending.is_none());
+        .filter(|_| !needs_you && !news && way.is_none());
     let [first, second] = early.map_or([""; 2], |early| [&*early.lines[0], &*early.lines[1]]);
     let is_on_map = place != Place::Nowhere;
     let gone = !device.here && !known.paused && !known.away;
+    let shown = way.filter(|way| !way.1).map(|way| way.0);
     let line = match note {
-        _ if sending.is_some() => "",
+        _ if way.is_some() && is_on_map => "",
         // Where its progress was.
         _ if news => &device.came,
         // In the row below there is room for one: what has ended says that, the others how much it is.
@@ -890,8 +931,8 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         needs_you,
         idle: matches!(note, Some(w::ALL_IS_OFF | w::WAITS_THERE)),
         open,
-        pointer: known.pointer == device.id && !known.paused,
-        moving: sending.is_some(),
+        pointer: known.pointer == device.id && !known.paused && way.is_none(),
+        moving: shown.is_some(),
         gets: !known.paused && device.gets(),
         news: news || early.is_some_and(|early| early.done.is_some()),
         more: if is_on_map && !first.is_empty() {
@@ -902,6 +943,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         .into(),
         // Whoever is not connected has a sign for that.
         sign: match early {
+            _ if way.is_some() => sign(way.is_some_and(|way| !way.0.incoming)),
             Some(early) if here || early.is_over || early.done.is_some() => {
                 if early.is_folder {
                     "folder"
@@ -914,7 +956,10 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         .into(),
         ended: early.is_some_and(|early| early.is_over),
         there: early.is_some_and(|early| early.done == Some(true)),
-        press: early.map(|early| early.press.clone()).unwrap_or_default(),
+        press: early
+            .map(|early| early.press.clone())
+            .or_else(|| shown.map(stop))
+            .unwrap_or_default(),
         ..known.inside(&device.id)
     }
 }
@@ -1093,7 +1138,7 @@ fn one(known: &Known, device: &Device) -> Part {
         .unwrap_or_default();
     if let Some(sending) = sending {
         part.files = files(sending);
-        part.said.stop = on(&sending.number, press(w::STOP, Act::Stop));
+        part.said.stop = stop(sending);
     } else {
         let it = known.early_of(device);
         if let Some(it) = it {
@@ -1575,6 +1620,9 @@ mod tests {
             // In the shelf the same stands before "No place yet".
             for place in [Place::Right, Place::Nowhere] {
                 known.devices[0].place = place;
+                // From the shelf the files are shown on this computer.
+                let is_free = sends && place == Place::Nowhere;
+                let line = if is_free { "No mouse there" } else { line };
                 let view = view(&known, &Open::Map);
                 let mac = view
                     .devices
@@ -1590,7 +1638,7 @@ mod tests {
                     assert_eq!(says == "1 file arrived", !needs, "{line}: {says}");
                 }
                 assert_eq!(mac.idle, [w::ALL_IS_OFF, w::WAITS_THERE].contains(&line));
-                if place == Place::Right || !line.is_empty() || sends {
+                if place == Place::Right || !line.is_empty() {
                     assert_eq!(mac.line, line);
                 } else {
                     assert_eq!(mac.line, w::CONNECTED);
@@ -1821,6 +1869,68 @@ mod tests {
         assert_eq!(rows(&known), file(), "the list has its own way there");
         (known.devices[0].received, known.devices[0].arrived) = (vec![], file());
         assert!(rows(&known).is_empty(), "it is on top");
+    }
+
+    /// How far they are is on the screen where they arrive, and an arrow on both.
+    #[test]
+    fn files_are_shown_where_they_go() {
+        // This computer, and the other one: its sign, whether the picture comes back, its button and its line.
+        let shown = |known: &Known, id: &str, open: &Open| {
+            let view = view(known, open);
+            let other = view.devices.iter().chain(&view.shelf).find(|d| d.id == id);
+            [&view.devices[0], other.expect("shown")].map(|d| {
+                assert!(d.sign.is_empty() || !d.pointer, "it lies on the arrow");
+                let press = if d.press.act == Act::Stop { "Stop" } else { "" };
+                let line = d.line.replace("This computer", "here");
+                format!("{} {} {press} {line}", d.sign, d.moving)
+            })
+        };
+        let mut known = known();
+        let sends = |to: &str, incoming| Sending {
+            to: to.into(),
+            number: "7".into(),
+            incoming,
+            how: w::left(100),
+            ..Sending::default()
+        };
+        let (map, mac) = (Open::Map, Open::Device("mac".into()));
+        known.sending = Some(sends("mac", false));
+        let is = shown(&known, "mac", &map);
+        assert_eq!(is, ["send false  here", "receive true Stop "]);
+        known.sending = Some(sends("mac", true));
+        let is = shown(&known, "mac", &map);
+        assert_eq!(is, ["receive true Stop ", "send false  "]);
+        let is = shown(&known, "mac", &mac);
+        assert_eq!(is, ["receive true  ", "send false  "], "one button");
+        // Too small for a button: a phone, and who has no place yet.
+        known.sending = Some(sends("phone", false));
+        let is = shown(&known, "phone", &map);
+        let row = format!("receive false  {}", w::CONNECTED);
+        assert_eq!(is, ["send true Stop ".to_owned(), row]);
+
+        // What this computer has to say stays, and the time comes below it, if nobody stands there.
+        known.driven = "mac".into();
+        let here = |known: &Known| {
+            let it = view(known, &Open::Map).devices.remove(0);
+            (it.line == w::used_by("mac"), it.more.to_string())
+        };
+        assert_eq!(here(&known), (true, w::left(100)));
+        known.devices[1].place = Place::Below;
+        assert_eq!(here(&known), (true, String::new()));
+
+        let nothing =
+            |known: &Known| shown(known, "phone", &Open::Map).map(|it| it.starts_with(' '));
+        known.sending.as_mut().expect("above").is_new = true;
+        assert_eq!(nothing(&known), [true; 2], "it can be over in a moment");
+        known.devices[2].came = "3 files arrived".into();
+        let is = shown(&known, "phone", &Open::Map);
+        assert!(
+            is[1].ends_with("3 files arrived"),
+            "what has come stays: {is:?}"
+        );
+        known.sending = Some(sends("phone", false));
+        known.devices[2].here = false;
+        assert_eq!(nothing(&known), [true; 2], "it is away");
     }
 
     #[test]

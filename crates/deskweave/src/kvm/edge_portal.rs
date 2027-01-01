@@ -8,7 +8,6 @@
 use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -320,7 +319,11 @@ fn possible(e: Reason) -> Reason {
 impl Portal {
     /// Waits as long as the user takes to answer. `None`: a KDE without this, or no GNOME after all, and
     /// nobody was asked.
-    pub async fn open(bus: &Path, token: &Token, is_kde: bool) -> Result<Option<Self>, Reason> {
+    pub async fn open(
+        bus: &dbus::Address,
+        token: &Token,
+        is_kde: bool,
+    ) -> Result<Option<Self>, Reason> {
         let mut asks = false;
         let mut opened = Self::connect(bus, token, is_kde, &mut asks).await;
         // KWin or the portal may just be starting again. With a permission nobody is asked, and a no has no permission left.
@@ -365,7 +368,7 @@ impl Portal {
 
     /// `asks`: this may have asked the user, whatever is saved.
     async fn connect(
-        path: &Path,
+        path: &dbus::Address,
         token: &Token,
         is_kde: bool,
         asks: &mut bool,
@@ -476,7 +479,7 @@ impl Portal {
     }
 
     /// Where the screen is locked in the meantime, GNOME refuses, or its portal ends. Then nobody has said no.
-    async fn why_not(bus: &Path, token: &Token, e: Reason, is_kde: bool) -> Reason {
+    async fn why_not(bus: &dbus::Address, token: &Token, e: Reason, is_kde: bool) -> Reason {
         let was_locked = was_locked(bus, true, End::Refused, LOCKS);
         if !is_kde && (e.why == Some(LOCKED) || was_locked.await == Some(true)) {
             return Reason::new(LOCKED, "the screen is locked");
@@ -1882,7 +1885,8 @@ pub(super) mod tests {
         };
         change(&mut world);
         let token = world.token();
-        let portal = spawn(async move { Portal::open(&path, &token, version == PLASMA).await });
+        let portal =
+            spawn(async move { Portal::open(&path.into(), &token, version == PLASMA).await });
         let world = Rc::new(RefCell::new(world));
         let desk = Desk::accept(&socket, &world).await;
         // It may ask about a lock once more.
@@ -2163,6 +2167,7 @@ pub(super) mod tests {
                         };
                         tokio::join!(ends, answers);
                     };
+                    let bus = bus.into();
                     let controls = RemoteDesktop::open(&bus, &token, desktop != PLASMA, true);
                     let _ = tokio::join!(controls, captures, end);
                 });
