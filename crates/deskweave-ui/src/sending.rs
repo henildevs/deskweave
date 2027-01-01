@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(ask(|desk| desk.draws), before + 1);
         with(|desk| desk.loads = desk.loads.map(|since| since - SHOWS));
         assert!(is_shown());
-        hear(2, "waiting");
+        hear(2, "running");
         assert!(is_shown(), "the next one follows at once");
         hear(2, "done");
         hear(3, "running");
