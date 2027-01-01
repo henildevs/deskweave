@@ -78,7 +78,7 @@ tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["test-util"] }  # a clock for tests
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { version = "=5.19.2", default-features = false, features = ["bus-impl", "tokio"] }  # a test plays the bus
+zbus = { version = "=5.19.3", default-features = false, features = ["bus-impl", "tokio"] }  # a test plays the bus
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Without "allow-unsafe-code": it would link the C library libxcb, and we only use the connection written in Rust.
@@ -87,7 +87,7 @@ wayland-client = { version = "=0.31.15", optional = true }
 wayland-protocols = { version = "=0.32.13", optional = true, features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "=0.3.12", optional = true, features = ["client"] }
 wayland-protocols-misc = { version = "=0.3.12", optional = true, features = ["client"] }
-zbus = { version = "=5.19.2", optional = true, default-features = false, features = ["tokio"] }
+zbus = { version = "=5.19.3", optional = true, default-features = false, features = ["tokio"] }
 # The portals of GNOME and KDE give the input through libei.
 reis = { version = "=0.7.1", optional = true, default-features = false, features = ["tokio"] }
 
