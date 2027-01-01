@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: shared/lanaddrs.js, linux/discovery.js
 
+use std::cell::RefCell;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 
@@ -143,6 +144,11 @@ fn filter_adapters(raw: Vec<(String, Ipv4Addr, u8, Option<Ipv4Addr>)>) -> Vec<Ad
 
     private.extend(link_local);
     private
+}
+
+/// Whether one of these adapters has the address.
+pub fn is_ours(adapters: &RefCell<Vec<Adapter>>, ip: Ipv4Addr) -> bool {
+    adapters.borrow().iter().any(|a| a.ip == ip)
 }
 
 /// Returns real, non-loopback IPv4 adapters: private addresses first, then usable link-local.
