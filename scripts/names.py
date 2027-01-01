@@ -15,7 +15,7 @@ OWN = set(
     # The buttons of the walk.
     " thing unseen call without later side stands change"
     # A desktop.
-    " niri".split()
+    " niri color-scheme".split()
 )
 
 
