@@ -9,8 +9,8 @@
 pub async fn locked() {
     use deskweave_core::{dbus, portal};
     // ponytail: not where `DBUS_SYSTEM_BUS_ADDRESS` says, as no desktop sets it.
-    let path = std::path::Path::new("/run/dbus/system_bus_socket");
-    let ended = match dbus::connect(path).await {
+    let path = std::path::PathBuf::from("/run/dbus/system_bus_socket");
+    let ended = match dbus::connect(&path.into()).await {
         Ok(mut bus) => portal::until_locked(&mut bus).await,
         Err(e) => Err(e.into()),
     };
