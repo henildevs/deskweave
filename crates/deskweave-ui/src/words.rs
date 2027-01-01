@@ -543,6 +543,7 @@ pub const NO_MOUSE: &str = "Its pointer may be invisible";
 pub const NO_MOUSE_WHY: &str =
     "It has no mouse. Plug one in there, or turn on Mouse Keys: Settings, Accessibility, Mouse.";
 pub const NO_CHOOSER: &str = "This desktop has no dialog for files.";
+pub const SILENT_DESKTOP: &str = "The desktop did not answer.";
 
 pub fn forgot_us(it: &str) -> String {
     format!("{} does not know this computer any more.", start(&the(it)))

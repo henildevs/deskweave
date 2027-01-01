@@ -88,6 +88,7 @@ Rules, so that the D-Bus stack stays thin:
 - The address: the first socket (`unix:path`, `unix:abstract`) in `DBUS_SESSION_BUS_ADDRESS` that is there, or else
   `$XDG_RUNTIME_DIR/bus`. With another kind of address there is no bus for us, and the log says so.
 - The greeting: `EXTERNAL` with the number of our user, then file handles, then `Hello`. Each step has 3 s.
+  If the address has the number of the bus (`guid=`), it is compared with the one that the bus says. The app does the same.
 - Limits: 1 MB for a message and 16 file handles in one. A message past them is read in pieces of 8 KB and thrown away, and its
   handles are closed. If it was the answer to a call, the call ends with an error. A message that cannot be read is left out.
 - The connection ends, and begins again as after any loss, if nobody knows where the next message begins or if one says that it

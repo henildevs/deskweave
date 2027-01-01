@@ -8,8 +8,10 @@ repository.workspace = true
 publish = false
 
 [features]
-# The session bus of Linux: its reader, for the service and for `deskweave-media`. Not for the app.
-dbus = ["dep:log", "dep:tokio", "dep:zbus"]
+# The session bus of Linux. `dbus`: for the service and for `deskweave-media`, with tokio. `dbus-thread`: for the app.
+bus = ["dep:log", "dep:zbus"]
+dbus = ["bus", "dep:tokio"]
+dbus-thread = ["bus", "dep:rustix"]
 
 [dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -27,10 +29,12 @@ windows-sys = { version = "=0.61.2", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 log = { version = "=0.4.35", optional = true }
+rustix = { version = "=1.1.6", optional = true, default-features = false, features = ["net", "std"] } # `zbus` has it anyway
 tokio = { version = "=1.55.0", optional = true, default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 zbus = { version = "=5.19.3", optional = true, default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["net", "std"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.55.0", default-features = false, features = ["macros", "test-util"] }
 

@@ -50,6 +50,8 @@
   desktops. A double click on the free part of the line at the top makes the app as large as the screen, and one more leads back. On niri there is only
   the one for maximizing. On Windows 11 the buttons are those of Windows itself, with its menu for placing an app. Macs, GNOME, and KDE with
   Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
+- On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
+  starts again, the app follows as soon as the portal is back.
 
 **On a Mac**
 
@@ -84,6 +86,7 @@
   "Not sure if 1 file arrived".
 - The map shows files that wait or did not all arrive below their computer: "Disconnected", "Not finished" or "Stopped", with
   how many are there. "Stop", "Send the rest" or "Send again" is on its screen. The reason is on its page.
+- While files are on their way, the picture of the screen where they arrive comes back from the left. An arrow is on both screens.
 - What you sent is told there for ten seconds: "3 files arrived" with a tick, or "3 files sent" if the other device does not
   say whether it has them.
 
