@@ -456,6 +456,7 @@ The limits are now 9.5 MiB, for 10 % more with what 06c brings, and 20 MiB of me
 **Files on their way (1 January 2027).** The screen where they arrive goes dark, and its picture comes back from the left. An
 arrow is on both screens. To a phone, which is too small for that, this computer shows it. It begins after 0.3 seconds, so that nothing flashes
 for a small file. The service says four times a second how far it is; the edge follows on whole pixels (`loads.rs`), and a step draws a strip of at most 16 px.
+A Mac draws the whole app for each step, so there it is at most five a second.
 Its timer runs only while there is a step to draw: not while the app is minimized, or covered if the system says so. If the
 system wants no animations, the edge moves ten times in all.
 

@@ -8,8 +8,8 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::Cell;
 use std::time::Duration;
 
-/// At most ten steps a second. It is the same on each system: a Mac draws the whole app for each.
-const PACE: Duration = Duration::from_millis(100);
+/// At most ten steps a second. A Mac draws the whole app for each, so there it is half of that.
+const PACE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 200 } else { 100 });
 /// Of what is missing, this part comes with each step.
 const FOLLOWS: f32 = 0.33;
 /// So many steps are there in all: about one for each pixel of a screen on the map.
