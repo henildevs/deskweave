@@ -13,13 +13,11 @@ use x11rb::protocol::randr::{ConnectionExt as _, MonitorInfo, Rotation};
 use x11rb::protocol::xproto::*;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::on_x11::{BAR, CORAL, Desk, ENTER, Look, TAB, has};
+use super::on_x11::{BAR, CORAL, Desk, ENTER, Look, NOTHING, TAB, has};
 use super::*;
 
 const GROUND: u32 = 0x33_6699;
 const BLUE: u32 = 0xff;
-/// What is beside the picture in a light view.
-const NOTHING: u32 = 0xe4_e3df;
 const RIGHT: u32 = 0xff53;
 /// So far the picture moves with an arrow key.
 const STEP: i16 = 60;
