@@ -187,12 +187,15 @@ crates/deskweave-ui/
   `objc2-foundation` and `objc2-app-kit` in the versions that `crates/deskweave` has, `=0.6.5` and `=0.3.2`, for
   `NSOpenPanel` and `NSWorkspace`. For tests `i-slint-backend-testing` with `renderer-software` and `i-slint-core`,
   both `=1.19.1`. No tokio.
-- `blocking`, which Slint brings along with `zbus`, stays at 1.6.2 in `Cargo.lock`: 1.7.0 wakes the window twice a second
-  for ever. `scripts/budget.sh` counts the wakeups at rest: at most 5 in 10 s.
+- **Since 1 January 2027 the app has its own connection to the session bus** (`crates/deskweave-core/src/dbus_thread.rs`), and of `zbus` only the
+  messages, as the service has. Our copy of Slint no longer asks the desktop either: `looks.rs` does, and tells it. So `async-io` and `blocking` are
+  gone. `zbus` only builds with one of its two features, so the app names `tokio`, but nothing of it is in the program. `scripts/budget.sh` counts the
+  wakeups at rest: at most 5 in 10 s.
 - **The daemon must not change because of it.** In one build Cargo would join the features of `zbus`, and `deskweaved`
   would grow by 142 KiB. So `Cargo.toml` gets `default-members` without the window, `--workspace` disappears from
   `ci.yml`, `AGENTS.md` and `docs/review.md`, and `-p deskweave-ui` is always a command of its own.
-- Threads: the main one with Slint's loop; one that reads the `watch` connection and asks for what changed; and one
+- Threads: the main one with Slint's loop; one that reads the `watch` connection and asks for what changed; on Linux one that sleeps until
+  the desktop says that its looks have changed; and one
   for each press, which sends its command and ends. So nothing waits behind a slow `allow`, `send` or `connect`.
 - On start it connects. If no daemon runs, it starts `deskweaved` from its own folder (never one that it finds
   elsewhere) in a session of its own and without its input and output, so that it lives on after the window. It waits
@@ -507,6 +510,20 @@ Apple silicon there is room for one step of 16 KiB. The memory and the work at r
 9,217,840. What grew is the part of `zbus` with which a program offers objects to others. The app offers none, but the library always brings that part
 along. The next step takes the connections of `zbus` out of the app, as the service did before, and then the limit goes down again. The memory and the
 work at rest keep their limits.
+
+**Lowered on 1 January 2027, for the app on Linux: from 9,224,192 to 8,585,216 bytes**, because the app has its own connection to the session bus. Of
+`zbus` it keeps the messages. Both apps in turns on one machine, three rounds, with the portal of a desktop (`xdg-desktop-portal` with its part for GTK):
+
+| | With the connection of `zbus` | With our own |
+|---|---|---|
+| Size | 9,217,840 bytes | 8,576,792 |
+| Memory (PSS), with a portal / without a bus | 13,806 / 14,588 KiB | 12,888 / 13,749 |
+| Its own part of that (RssAnon), with a portal | 3,141 KiB | 2,971 |
+| Threads, with a portal / without a bus | 5 / 4 | 4 / 3 |
+| Processor time to start | 20 to 30 ms | 20 to 30 |
+| At rest for 10 s: processor time, wakeups | 0 ms, 0 | 0 ms, 0 |
+| From the switch of the desktop to a dark or a light app, with the picture that shows it | 21 to 30 ms | 22 to 28 |
+| A switch while the portal was away, when it is back | not seen | seen at once |
 
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 

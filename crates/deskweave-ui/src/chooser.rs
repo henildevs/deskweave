@@ -2,6 +2,14 @@
 //! What the desktop does for us. The dialog for files or for one folder: nobody waits for it, `then`
 //! hears what was chosen, which is nothing if somebody closed it. And showing a file in its folder.
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
+
+#[cfg(target_os = "linux")]
+use deskweave_core::{
+    bus,
+    dbus_thread::{CALL, Connection},
+};
 
 #[cfg(windows)]
 pub use crate::windows_shell::{choose, reveal};
@@ -12,18 +20,19 @@ pub type Chosen = Result<Vec<PathBuf>, String>;
 #[cfg(target_os = "linux")]
 pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
     std::thread::spawn(move || {
-        then(ask(title, folder).map_err(|e| e.to_string()));
+        then(ask(title, folder));
     });
 }
 
 /// Every desktop answers it with a dialog of its own.
 #[cfg(target_os = "linux")]
-fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
-    use std::collections::HashMap;
-    let options = HashMap::from([("directory", folder.into()), ("multiple", (!folder).into())]);
-    let (_, mut chosen) = portal("FileChooser", "OpenFile", title.into(), options)?;
-    let uris = chosen.remove("uris").map(Vec::<String>::try_from);
-    let uris = uris.transpose()?.unwrap_or_default();
+fn ask(title: &str, folder: bool) -> Chosen {
+    let options = [("directory", folder.into()), ("multiple", (!folder).into())].into();
+    // Somebody closed it: nothing was chosen.
+    let chosen = portal("FileChooser", "OpenFile", title.into(), options)?;
+    let uris = chosen.unwrap_or_default().remove("uris");
+    let uris = uris.map(Vec::<String>::try_from).transpose();
+    let uris = uris.map_err(|e| e.to_string())?.unwrap_or_default();
     Ok(uris.iter().filter_map(|uri| path(uri)).collect())
 }
 
@@ -33,12 +42,12 @@ fn ask(title: &str, folder: bool) -> zbus::Result<Vec<PathBuf>> {
 pub fn reveal(path: PathBuf, inside: bool, then: impl FnOnce(bool) + Send + 'static) {
     let method = if inside { "OpenFile" } else { "OpenDirectory" };
     let show = move |path: &PathBuf| {
-        let file = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(open(path, inside)?));
-        let answer = portal("OpenURI", method, file.into(), Default::default())?;
-        // 1: the user closed something.
-        match answer.0 {
-            0 | 1 => Ok(()),
-            _ => Err(zbus::Error::Failure(String::new())),
+        let file = open(path, inside).map_err(|e| e.to_string())?;
+        let file = zbus::zvariant::Fd::from(std::os::fd::OwnedFd::from(file));
+        match portal("OpenURI", method, file.into(), Default::default())? {
+            // 1: the user closed something.
+            Ok(_) | Err(1) => Ok(()),
+            Err(_) => Err(String::new()),
         }
     };
     std::thread::spawn(move || {
@@ -62,81 +71,56 @@ pub fn is_there(path: &std::path::Path, inside: bool) -> bool {
     if inside { path.is_dir() } else { path.exists() }
 }
 
+/// The names of 100,000 files have room in it, and each connection is there for one dialog only.
 #[cfg(target_os = "linux")]
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const LONGEST_CHOICE: usize = 32 * 1024 * 1024;
 
-#[cfg(target_os = "linux")]
-#[inline(never)]
-fn bus() -> zbus::Result<zbus::Connection> {
-    zbus::block_on(zbus::Connection::session())
-}
-
-/// Asks the bus and waits. Not in two pieces of the program: what waits is large.
-#[cfg(target_os = "linux")]
-#[inline(never)]
-fn call(
-    bus: &zbus::Connection,
-    interface: &str,
-    method: &str,
-    body: &zbus::zvariant::Structure<'_>,
-) -> zbus::Result<zbus::Message> {
-    let path = "/org/freedesktop/portal/desktop";
-    let interface = format!("org.freedesktop.portal.{interface}");
-    zbus::block_on(bus.call_method(Some(PORTAL), path, Some(interface), method, body))
-}
-
-/// Asks `org.freedesktop.portal.*` and waits for what the user does.
+/// Asks `org.freedesktop.portal.*` and waits for what the user does. Inside: what it brought, or 1 if somebody closed it.
 #[cfg(target_os = "linux")]
 fn portal(
     interface: &str,
     method: &str,
     what: zbus::zvariant::Value<'_>,
-    mut options: std::collections::HashMap<&str, zbus::zvariant::Value<'_>>,
-) -> zbus::Result<Answer> {
-    use zbus::{
-        MatchRule, MessageStream, export::ordered_stream::OrderedStreamExt, message::Type,
-        zvariant::StructureBuilder,
-    };
-    let bus = bus()?;
+    mut options: bus::Options<'_>,
+) -> Result<Result<bus::Results, u32>, String> {
+    let mut bus = Connection::with(&bus::bus_path()?, LONGEST_CHOICE)?;
+    bus.watch_name(bus::PORTAL)?;
+    let portal = bus.start(bus::PORTAL)?;
     // The answer is a signal of an object that has our name on the bus. Whoever asks first and
     // listens then can miss it.
-    let me = bus.unique_name().map(|name| name.replace('.', "_"));
-    let me = me.unwrap_or_default();
-    let request = format!(
-        "/org/freedesktop/portal/desktop/request/{}/deskweave",
-        me.trim_start_matches(':')
-    );
-    let answer = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .sender(PORTAL)?
-        .path(request)?
-        .interface("org.freedesktop.portal.Request")?
-        .member("Response")?
-        .build();
-    let mut answers = zbus::block_on(MessageStream::for_match_rule(answer, &bus, None))?;
+    let me = bus.name.trim_start_matches(':').replace('.', "_");
+    let request = format!("{}/request/{me}/deskweave", bus::PATH);
+    bus.watch(&format!(
+        "type='signal',sender='{}',path='{request}',interface='org.freedesktop.portal.Request',member='Response'",
+        bus::PORTAL
+    ))?;
     options.insert("handle_token", "deskweave".into());
-    let body = StructureBuilder::new()
+    let body = zbus::zvariant::StructureBuilder::new()
         .add_field("")
         .append_field(what)
         .add_field(options)
-        .build()?;
-    let said = call(&bus, interface, method, &body)?;
-    while let Some(answer) = zbus::block_on(answers.next()) {
-        let answer = answer?;
+        .build()
+        .map_err(|e| e.to_string())?;
+    let interface = format!("org.freedesktop.portal.{interface}");
+    let call = bus::call(&portal, bus::PATH, &interface, method, &body);
+    bus.send(&call)?;
+    let mut end = Some(Instant::now() + CALL);
+    loop {
+        let message = bus.next(end)?;
+        if let Some(said) = bus::reply_to(bus::serial(&call), Some(&portal), &message) {
+            said?;
+            // The person may take as long as they want.
+            end = None;
+        } else if bus::new_owner(&message, bus::PORTAL).is_some() {
+            return Err("the portal of the desktop ended".to_owned());
         // Any program can send us such a signal, and the rule does not stop it: a file of its choice.
-        if answer.header().sender() == said.header().sender() {
-            return answer.body().deserialize();
+        } else if bus::is_from(&message, &portal)
+            && let Some(answer) = bus::response(&message, &request)
+        {
+            return Ok(answer);
         }
     }
-    Ok((1, Default::default()))
 }
-
-/// 0 if it went well, and what was chosen.
-#[cfg(target_os = "linux")]
-type Answer = (
-    u32,
-    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
-);
 
 /// `file:///a%20b`. A portal gives only those.
 #[cfg(target_os = "linux")]
@@ -243,10 +227,7 @@ pub fn is_calm(then: impl FnOnce(bool) + Send + 'static) {
 }
 
 #[cfg(target_os = "linux")]
-type Looks = std::collections::HashMap<
-    String,
-    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
->;
+type Looks = std::collections::HashMap<String, bus::Results>;
 
 /// Each desktop has its own word for it, and a newer one is for all.
 #[cfg(target_os = "linux")]
@@ -257,12 +238,13 @@ const LOOKS: [(&str, &str); 3] = [
 ];
 
 #[cfg(target_os = "linux")]
-fn looks() -> zbus::Result<Looks> {
-    let bus = bus()?;
+fn looks() -> Result<Looks, String> {
+    let mut bus = Connection::open(&bus::bus_path()?)?;
     let groups = LOOKS.map(|(group, _)| group).to_vec();
-    let groups = zbus::zvariant::StructureBuilder::new().add_field(groups);
-    let said = call(&bus, "Settings", "ReadAll", &groups.build()?)?;
-    said.body().deserialize()
+    let interface = "org.freedesktop.portal.Settings";
+    let all = bus::call(bus::PORTAL, bus::PATH, interface, "ReadAll", &(groups,));
+    let said = bus.ask(&all, Instant::now() + CALL)?;
+    said.body().deserialize().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "linux")]

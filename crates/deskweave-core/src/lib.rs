@@ -2,9 +2,17 @@
 
 #![cfg_attr(not(test), warn(clippy::too_many_lines))]
 
+#[cfg(all(target_os = "linux", feature = "bus"))]
+pub mod bus;
 pub mod clock;
 #[cfg(all(target_os = "linux", feature = "dbus"))]
 pub mod dbus;
+// The tests of the service run those of this, too.
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "dbus-thread", all(test, feature = "bus"))
+))]
+pub mod dbus_thread;
 pub mod ipc;
 pub mod name;
 #[cfg(test)]

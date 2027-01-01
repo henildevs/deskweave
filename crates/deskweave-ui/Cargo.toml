@@ -26,10 +26,14 @@ windows = { version = "=0.62.2", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+deskweave-core = { path = "../deskweave-core", version = "0.3.1", features = ["dbus-thread"] }
+# To tell it the looks of the desktop: our copy, see `vendor/`.
+i-slint-backend-winit = { version = "=1.19.1", default-features = false }
 # For files that are dropped on the window. winit has both anyway, and uses them for everything but this.
 wayland-client = "=0.31.15"
 x11rb = { version = "=0.13.2", default-features = false }
-zbus = { version = "=5.19.3", default-features = false, features = ["async-io"] }
+# Only its messages. Its connections would be 400 KB of the app and two threads. It wants one of the two features.
+zbus = { version = "=5.19.3", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
