@@ -2895,7 +2895,14 @@ fn the_edge_follows_the_files() {
     assert!(near(0.4), "it is there at once");
     sent(0.6);
     assert!(near(0.4), "not in one step");
-    let count = steps();
+    let first = (0..10).map(|_| {
+        mock_elapsed_time(Duration::from_millis(20));
+        now()
+    });
+    let mut first: Vec<_> = first.collect();
+    first.dedup();
+    assert!(first.len() <= 3, "ten a second: {first:?}");
+    let count = first.len() + steps();
     assert!((5..=20).contains(&count) && near(0.6), "{count} {}", now());
     assert_eq!(slint::platform::duration_until_next_timer_update(), None);
     sent(0.601);
@@ -2914,8 +2921,10 @@ fn the_edge_follows_the_files() {
 
     // Nobody can see it. Then it is where it should be.
     deskweave_ui::loads::cover(&c.app, true);
-    sent(0.5);
-    assert_eq!(steps(), 0);
+    for part in [0.5, 0.4, 0.5] {
+        sent(part);
+        assert!(near(0.1) && steps() == 0);
+    }
     deskweave_ui::loads::cover(&c.app, false);
     assert!(near(0.5) && steps() == 0);
     sent(0.7);
