@@ -454,7 +454,7 @@ pub fn why_not() -> Option<Reason> {
     }
     // SAFETY: takes nothing and only answers.
     let is_secure = unsafe { IsSecureEventInputEnabled() != 0 };
-    let text = "somebody types a password on this Mac, and macOS keeps the keys for that program";
+    let text = "an app on this Mac keeps the keyboard, often because a password is typed";
     is_secure.then(|| Reason::new("password_field", text))
 }
 

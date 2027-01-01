@@ -1991,7 +1991,7 @@ fn who_looks_has_a_name_also_without_a_font_for_it() {
             words::wants_to_see(&name),
             words::sees(&name, 1),
             words::leave_open(&name),
-            words::is_asking(&name),
+            words::waits_for(&name),
             words::looks_at(&name),
         ];
         let ended = |why| {

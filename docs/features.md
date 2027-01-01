@@ -138,7 +138,7 @@ ring that nothing is. If something is not as you expect, a few words stand below
 | nothing | all is well |
 | "Used by MacBook", below this computer | the MacBook controls this computer now. The frame of its screen has the colour of the MacBook. Press it to see how to take it back |
 | "Go left to come back", below this computer | your pointer is on another computer |
-| "Scroll Lock is on", below this computer | the pointer stays here until you press Scroll Lock again |
+| "Scroll Lock is on", below this computer | the pointer stays on the computer where it is until you press Scroll Lock again |
 | "Pointer stayed here", "Pointer came back" | something was in the way, for example a program that covers the whole screen. It goes away after ten minutes, or with "OK" on its page |
 | "Place differs there" | each of the two computers was put on a side by hand, and the sides do not fit. Its page says which side each means, and has the button that takes over the other one |
 | "Nothing is on", with a green ring | it is connected, but you allow it nothing yet |

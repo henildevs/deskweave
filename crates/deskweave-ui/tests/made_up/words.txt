@@ -86,7 +86,7 @@ open-old | Start Weave again | Another version still runs. | [Start again*] |
 open-unread | The settings cannot be read | No change is saved. Repair or delete this file, then start again: / /home/ann/.config/deskweave/config.json | [Start again*] |
 offline-unread | The settings cannot be read | No change is saved. Repair or delete this file, then start again: / /home/ann/.config/deskweave/config.json | [Start again*] |
 address-1-old | Start Weave again | Another version still runs. | [Start again*] [Back] |
-open-updated | Weave was updated | Close this window and open it again. |  |
+open-updated | Weave was updated | Close it and open it again. |  |
 open-off | Weave is off | Nothing is shared. | [Turn on again*] |
 stands-1-here-off | Weave is off | Nothing is shared. | [Turn on again*] | Above, Left, Right, Below
 address-1-off | Weave is off | Nothing is shared. | [Turn on again*] [Back] |

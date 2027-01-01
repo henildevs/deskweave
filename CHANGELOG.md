@@ -45,6 +45,7 @@
 
 **In the app**
 
+- The app is clearer about what it knows. For example, when something could not be saved, it says whether it was done all the same.
 - If the settings cannot be read, the line about it names the file to the end, also in a narrow app.
 - The names of the keys that stop the control of a computer, such as Control+Option+Command+Esc, do not break in the middle of a word any more.
 - Next to closing there are now buttons to minimize and to maximize: on Windows, on KDE, Xfce and other Linux desktops with X11, and on smaller Wayland
