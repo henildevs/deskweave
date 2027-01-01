@@ -408,7 +408,7 @@ The milestone that first needs a library pins its exact version. These are the d
 | Screen capture | `x11rb` (X11), `wayland-client` (sway and the like), the portal over `zbus` with PipeWire loaded at runtime (GNOME, KDE), ScreenCaptureKit through `objc2` (macOS), Windows.Graphics.Capture | Plan 11 |
 | Pictures of a screen | our own changed tiles without loss, `lz4_flex` (not 1.0.0, which is a few days old; at least the version with the repair of RUSTSEC-2026-0041) | Text stays exact, and there is no system library. H.264 only by the graphics card and later; none in software, no FFmpeg (plan 11) |
 | Way of the pictures | QUIC with `quinn`, `rustls` and `ring` | Heals losses where TCP stands still. Only in `deskweave-media`. `str0m` was the slowest in a trial and adds 3.4 MB (plan 11) |
-| Showing a screen | `winit` + `softbuffer` | A fifth of the processor time of Slint (plan 11) |
+| Showing a screen | `winit` + `softbuffer`, on a Mac a layer of our own | A fifth of the processor time of Slint (plan 11) |
 | Audio | `cpal` + `opus` | |
 | Phone screen and apps | `adb_client` + bundled, pinned `scrcpy-server`; bundled `adb` only for wireless-debugging pairing | |
 

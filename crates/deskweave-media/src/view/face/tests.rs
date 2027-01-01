@@ -496,6 +496,29 @@ fn nothing_outside_of_the_area_is_touched() {
     }
 }
 
+/// On a Mac each dot says that it is seen, whatever drew it, and nothing else is different.
+#[test]
+fn each_dot_says_that_it_is_seen() {
+    let mut on_mac = face();
+    // The second one has ground beside it.
+    let pictures = [picture(700, 500), picture(100, 60)];
+    on_mac.over = OVER;
+    let mut dice = Dice(9);
+    let mut scene = scene();
+    (scene.has_sizes, scene.screens) = (true, Some((1, 3)));
+    for turn in 0..200 {
+        next(&mut scene, &mut dice);
+        scene.card = (turn % 2 == 0).then_some("silent");
+        let picture = pictures.get(turn % 3);
+        let plain = drawn(&scene, picture);
+        let mut dots = vec![0; (WIDTH * HEIGHT) as usize];
+        on_mac.draw(&scene, picture, &mut dots, all_of(&scene));
+        for (at, dot) in (0..).zip(&dots) {
+            assert_eq!(*dot, OVER | plain(at % WIDTH, at / WIDTH), "{turn} {at}");
+        }
+    }
+}
+
 /// Letters of 7 dots with 3 between them.
 fn lettered() -> Words {
     let row = |width: u32| {

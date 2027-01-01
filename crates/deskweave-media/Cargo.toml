@@ -16,12 +16,16 @@ ring = "=0.17.14"
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
 rustls-webpki = { version = "=0.103.17", default-features = false, features = ["ring", "std"] }
 serde_json = "=1.0.157"
-# The same two as in the app. No drawn title bar: where the desktop gives none, our own bar does its work.
-softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 tokio = { version = "=1.55.0", default-features = false, features = ["rt", "time", "macros", "sync"] }
 # Not used by us. quinn, winit and zbus write their log with it, which nobody here hears: a release goes without those texts.
 tracing = { version = "=0.1.45", default-features = false, features = ["release_max_level_off"] }
+# The same one as in the app. No drawn title bar: where the desktop gives none, our own bar does its work.
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+# On macOS each picture would be converted to the colours of the display, by the processor (see `view/mac/surface.rs`).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# The same one as in the app.
+softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"
@@ -42,7 +46,7 @@ zbus = { version = "=5.19.3", default-features = false, features = ["tokio"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
 dispatch2 = { version = "=0.3.1", default-features = false, features = ["alloc", "objc2"] }
-# The same family as in the service and in `softbuffer`.
+# The same family as in the service.
 objc2 = "=0.6.5"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
@@ -51,6 +55,7 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 objc2-core-media = { version = "=0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMSampleBuffer", "CMTime"] }
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSValue"] }
+objc2-io-surface = { version = "=0.3.2", default-features = false, features = ["std", "libc", "objc2", "objc2-core-foundation", "IOSurfaceRef", "IOSurfaceTypes"] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CATransaction"] }
 objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
     "std", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "SCContentSharingPicker", "SCError",
