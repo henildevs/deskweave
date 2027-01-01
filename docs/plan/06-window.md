@@ -457,7 +457,7 @@ The limits are now 9.5 MiB, for 10 % more with what 06c brings, and 20 MiB of me
 arrow is on both screens. To a phone, which is too small for that, this computer shows it. It begins after 0.3 seconds, so that nothing flashes
 for a small file. The service says four times a second how far it is; the edge follows on whole pixels (`loads.rs`), and a step draws a strip of at most 16 px.
 It is at most five a second: each one wakes the app three times on Linux (the timer, the answer of the desktop, and the pause
-of Slint after a picture), and a Mac draws the whole app for it. Its timer runs only while there is a step to draw: not while the app is minimized,
+of Slint after a picture). Its timer runs only while there is a step to draw: not while the app is minimized,
 or covered if the system says so, or while a page lies over the map. If the system wants no animations, the edge moves ten times in all.
 What has arrived before stays there until the next files are shown.
 

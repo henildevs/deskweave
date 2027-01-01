@@ -8,7 +8,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::Cell;
 use std::time::Duration;
 
-/// At most five steps a second. Each one wakes the app three times on Linux, and a Mac draws the whole app for it.
+/// At most five steps a second: each one wakes the app three times on Linux.
 const PACE: Duration = Duration::from_millis(200);
 /// Of what is missing, this part comes with each step.
 const FOLLOWS: f32 = 0.5;
