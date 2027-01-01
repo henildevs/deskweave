@@ -505,6 +505,7 @@ async fn serve(
             Rc::clone(&udp_socket),
             Rc::clone(&link_ctx),
             tcp_port,
+            Rc::clone(&adapters),
         ));
     }
 
