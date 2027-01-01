@@ -4,8 +4,8 @@
 //! did. The older way to take the picture (Desktop Duplication) says it. Here it is nothing but a bell: "something changed,
 //! there". The picture itself comes as always.
 //!
-//! Without a bell everything is compared: slower, but never wrong. So it is while too many programs use it, or for a display
-//! whose own graphics card does not take the pictures.
+//! Without a bell everything is compared: slower, but never wrong. So it is while too many programs use it, for a display whose
+//! own graphics card does not take the pictures, and on Windows Server 2022 for one that is turned by a quarter.
 
 use std::time::{Duration, Instant};
 
