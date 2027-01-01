@@ -763,7 +763,7 @@ mean `broken`, and so does a number that the other end does not know: an older W
 | Pairing request timeout | `30 s`; then `120 s` for our own yes, if we asked. A new link does not start it again |
 | Max pairing clock skew | `1 800 s` (30 minutes) |
 | A try of the number | `10 s` in all; a line of `deskweave.number.*` at most `512` bytes; three wrong ones stop it, then one for each "New number" for `10 min` |
-| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. If two devices call each other in that time, the one stays that says whom it is for (`targetDeviceId`); if both or none do, the one from the lower device ID. After a call that failed, the device may call at once, and it is called once more after `1.1 s` (`2.2 s` if the caller has the lower ID; Android refuses a second call within `1 s`) if it has not |
+| Per-key rate limit (UDP IP, TCP IP, device ID) | 1 per `500 ms`, max `1 024` tracked keys. Our own ordinary announcements (without `callBack`), which come back to us, do not count for our address: another Weave can have it, too, in another account of this computer. If two devices call each other in that time, the one stays that says whom it is for (`targetDeviceId`); if both or none do, the one from the lower device ID. After a call that failed, the device may call at once, and it is called once more after `1.1 s` (`2.2 s` if the caller has the lower ID; Android refuses a second call within `1 s`) if it has not |
 | Pairing failure lockout | `5` failures per IP in `10 min` (refused, run out, taken back, or gone with the link), max `1 024` tracked IPs |
 | Max simultaneous unpaired links | `42` |
 

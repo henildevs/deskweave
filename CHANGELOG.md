@@ -41,6 +41,7 @@
 
 - A computer that comes only for a moment again and again, for example a laptop with its lid closed, is announced only the first time. After such a short
   visit, Weave says "connected" once it has stayed for three minutes.
+- Two Weaves on one computer find each other again at once after a new start.
 
 **In the app**
 
