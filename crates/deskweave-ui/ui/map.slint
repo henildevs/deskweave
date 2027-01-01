@@ -2,6 +2,7 @@
 // Where the computers stand, all in one size, and below them what has no place.
 import { Look, Press, Loom, Device, Tone, Kind, Place, Course, Act, Do, Say, Now, Drag } from "tokens.slint";
 import { Words, Icon, Icons, Ribbon, Pointer, Pressable, Button, Free } from "parts.slint";
+import { Loads } from "loads.slint";
 
 // A drawn screen: a frame, and in it the piece of the picture that belongs to its place.
 component Glass inherits Rectangle {
@@ -44,12 +45,13 @@ component Glass inherits Rectangle {
         }
         Rectangle { border-radius: 4px; border-width: 2px; border-color: Look.bezel; }
     }
+    if root.device.moving: Loads { x: root.frame - 1px; y: root.frame - 1px; width: root.width - 2 * self.x; height: root.height - 2 * self.y; }
     // The frame lies on the picture, because Slint cannot cut a picture round.
     Rectangle {
         border-radius: root.corner;
         border-width: root.frame;
         // Files do not move here. It lies still over the ribbon.
-        background: root.device.sign != "" ? #14181cc8 : transparent;
+        background: root.device.sign == "" ? transparent : root.device.sign == "send" || root.device.sign == "receive" ? #14181c66 : #14181cc8;
         border-color: root.device.used ? Look.shades(root.device.by).dark : root.device.here ? Look.bezel : Look.metal-dark;
     }
     if root.device.gone || root.device.sign != "": Rectangle {
@@ -57,7 +59,8 @@ component Glass inherits Rectangle {
             size: Math.max(15px, Math.min(30px, Math.min(root.width, root.height) * 0.4));
             y: (root.height - self.height - (!root.has-press ? 0px : root.small ? 26px : 31px)) / 2;
             thick: 2;
-            icon: root.device.sign == "" ? Icons.no-connection
+            icon: root.device.sign == "" ? Icons.no-connection : root.device.sign == "send" ? Icons.send
+                : root.device.sign == "receive" ? "M12 4.5V16M7.5 11.5L12 16L16.5 11.5M5 16v2.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V16"
                 : Icons.of(root.device.sign) + (root.device.there ? (root.device.sign == "folder" ? "M9 13.600l2.200 2.200 4-4.400" : "M9.500 14.500l1.900 1.900 3.300-3.700") : !root.device.ended ? "" : root.device.sign == "folder" ? "M9.9 11.400l4.200 4.200M14.100 11.400l-4.200 4.200" : "M9.700 12l4.600 4.600M14.300 12l-4.600 4.600");
             ink: root.device.sign == "" ? Look.plain.second : white;
         }
@@ -72,16 +75,6 @@ component Glass inherits Rectangle {
             press: root.device.press;
             ink: root.device.sign == "" ? Look.plain : { text: #1e2022, main: white, button: #f4f4f2 };
         }
-    }
-    if root.device.moving: Rectangle {
-        property <bool> small: root.width < 60px;
-        x: small ? 3px : parent.width * 0.07;
-        y: parent.height * (small ? 1 : 0.91) - self.height - (small ? 4px : 0px);
-        width: parent.width - 2 * self.x;
-        height: small ? 3px : 5px;
-        border-radius: self.height / 2;
-        background: #ffffff66;
-        Rectangle { x: 0; width: parent.width * Now.part; border-radius: parent.border-radius; background: white; }
     }
     if root.device.pointer: Pointer {
         x: parent.width * 0.55 - 1px;
@@ -222,7 +215,7 @@ component Standing inherits Rectangle {
         line := Words {
             y: 0;
             width: Math.min(self.preferred-width, root.width + root.gap);
-            text: root.aimed ? Say.let-go : root.device.moving ? Now.left : root.device.line;
+            text: root.aimed ? Say.let-go : root.device.moving && root.device.line == "" ? Now.left : root.device.line;
             font-size: root.small;
             font-weight: root.device.needs-you || root.device.used || more.text != "" ? 600 : 400;
             ink: root.device.needs-you ? Look.plain.main : root.device.used || root.device.news || more.text != "" ? Look.plain.text : Look.plain.second;
@@ -231,7 +224,7 @@ component Standing inherits Rectangle {
             y: line.height;
             // Nothing stands beside it there.
             width: Math.min(self.preferred-width, root.width + 2 * root.gap + 12px);
-            text: root.aimed || root.device.moving ? "" : root.device.more;
+            text: root.aimed ? "" : root.device.more;
             font-size: root.small;
             ink: Look.plain.second;
         }
@@ -479,7 +472,7 @@ export component Map inherits Rectangle {
                                     spacing: 1px;
                                     called := Words { text: device.name; max-width: root.narrow ? 120px : 180px; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.here ? 600 : 500; ink: device.here ? Look.plain.text : Look.plain.second; }
                                     // No "Let go to send" here: it is longer, and all behind it would move away.
-                                    Words { text: device.moving ? Now.left : device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : device.news ? Look.plain.text : Look.plain.second; }
+                                    Words { text: device.line; font-size: root.narrow ? 12px : 13px; line-height-factor: 0.957; font-weight: device.needs-you ? 600 : 400; ink: device.needs-you ? Look.plain.main : device.news ? Look.plain.text : Look.plain.second; }
                                 }
                             }
                         }

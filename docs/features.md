@@ -406,7 +406,10 @@ On a Mac, the folder for received files jumps once in the Dock when files are th
 a new Mac. More than that would need another permission. What was sent from a Mac, and why something did not cross, only the app
 shows there.
 
-With the app open, what has just come stands for ten seconds where its progress was: on the map as "3 files arrived", and on the page of the device with "Show". Then it
+With the app open, the map shows files on their way: the screen where they arrive is dark, and its picture comes back from the left. An arrow on both
+screens says from where to where, and "Stop" is on it. For a phone this computer shows it.
+
+What has just come stands for ten seconds: on the map as "3 files arrived", and on the page of the device with "Show". Then it
 is the first one in the list below. The list of all is in the app and in `deskweave files`. What you have sent is told there for ten seconds, too: "3 files arrived"
 with a tick, or only "3 files sent" if the other device does not say whether it has them.
 

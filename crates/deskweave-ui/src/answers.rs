@@ -933,6 +933,7 @@ pub fn known(all: &Value, now: u64) -> Known {
                 )],
                 done: done as usize,
                 incoming,
+                is_new: false,
                 part: part.min(1.0) as f32,
                 how: match t["state"] == "waiting" {
                     true => w::IS_WAITING,
