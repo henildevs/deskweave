@@ -518,7 +518,7 @@ fn the_last_change_before_a_rest_arrives() {
         {
             println!("the bell is there: {}", bell.is_there());
             bell.breaks = true;
-            let changes = bell.changes(device, screen.display.monitor, 0, 1);
+            let changes = bell.changes(device, screen.display.monitor, 0, (1, 1));
             assert!(changes.is_none() && !bell.is_there(), "it was lost");
         }
         for n in 0..=turn % 4 {
@@ -1307,6 +1307,19 @@ fn another_screen_is_shown() {
 
 /// The next film does not begin.
 pub static FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Two cards with a display each are tried by hand.
+#[test]
+fn a_display_on_no_card_is_filmed_by_the_first_one() {
+    let Some(_one) = is_on("no card") else {
+        return;
+    };
+    let (first, _) = device(None).expect("a device");
+    assert!(other_card(&first, HMONITOR::default()).is_none());
+    // SAFETY: it takes nothing.
+    let card = unsafe { first.cast::<IDXGIDevice>().expect("its card").GetAdapter() };
+    assert!(device(Some(&card.expect("a card"))).is_ok());
+}
 
 /// A wish of the other side does not wait for the next picture.
 #[test]

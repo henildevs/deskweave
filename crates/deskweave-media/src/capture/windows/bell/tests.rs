@@ -3,6 +3,8 @@
 //! What it makes of the reports. Some of them no machine of the tests gives: a part that moved, a report without places, a
 //! pointer that the graphics card draws.
 
+use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_IDENTITY;
+
 use super::*;
 
 const TOLD: i64 = 1_000_000_000;
@@ -83,7 +85,7 @@ fn whoever_does_not_know_where_compares_everything() {
 fn it_counts_the_reports_that_name_much() {
     let mut bell = bell();
     // One part has 35 dots. A quarter is 40.
-    bell.whole = 160;
+    bell.shown = (16, 10);
     bell.changed(TOLD, &[], &[part(1), part(2)]);
     bell.changed(TOLD, &[], &[part(1), part(2)]);
     for _ in 0..5 {
@@ -141,5 +143,25 @@ fn it_knows_who_sends_pictures_by_itself() {
             let known = known_after(is_change, |at| at >= late && is_change(at - late));
             assert_eq!(known, None, "a change each {each} ms, told {late} ms late");
         }
+    }
+}
+
+#[test]
+fn what_a_turned_display_tells_is_named_as_it_is_seen() {
+    // The first dots of the second row, on a display that is 8 wide and 4 high before it is turned.
+    let told = RECT {
+        left: 0,
+        top: 1,
+        right: 3,
+        bottom: 2,
+    };
+    for (turned, shown, seen) in [
+        (DXGI_MODE_ROTATION_IDENTITY, (8, 4), (0, 1, 3, 2)),
+        (DXGI_MODE_ROTATION_ROTATE90, (4, 8), (2, 0, 3, 3)),
+        (DXGI_MODE_ROTATION_ROTATE180, (8, 4), (5, 2, 8, 3)),
+        (DXGI_MODE_ROTATION_ROTATE270, (4, 8), (1, 5, 2, 8)),
+    ] {
+        let is = upright(told, shown, turned);
+        assert_eq!((is.left, is.top, is.right, is.bottom), seen, "{turned:?}");
     }
 }
