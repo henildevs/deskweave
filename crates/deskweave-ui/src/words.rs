@@ -24,6 +24,9 @@ pub const YES: &str = "Yes";
 pub const SETTINGS: &str = "Settings";
 pub const EDIT: &str = "Name and colour";
 pub const CLOSE: &str = "Close";
+pub const MINIMIZE: &str = "Minimize";
+pub const MAXIMIZE: &str = "Maximize";
+pub const RESTORE: &str = "Restore";
 pub const UNDO: &str = "Undo";
 /// In the order of `state::PLACES`.
 pub const PLACES: &[&str] = &["on the left", "on the right", "above", "below", "nowhere"];
@@ -205,7 +208,7 @@ pub fn on_there(it: &str) -> String {
 /// `word`: that of the row here. The other one has the row for the same thing on the page of this computer.
 pub fn screen_on_there(word: &str, it: &str) -> Option<String> {
     let there = match word {
-        "screen-show" => "This screen",
+        "screen-show" => "Your screen",
         "screen-look" => "Its screen",
         _ => return None,
     };
@@ -404,7 +407,7 @@ pub fn choice(
         "drag" => ("Files over the edge", "Drag them there and let go"),
         "drag without control" => ("Files over the edge", "Turn on “Mouse and keyboard” too"),
         "screen-show" => ("Its screen", "Somebody at its own keyboard says yes first"),
-        "screen-look" => ("This screen", "It may ask to see it"),
+        "screen-look" => ("Your screen", "It may ask to see it"),
         "be-controlled" if on => ("Its mouse and keyboard", "It can control this computer"),
         "be-controlled" => ("Its mouse and keyboard", "Let it control this computer"),
         "swap-control" if cfg!(target_os = "macos") => {
@@ -549,7 +552,7 @@ pub const WAS_REMOVED: &str = "This computer was removed";
 /// Only this one says who did it: without a note the pair may have ended here, outside the app. `when`: from [`day_of`].
 pub fn forgot_us_after(it: &str, when: &str) -> String {
     let it = start(&the(it));
-    format!("{it} removed this computer. It last looked at this screen {when}.")
+    format!("{it} removed this computer. It last looked at your screen {when}.")
 }
 /// What the daemon says in one word (`why`): what, and what can be done.
 #[expect(
@@ -805,7 +808,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         "not_allowed" => ("It is turned off here", ITS_SCREEN_FIRST),
         "not_there" => (
             "It does not allow it",
-            "Turn on “This screen” there. An older version does not have it.",
+            "Turn on “Your screen” there. An older version does not have it.",
         ),
         "busy" => (
             "Only one at a time",
@@ -999,17 +1002,21 @@ pub const ALWAYS: &str = "Always";
 
 pub const NEVER_ASKED: &str = "Sees your screen without asking";
 pub const ASK_FIRST: &str = "Ask first";
-/// `alone`: no row above says that it is about this screen.
-pub fn looks_now(alone: bool) -> &'static str {
+/// `alone`: no row above says what it looks at. `screens`: so many there are here to see.
+pub fn looks_now(alone: bool, screens: u64) -> String {
     match alone {
-        true => "Looks at this screen now",
-        false => "Looks at it now",
+        true => format!(
+            "Looks at {} now",
+            deskweave_core::screen_line::seen_here(screens)
+        ),
+        false => "Looks at it now".into(),
     }
 }
-/// `when`: of `day_of`, or how long ago without a time zone, as there is no calendar then.
+/// Nobody keeps how many screens it could see then, so it says "your screen". `when`: of `day_of`, or how long ago without a
+/// time zone, as there is no calendar then.
 pub fn last_looked(when: &str, alone: bool) -> String {
     match alone {
-        true => format!("Last looked at this screen {when}"),
+        true => format!("Last looked at your screen {when}"),
         false => format!("Last looked {when}"),
     }
 }
@@ -1089,8 +1096,8 @@ fn from_to(from: &str, to: &str) -> String {
     format!("from {from} to\u{a0}{to}")
 }
 
-/// Why there is no picture, or none any more. `None`: whoever is here has ended it, or is not told. `shows`: it was this
-/// screen. `is_mac`: the other computer.
+/// Why there is no picture, or none any more. `None`: whoever is here has ended it, or is not told. `shows`: it was a
+/// screen here. `is_mac`: the other computer.
 pub fn ended(
     why: &str,
     it: &str,
@@ -1103,7 +1110,7 @@ pub fn ended(
         "permission" if shows && cfg!(target_os = "macos") => (MACOS_FIRST.into(), MACOS_HERE),
         "nothing_to_show" | "permission" | "broken" | "version" if shows => {
             // Perhaps it was, until just now.
-            ("This screen is not shown".into(), "")
+            ("Your screen is not shown".into(), "")
         }
         // A device that is not paired any more has no page.
         _ if shows || why == "unpaired" => return None,
@@ -1481,8 +1488,28 @@ mod tests {
         assert_eq!(last_looked("today", false), "Last looked today");
         assert_eq!(
             last_looked("today", true),
-            "Last looked at this screen today"
+            "Last looked at your screen today"
         );
+    }
+
+    /// One look can go over several screens, and nobody knows here how many. "This screen" would name only the one in front.
+    #[test]
+    fn what_may_be_all_screens_is_not_this_one() {
+        let ended = ended("broken", "laptop", true, false, None).expect("words");
+        for says in [
+            choice("screen-look", false, false, None)
+                .expect("a row")
+                .0
+                .to_owned(),
+            NEVER_ASKED.to_owned(),
+            last_looked("today", true),
+            forgot_us_after("laptop", "today"),
+            screen_on_there("screen-show", "laptop").expect("a row"),
+            ended.0,
+        ] {
+            assert!(says.to_lowercase().contains("your screen"), "{says}");
+            assert!(!says.to_lowercase().contains("this screen"), "{says}");
+        }
     }
 
     #[test]

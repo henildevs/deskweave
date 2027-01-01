@@ -22,6 +22,7 @@ export enum Act {
     send-folder, quit, inside, sight,
     // The lines on Your desk: the page for the permission of the system, and whether it starts at login.
     allow, login,
+    minimize, maximize,
 }
 
 export struct Press { text: string, act: Act, of: string, main: bool }
@@ -105,6 +106,9 @@ export global Say {
     in property <string> settings;
     in property <string> edit;
     in property <string> close;
+    in property <string> minimize;
+    in property <string> maximize;
+    in property <string> restore;
     in property <string> undo;
     in property <string> or-drop;
     in property <string> let-go;
@@ -169,9 +173,33 @@ export global Loom {
     pure callback tile(tone: Tone, wide: int, high: int, corner: float) -> image;
 }
 
+// The line on top of the app, and the buttons at its right end. frame.rs has one for each desktop.
+export struct Shape {
+    line: length,
+    // Of one button, and from one to the next.
+    wide: length, high: length, gap: length,
+    icon: length, thick: float,
+    // They stand in the corner of the app, as on Windows.
+    corner: bool,
+    // What does nothing on this desktop is left out.
+    minimizes: bool, maximizes: bool,
+}
+export global Frame {
+    in property <Shape> shape: { line: 56px, wide: 32px, high: 32px, gap: 4px, icon: 18px, thick: 1.7 };
+    in-out property <bool> maximized;
+    property <int> more: (shape.minimizes ? 1 : 0) + (shape.maximizes ? 1 : 0);
+    out property <length> wide: shape.wide + more * (shape.wide + shape.gap);
+    // So much at the right is not free for anything else, if the last button ends at `edge`.
+    pure public function room(edge: length) -> length { return wide + (shape.corner ? 8px : edge + 4px); }
+}
+
 export global Do {
-    // The page has just turned: what is pressed now was meant for the one before.
-    in-out property <bool> wait;
+    // When the page has turned, and when other buttons came on the page that stays, or lie elsewhere. What is pressed
+    // right after that was meant for what was there before.
+    in-out property <duration> turned: -500ms;
+    in-out property <duration> moved: -500ms;
+    // `quick`: only a page that has turned counts.
+    public function waits(quick: bool) -> bool { return animation-tick() - (quick ? turned : Math.max(turned, moved)) < 500ms; }
     // No other key came in the second before this one. Who types when a question comes up has not read it.
     in-out property <bool> calm;
     // A question stands over the page. Until it is answered the keyboard reaches nothing else.
@@ -186,8 +214,6 @@ export global Do {
     in property <bool> can-place: true;
     in property <bool> can-add: true;
     callback act(act: Act, of: string);
-    // Other buttons came on the page that stays. What was meant for the ones before does nothing.
-    in-out property <bool> rest;
     // An address that was typed.
     in-out property <string> address;
     public function go(what: Act, of: string) {

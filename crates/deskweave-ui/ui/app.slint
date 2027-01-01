@@ -3,12 +3,12 @@ import "./font.ttf";
 // The same font as one cut, weight 750, width 112, digits of one width, because Slint
 // can set neither. Made with fontTools.
 import "./headings.ttf";
-import { Now, Page, Tone, Act, Press, Look, Part, Device, Do, Say, Drag, Problem, Scene, Loom } from "tokens.slint";
-import { Words, IconButton, Icons, Button, Pictures, SightView, QuestionView, Hint } from "parts.slint";
+import { Frame, Ink, Now, Page, Tone, Act, Press, Look, Part, Device, Do, Say, Drag, Problem, Scene, Loom } from "tokens.slint";
+import { Words, IconButton, Icons, Button, Pictures, SightView, QuestionView, Hint, Captions, MoveLine } from "parts.slint";
 import { Side } from "side.slint";
 import { Map } from "map.slint";
-import { Walk } from "walk.slint";
-export { Look, Do, Say, Now, Drag, Loom, Pictures }
+import { Walk, Dark } from "walk.slint";
+export { Look, Do, Say, Now, Drag, Loom, Pictures, Frame }
 
 // What this computer has to say: it is turned off, or something can be taken back.
 component Bar inherits Rectangle {
@@ -98,23 +98,25 @@ export component App inherits Window {
     min-width: 380px;
     min-height: Math.min(480px, room);
     no-frame: true;
-    resize-border-width: 5px;
+    // Else the outermost pixels of a button in the corner would not press it.
+    property <bool> fills: root.maximized && Frame.shape.maximizes;
+    changed fills => { Frame.maximized = root.fills; }
+    // Something else lies under the pointer then, and the second click of a double click was not for that.
+    changed width => { root.waits(); }
+    changed height => { root.waits(); }
+    resize-border-width: fills ? 0px : 5px;
     background: Look.plain.surface;
     default-font-family: "Deskweave Text";
     forward-focus: keys;
 
     // A double click or a held key must not answer the next question too.
     public function turned() {
-        Do.wait = true;
+        Do.turned = animation-tick();
         Do.turns += 1;
-        rest.restart();
         keys.focus();
     }
     // The same for the buttons alone. The keyboard stays where it is.
-    public function waits() {
-        Do.rest = true;
-        rest.restart();
-    }
+    public function waits() { Do.moved = animation-tick(); }
     // Slint lets a program reach the clipboard only through a field. What is selected starts its cursor, which wakes the app
     // twice a second, and only the loss of the keyboard ends that. So it has the keyboard for this moment.
     public function copy(text: string) {
@@ -127,9 +129,12 @@ export component App inherits Window {
     }
     // Nobody sees these colours. Without them Slint puts in its own, and 5 kB of code for them.
     copied := TextInput { visible: false; read-only: true; color: transparent; selection-background-color: transparent; selection-foreground-color: transparent; text-cursor-width: 0px; }
+    // For the buttons of the app itself.
+    property <bool> connects: root.page == Page.pair;
+    property <length> beside: connects ? 9px : root.m - 9px;
+    property <Ink> signs: connects ? Dark.ink : root.page == Page.side ? Look.ink(root.right.tone) : Look.plain;
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
-    rest := Timer { interval: 500ms; running: Do.wait || Do.rest; triggered => { Do.wait = false; Do.rest = false; } }
     property <bool> types;
     typing := Timer { interval: 1s; running: root.types; triggered => { root.types = false; } }
 
@@ -147,7 +152,7 @@ export component App inherits Window {
             if (event.text == Key.Escape && event.repeat) { return accept; }
             // The last answer is the careful one.
             if (event.text == Key.Escape && root.question != "") {
-                if (!Do.wait) { Do.act(root.answers[root.answers.length - 1].act, root.answers[root.answers.length - 1].of); }
+                if (!Do.waits(true)) { Do.act(root.answers[root.answers.length - 1].act, root.answers[root.answers.length - 1].of); }
                 return accept;
             }
             if (event.text == Key.Escape && root.page != Page.map) { Do.act(root.page == Page.side ? Act.map : Act.cancel, ""); return accept; }
@@ -157,7 +162,7 @@ export component App inherits Window {
             reject
         }
 
-        WindowMoveArea { height: 56px; y: 0; }
+        MoveLine { }
 
         // What is said stands over its picture.
         if root.page == Page.pair: Walk { scene: root.scene; narrow: root.narrow; }
@@ -169,6 +174,14 @@ export component App inherits Window {
             text: root.question-text;
             presses: root.answers;
         }
+        // Only there. Elsewhere the question covers the one for closing, too. In the same place as those below it.
+        if root.question != "" && Frame.shape.maximizes: Captions {
+            z: 1;
+            on-picture: root.connects;
+            ground: Dark.ground;
+            edge: root.beside;
+            ink: root.signs;
+        }
 
         // What is said stands before the page here, so that the Tab key comes to it first.
         if root.page == Page.side: Rectangle {
@@ -178,7 +191,7 @@ export component App inherits Window {
         }
         seen-by := SightView {
             x: root.m;
-            y: 56px;
+            y: Frame.shape.line;
             width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
             height: self.min-height;
             visible: root.sight.title != "";
@@ -189,7 +202,7 @@ export component App inherits Window {
         }
         says := Bar {
             x: root.m;
-            y: 56px + root.sight-height;
+            y: Frame.shape.line + root.sight-height;
             width: (root.narrow ? root.width : root.width - root.side-width) - 2 * root.m;
             height: self.min-height;
             visible: root.told.text != "" || root.told.title != "";
@@ -201,10 +214,10 @@ export component App inherits Window {
         if root.side-width < root.width && root.page != Page.pair: Rectangle {
             x: 0;
             width: root.width - root.side-width;
-            Words { x: root.m; y: 18px; text: Say.desk; font-weight: 600; }
+            Words { x: root.m; y: (Frame.shape.line - 20px) / 2; text: Say.desk; font-weight: 600; }
             HorizontalLayout {
-                x: parent.width - self.width - root.m + 9px;
-                y: 12px;
+                x: parent.width - self.width - (root.page == Page.side ? root.m - 9px : Frame.room(root.m - 9px));
+                y: (Frame.shape.line - 32px) / 2;
                 width: self.preferred-width;
                 height: 32px;
                 spacing: 4px;
@@ -219,10 +232,9 @@ export component App inherits Window {
                     press: { text: root.offer, act: Act.add, main: root.offers-first };
                 }
                 IconButton { icon: Icons.settings; hint: Say.settings; act: Act.settings; }
-                if root.page != Page.side: IconButton { icon: Icons.close; hint: Say.close; act: Act.close; }
             }
             seen := Flickable {
-                y: 56px + root.bar-height;
+                y: Frame.shape.line + root.bar-height;
                 height: parent.height - self.y;
                 interactive: map.height > self.height;
                 mouse-drag-pan-enabled: false;
@@ -255,13 +267,21 @@ export component App inherits Window {
             width: root.side-width;
             m: root.m;
             narrow: root.narrow;
-            below: 56px + (root.narrow ? root.bar-height : 0px);
+            below: Frame.shape.line + (root.narrow ? root.bar-height : 0px);
             part: root.right;
             can-edit: root.can-edit;
         }
 
+        // Once for all pages, because each copy makes the program larger. The last ones for the Tab key.
+        Captions {
+            on-picture: root.connects;
+            ground: Dark.ground;
+            edge: root.beside;
+            ink: root.signs;
+        }
+
         // The window has no frame of the system, so it draws its own edge.
-        Rectangle { border-width: 1px; border-color: Look.dark ? #ffffff1f : #0000001f; }
+        Rectangle { visible: !root.fills; border-width: 1px; border-color: Look.dark ? #ffffff1f : #0000001f; }
         Hint { }
     }
 }

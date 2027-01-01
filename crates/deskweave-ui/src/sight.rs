@@ -62,8 +62,9 @@ impl Desk {
         if matches!(&self.question, Some((of, device, _)) if *of == number && *device == id) {
             return;
         }
-        let app = self.app.upgrade();
-        if app.is_some_and(|app| !app.window().is_visible() || app.window().is_minimized()) {
+        // `minimized`: Wayland does not say it.
+        let is_away = |app: App| !app.window().is_visible() || app.window().is_minimized();
+        if self.minimized || self.app.upgrade().is_some_and(is_away) {
             // It is on its way to the front, and not every desktop says when it is there.
             return later(SEEN, |_| {});
         }
@@ -171,6 +172,40 @@ mod tests {
             desk.tried[1],
             ("screen", json!({ "do": "always", "id": "b", "number": 7 }))
         );
+    }
+
+    /// As long as the app is not on the screen, nobody has read the question.
+    #[test]
+    fn the_question_waits_while_the_app_is_away() {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().expect("a window");
+        let mut desk = with("question", json!({ "shows": true }));
+        desk.minimized = true;
+        desk.show_question();
+        assert!(desk.tried.is_empty());
+        desk.minimized = false;
+        desk.app = app.as_weak();
+        desk.show_question();
+        assert!(desk.question.is_none(), "it is not on the screen yet");
+        desk.app = slint::Weak::default();
+        desk.show_question();
+        assert_eq!(desk.tried.len(), 1);
+
+        desk.app = app.as_weak();
+        app.show().expect("a window");
+        // It comes to the front, maybe with the pointer over an answer.
+        let after = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            app.global::<deskweave_ui::Do>().invoke_waits(false)
+        };
+        after(20); // it has got its size
+        assert!(!after(1000));
+        desk.hear(News::Front);
+        assert!(after(20));
+        assert!(!after(1000));
+        desk.minimized = true;
+        desk.is_back();
+        assert!(after(20) && !desk.minimized);
     }
 
     /// On its own page, on every other one, and on the map.
@@ -442,7 +477,7 @@ mod tests {
         // What is off here is not blamed on the other one, and the other way round.
         let line = |why| w::why(why).expect("a sentence").1;
         assert!(line("not_allowed").contains("“Its screen”"));
-        assert!(line("not_there").contains("“This screen” there"));
+        assert!(line("not_there").contains("“Your screen” there"));
         let title = |why| w::ended(why, "laptop", false, false, None).expect("told").0;
         assert_eq!(title("forbidden"), "It was turned off here");
         assert!(title("not_there").ends_with(" does not allow it any more"));
@@ -547,7 +582,7 @@ mod tests {
         desk.first()["screenAlways"] = json!(false);
         desk.first()["offers"] = json!(["screen-show"]);
         let last = shown(&desk).right.lines.pop().expect("rows");
-        let said = "Last looked at this screen on 3\u{a0}January 1970";
+        let said = "Last looked at your screen on 3\u{a0}January 1970";
         assert_eq!((&*last.name, &*last.text), ("", said));
         desk.open = Open::Edit("b".into());
         assert_eq!(last_look(&desk), None);
@@ -579,6 +614,10 @@ mod tests {
                 "{stage}"
             );
             assert_eq!(page.sight.press.text, "Stop");
+            // It can go from one to the next, so the line names all that it can see.
+            desk.all["screen"][if stage == "sign" { "sign" } else { "now" }]["screens"] = json!(3);
+            let text = shown(&desk).right.said.text;
+            assert!(text.ends_with("\nLooks at all 3 screens now"), "{text}");
         }
         // It asks, it shows its own, or another one looks: then the line is about the last time.
         for (stage, more) in [
@@ -611,7 +650,7 @@ mod tests {
         let without = text(&desk);
         assert!(without.starts_with("Not here.") && !without.contains("looked"));
         desk.first()["lastLook"] = json!(212_400);
-        let line = "\nLast looked at this screen on 3\u{a0}January 1970";
+        let line = "\nLast looked at your screen on 3\u{a0}January 1970";
         assert_eq!(text(&desk), without + line);
     }
 }

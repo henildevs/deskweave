@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         made_up::without_a_display();
     }
     let app = window()?;
+    made_up::put_bar(&app, name);
     let world = Rc::new(RefCell::new(World {
         known,
         open,
@@ -124,6 +125,8 @@ fn act_on(world: &Shared, act: Act, on: &str) {
         | Act::Message
         | Act::Sight
         | Act::Login
+        | Act::Minimize
+        | Act::Maximize
         | Act::Answer => {}
         // What a press leads to is known only to the service. Here the next page is shown.
         Act::Walk if on.starts_with("key ") => {}

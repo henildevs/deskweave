@@ -46,6 +46,9 @@
 
 - If the settings cannot be read, the line about it names the file to the end, also in a narrow app.
 - The names of the keys that stop the control of a computer, such as Control+Option+Command+Esc, do not break in the middle of a word any more.
+- Next to closing there are now buttons to minimize and to maximize: on Windows 10, on KDE, Xfce and other Linux desktops with X11, and on smaller Wayland
+  desktops. A double click on the free part of the line at the top makes the app as large as the screen, and one more leads back. On niri there is only
+  the one for maximizing. Windows 11, Macs, GNOME, and KDE with Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
 
 **On a Mac**
 
@@ -92,6 +95,7 @@
 - In full screen the picture fills the screen, also when the other computer has fewer dots, as with a Mac with a fine screen that
   looks at one with 1920 x 1080. Before, it stood in the middle and was half as wide. In a view that you make larger it grows with it.
 - Looking at another computer from a Mac takes far less of the processor, most of all while only the mouse moves.
+- While you scroll on a computer with a large display, its picture is ready sooner, and that computer works less for it.
 
 **Smaller**
 

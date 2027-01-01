@@ -2,14 +2,17 @@
 //! What the window asks of Windows: its dialog for files, its Explorer, and where things are on the screen.
 use crate::chooser::{Chosen, is_there};
 use crate::drag::Hand;
-use deskweave_ui::App;
+use deskweave_ui::{App, Shape, frame::WINDOWS};
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{WinitWindowAccessor, winit::window::Window};
 use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Timer, TimerMode};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::time::Duration;
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, POINT, RECT};
+use windows::Win32::Foundation::{E_INVALIDARG, ERROR_CANCELLED, HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
@@ -156,11 +159,32 @@ pub fn place(app: &App) {
     };
     let window = app.window();
     if let Some((free, x, y)) = window.with_winit_window(screen).flatten() {
-        app.set_room((free.bottom - free.top) as f32 / window.scale_factor());
+        // Slint makes the smallest height a whole number, and a larger one would end below the screen.
+        app.set_room(((free.bottom - free.top) as f32 / window.scale_factor()).floor());
         let (x, y, width, height) = inside(&free, x, y, window.size());
         window.set_size(PhysicalSize::new(width, height));
         window.set_position(PhysicalPosition::new(x, y));
     }
+}
+
+/// Our three buttons on Windows 10. On Windows 11 it is not known yet what fits there: `None`.
+pub fn shape(app: &App) -> Option<Shape> {
+    let is_10 = |window: &Window| {
+        let colour = DWMWA_COLOR_DEFAULT; // what it has anyway
+        // SAFETY: The window is ours and lives, and `colour` is as large as it says.
+        let set = unsafe {
+            DwmSetWindowAttribute(
+                handle(window)?,
+                DWMWA_CAPTION_COLOR,
+                (&raw const colour).cast(),
+                size_of_val(&colour) as u32,
+            )
+        };
+        // Only Windows 11 knows this one.
+        Some(set.is_err_and(|e| e.code() == E_INVALIDARG))
+    };
+    let is_10 = app.window().with_winit_window(is_10).flatten()?;
+    is_10.then_some(WINDOWS)
 }
 
 /// The scale has changed: Windows makes the window as much larger, also past the end of the screen. The

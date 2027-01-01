@@ -593,8 +593,13 @@ fn everything_stands_on_the_margin() {
             .iter()
             .map(|e| Rect::of(e).right)
             .fold(0.0, f32::max);
+        let end = if c.what.starts_with("bar-windows") {
+            c.w
+        } else {
+            c.w - c.m + 9.0
+        };
         assert!(
-            near(last, c.w - c.m + 9.0),
+            near(last, end),
             "{}: the last button ends at {last}",
             c.what
         );
@@ -1272,10 +1277,10 @@ fn both_ways_to_send_are_buttons_of_one_width() {
 fn the_keyboard_reaches_everything() {
     let c = open("device", Theme::Light, (1060, 640));
     let heard = c.heard();
-    for i in 0..13 + 14 + 14 + 7 {
+    for i in 0..12 + 13 + 13 + 7 {
         c.key(Key::Tab);
         // "Send" goes away when it is pressed, so the Tab key begins again after it. So does the one for a folder.
-        if !(13..26).contains(&i) && !(27..41).contains(&i) {
+        if !(12..24).contains(&i) && !(25..38).contains(&i) {
             c.key(Key::Return);
         }
     }
@@ -1291,7 +1296,6 @@ fn the_keyboard_reaches_everything() {
         "Open old",
         "Map ",
         "Edit ",
-        "Close ",
         "Send ",
         "SendFolder ",
         "Choice control off",
@@ -1796,7 +1800,7 @@ fn many_phones_leave_room_for_the_map() {
             assert!(Rect::of(&screen).bottom < line, "{}", c.what);
         }
         // The Tab key brings the last one into sight.
-        for _ in 0..3 + 5 + 32 {
+        for _ in 0..2 + 5 + 32 {
             c.key(Key::Tab);
         }
         let heard = c.heard();

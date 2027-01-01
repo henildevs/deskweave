@@ -64,7 +64,8 @@ elif [[ "$OS" == "Darwin" ]]; then
   MAX_ICON_OWN_KIB=5632
   MAX_ICON_RSS_KIB=24576
   MAX_ICON_CPU_MS=30
-  MAX_WINDOW_BYTES=5505024
+  # 5505024 until the app had its own buttons to minimize and to maximize, which made it 21 KB larger.
+  MAX_WINDOW_BYTES=5529600
   MAX_WINDOW_OWN_KIB=17408
   if [[ "$ARCH" == "arm64" ]]; then
     # Limits of its own, about 10 % above what was measured: macOS gives memory in larger pieces here, needs more for
@@ -75,7 +76,8 @@ elif [[ "$OS" == "Darwin" ]]; then
     MAX_ICON_BYTES=376832
     MAX_ICON_OWN_KIB=7680
     MAX_ICON_RSS_KIB=45056
-    MAX_WINDOW_BYTES=5029888
+    # 5029888 until those buttons: one step of 16 KiB more.
+    MAX_WINDOW_BYTES=5046272
     MAX_WINDOW_OWN_KIB=33792
   fi
 else
@@ -256,9 +258,10 @@ if [[ "$OS" == "Linux" && "$KIND" != "minimal" ]]; then
 fi
 
 if [[ "$KIND" == "window" ]]; then
-  # Measured: 5.48 MB on a Mac, 9.14 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
+  # 9150464 until the app had its own buttons to minimize and to maximize, which made it 31 KB larger.
+  # Measured: 5.52 MB on a Mac, 9.17 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
   # (vendor/i-slint-backend-winit/README.md).
-  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-9150464}" bytes
+  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-9179136}" bytes
   python3 "$(dirname "$0")/no-search.py" check
   start idle
   wait_for "daemon 'idle'" ready idle
