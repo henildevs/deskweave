@@ -1019,7 +1019,11 @@ fn every_switch_and_icon_says_what_it_does() {
                 .iter()
                 .any(|it| c.what.starts_with(it))
             {
-                icons.extend(["Minimize ", "Maximize ", "Close "]);
+                icons.extend(match which_bar(&c.what) {
+                    Bar::One => &["Close "][..],
+                    Bar::Left => &["Close ", "Minimize ", "Maximize "],
+                    Bar::Right => &["Minimize ", "Maximize ", "Close "],
+                });
             }
         }
         let mut found = press_all("IconButton");
@@ -1028,6 +1032,20 @@ fn every_switch_and_icon_says_what_it_does() {
         }
         assert_eq!(found, icons, "{}", c.what);
     });
+}
+
+enum Bar {
+    One,
+    Left,
+    Right,
+}
+
+fn which_bar(name: &str) -> Bar {
+    match name {
+        _ if name.starts_with("bar-gnome-left") => Bar::Left,
+        _ if name.starts_with("bar-gnome") && !name.starts_with("bar-gnome-three") => Bar::One,
+        _ => Bar::Right,
+    }
 }
 
 /// The buttons of the app itself, from the left.
@@ -1045,6 +1063,8 @@ fn the_buttons_of_the_app_cover_nothing() {
         frame::WINDOWS_ITSELF,
         frame::MAC,
         frame::THREE,
+        frame::gnome(":minimize,maximize,close"),
+        frame::gnome("close,minimize,maximize:"),
     ];
     for shape in each_one {
         let is_mac = shape == frame::MAC;
@@ -1073,9 +1093,23 @@ fn the_buttons_of_the_app_cover_nothing() {
                     })
                     .into();
             }
-            let end = if shape.corner { c.w } else { c.w - c.m + 9.0 };
-            let at_page = (c.view.page != Page::Pair || shape.corner) && !is_mac;
-            assert!(!at_page || near(own[2].right, end), "{}: {own:?}", c.what);
+            let (at_left, at_right): (Vec<Rect>, _) = own.iter().partition(|it| it.x < c.w / 2.0);
+            if shape.round {
+                // As far from the side as from the top.
+                let sides = at_left.first().map(|it| it.x);
+                let sides = sides
+                    .into_iter()
+                    .chain(at_right.last().map(|it| c.w - it.right));
+                assert!(sides.into_iter().all(|it| near(it, 11.0)), "{}", c.what);
+                assert!(own.iter().all(|it| near(it.y, 11.0)), "{}", c.what);
+                for side in [&at_left, &at_right] {
+                    let even = |it: &[Rect]| near(it[1].x - it[0].right, 13.0);
+                    assert!(side.windows(2).all(even), "{}: {own:?}", c.what);
+                }
+            } else if (c.view.page != Page::Pair || shape.corner) && !is_mac {
+                let end = if shape.corner { c.w } else { c.w - c.m + 9.0 };
+                assert!(near(own[2].right, end), "{}: {own:?}", c.what);
+            }
             // One line: the others stand in its middle, and in the corner of Windows a button is as high as it.
             if c.view.page == Page::Map && !c.asks() {
                 let settings = Rect::of(&c.any("IconButton")[0]).middle().y;
@@ -1085,11 +1119,8 @@ fn the_buttons_of_the_app_cover_nothing() {
                 let mut icons: Vec<_> = c.any("IconButton").iter().map(Rect::of).collect();
                 icons.retain(|it| !own.contains(it));
                 let last = icons.iter().map(|it| it.right).fold(0.0, f32::max);
-                assert!(
-                    is_mac || own[0].x - last >= 4.0,
-                    "{}: {last} {own:?}",
-                    c.what
-                );
+                let free = at_right.first().map_or(c.w, |it: &Rect| it.x) - last;
+                assert!(free >= 4.0, "{}: {last} {own:?}", c.what);
             }
             let mut others = c.on_top("Pressable");
             // Only the edge of a thing that is as wide as the app reaches there. Its name does not.
@@ -1102,8 +1133,10 @@ fn the_buttons_of_the_app_cover_nothing() {
                 if c.view.page == Page::Pair && r.bottom - r.y > 20.0 && !own.contains(&r) {
                     (r.y, r.bottom) = (r.middle().y - 7.0, r.middle().y + 7.0);
                 }
-                let meets = r.x < if is_mac { own[0].right } else { c.w }
-                    && r.right > own[0].x + 1.0
+                // From the side to the last of them.
+                let from = at_right.first().map_or(c.w, |it| it.x);
+                let to = at_left.last().map_or(0.0, |it| it.right);
+                let meets = (r.right > from + 1.0 || r.x < to)
                     && r.y + 1.0 < own[0].bottom
                     && r.right > r.x
                     && r.bottom > r.y;
@@ -1132,11 +1165,19 @@ fn a_press_on_a_button_of_the_app_does_only_that() {
         "bar-windows-question",
         "bar-three",
         "bar-three-connect",
+        "bar-gnome-three",
+        "bar-gnome-left",
+        "bar-gnome-left-connect",
+        "bar-gnome-left-question",
     ] {
         let c = open(name);
         let own = captions(&c);
         let at = |i: usize| own[i].middle();
-        for (i, says) in ["Minimize ", "Maximize ", "Close "].iter().enumerate() {
+        let all = match name.starts_with("bar-gnome-left") {
+            true => ["Close ", "Minimize ", "Maximize "],
+            false => ["Minimize ", "Maximize ", "Close "],
+        };
+        for (i, says) in all.iter().enumerate() {
             assert_eq!(c.press(at(i)), [*says], "{name}");
             // The finger slides to the next one before it is let go.
             c.down(at(i));
@@ -1176,7 +1217,7 @@ fn a_press_on_a_button_of_the_app_does_only_that() {
     assert_eq!(c.press(captions(&c)[0].middle()), ["Maximize "]);
     mock_elapsed_time(Duration::from_secs(1));
     let twice = [c.press(free), c.press(free)].concat();
-    assert_eq!(twice, ["Maximize "]);
+    assert_eq!(twice, ["Maximize line"]);
     let c = open("map-1");
     assert_eq!(captions(&c).len(), 1);
     assert!([c.press(free), c.press(free)].concat().is_empty());
@@ -1189,12 +1230,14 @@ fn only_a_double_click_on_the_free_line_fills_the_screen() {
         "bar-windows-question",
         "bar-windows-connect",
         "bar-mac",
+        "bar-gnome",
+        "bar-gnome-left",
     ] {
         let c = open(name, Theme::Light, (1060, 640));
         let free = LogicalPosition::new(560.0, 20.0);
         for _ in 0..2 {
             let twice = [c.press(free), c.press(free)];
-            assert_eq!(twice.concat(), ["Maximize "], "{name}");
+            assert_eq!(twice.concat(), ["Maximize line"], "{name}");
             mock_elapsed_time(Duration::from_secs(1));
         }
         // Two slow ones are no double click.
@@ -1219,7 +1262,7 @@ fn only_a_double_click_on_the_free_line_fills_the_screen() {
     mock_elapsed_time(Duration::from_millis(20));
     assert_eq!(
         [c.press(settings), c.press(settings)].concat(),
-        ["Maximize "]
+        ["Maximize line"]
     );
     let c = open("bar-three", Theme::Light, (1060, 640));
     assert_eq!(c.press(settings), ["Settings "]);
@@ -1232,10 +1275,24 @@ fn only_a_double_click_on_the_free_line_fills_the_screen() {
     assert_eq!(c.heard.take(), [""; 0], "a button took the first click");
 }
 
-/// On a Mac the line begins right of its round buttons. In full screen it has none.
+/// On a Mac the line begins right of its round buttons. In full screen it has none. On GNOME they may stand there, too.
 #[test]
 fn the_line_makes_room_for_the_round_buttons() {
     let begins = |c: &Case, first: &str| Rect::of(&c.any(first)[0]).x;
+    let device = open("bar-gnome-left-device", Theme::Light, (420, 680));
+    let all = captions(&device);
+    assert!(near(begins(&device, "Back") + 10.0, all[2].right + 13.0));
+    for w in [420, 1060] {
+        let c = open("bar-gnome-left", Theme::Light, (w, 680));
+        let free = begins(&c, "Words") - captions(&c)[2].right;
+        assert!(near(free, 13.0), "{free}");
+        // It wants something else while the app is open.
+        frame::put(&c.app, frame::GNOME);
+        mock_elapsed_time(Duration::from_millis(20));
+        assert!(near(begins(&c, "Words"), c.m));
+        let own = captions(&c);
+        assert!(own.len() == 1 && near(own[0].right, c.w - 11.0), "{own:?}");
+    }
     let device = open("bar-mac-device", Theme::Light, (420, 680));
     assert!(begins(&device, "Back") > 80.0);
     // macOS draws the edge, and hears who pulls at it.
@@ -1291,12 +1348,35 @@ fn closing_turns_red_in_the_corner() {
     }
 }
 
+/// As on GNOME: each one stands on a round ground, which is stronger below the hand. Also on the picture of connecting.
+#[test]
+fn a_round_button_stands_on_its_ground() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for name in ["bar-gnome-three", "bar-gnome-left-connect"] {
+            let c = open(name, theme, (1060, 640));
+            c.point(LogicalPosition::new(500.0, 400.0));
+            mock_elapsed_time(Duration::from_secs(1));
+            let own = captions(&c)[0];
+            let (x, y) = (own.middle().x, own.y + 3.0);
+            let rest = c.draw();
+            assert_eq!(rest.at(own.x - 5.0, y), rest.at(own.x + 1.0, own.y + 1.0));
+            c.point(own.middle());
+            mock_elapsed_time(Duration::from_secs(1));
+            let (around, rest) = (rest.at(own.x - 5.0, y), rest.at(x, y));
+            let over = c.draw().at(x, y);
+            let (rest, over) = (contrast(rest, around), contrast(over, around));
+            assert!(rest > 1.1 && over > rest + 0.05, "{name}: {rest} {over}");
+        }
+    }
+}
+
 /// Another computer may ask while one is being connected.
 #[test]
 fn a_question_over_a_page_of_connecting_shows_them_once() {
     let (mut known, open_) = made_up::situation("code-types").unwrap();
     known.sight = made_up::situation("screen-question").unwrap().0.sight;
-    for shape in [frame::WINDOWS, frame::THREE] {
+    let gnome = frame::gnome(":minimize,maximize,close");
+    for shape in [frame::WINDOWS, frame::THREE, gnome] {
         for size in [(1060, 640), (420, 680), (380, 480)] {
             let c = open_this("code-types", &known, &open_, Theme::Light, size);
             frame::put(&c.app, shape.clone());

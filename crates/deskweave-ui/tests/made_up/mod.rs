@@ -425,6 +425,14 @@ pub const NAMES: &[&str] = &[
     "bar-mac-connect",
     "bar-three",
     "bar-three-connect",
+    "bar-gnome",
+    "bar-gnome-device",
+    "bar-gnome-connect",
+    "bar-gnome-three",
+    "bar-gnome-left",
+    "bar-gnome-left-device",
+    "bar-gnome-left-connect",
+    "bar-gnome-left-question",
 ];
 
 /// The page that is shown there. The others only have other buttons for the app itself.
@@ -440,7 +448,16 @@ fn bar(name: &str) -> Option<(&str, Shape)> {
     let of = |shape, start| Some((shape, name.strip_prefix(start)?));
     let (shape, page) = of(frame::WINDOWS, "bar-windows")
         .or(of(frame::MAC, "bar-mac"))
-        .or(of(frame::THREE, "bar-three"))?;
+        .or(of(frame::THREE, "bar-three"))
+        .or(of(
+            frame::gnome(":minimize,maximize,close"),
+            "bar-gnome-three",
+        ))
+        .or(of(
+            frame::gnome("close,minimize,maximize:"),
+            "bar-gnome-left",
+        ))
+        .or(of(frame::GNOME, "bar-gnome"))?;
     let page = match page {
         "-device" => "device",
         "-connect" => "code-types",

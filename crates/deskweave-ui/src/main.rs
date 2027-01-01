@@ -101,6 +101,9 @@ struct Desk {
     away: Option<Away>,
     /// With our button for it, and nobody has looked at the app since.
     minimized: bool,
+    /// What a double click on the line does.
+    #[cfg(target_os = "linux")]
+    twice: Act,
     open: Open,
     /// Presses without an answer. Until they have one, what the daemon says of connecting is old.
     pending: u32,
@@ -337,6 +340,10 @@ fn open() -> Result<App, slint::PlatformError> {
     let app = window()?;
     #[cfg(target_os = "macos")]
     frame::put(&app, frame::MAC);
+    #[cfg(target_os = "linux")]
+    if let Some(shape) = frame::of_this_desktop() {
+        frame::put(&app, shape);
+    }
     let (start, wanted) = channel();
     DESK.set(Some(Desk::new(app.as_weak(), start)));
     app.global::<Do>()
@@ -532,6 +539,8 @@ impl Desk {
             all: json!({}),
             away: Some(Away::Starting),
             minimized: false,
+            #[cfg(target_os = "linux")]
+            twice: Act::Maximize,
             opens: true,
             open: Open::Map,
             pending: 0,
@@ -643,12 +652,8 @@ impl Desk {
         if !app.window().is_visible() {
             #[cfg(windows)]
             windows_shell::place(&app);
-            #[cfg(target_os = "linux")]
-            let shape = frame::of_this_desktop();
             #[cfg(windows)]
-            let shape = windows_shell::shape(&app);
-            #[cfg(not(target_os = "macos"))]
-            if let Some(shape) = shape {
+            if let Some(shape) = windows_shell::shape(&app) {
                 frame::put(&app, shape);
             }
             app.show()
@@ -1038,6 +1043,15 @@ impl Desk {
         app.is_some_and(|app| app.window().is_fullscreen())
     }
 
+    /// A double click on the line. The button always does what it says.
+    #[cfg(target_os = "linux")]
+    fn meant(&self, act: Act, of: &str) -> Act {
+        match act {
+            Act::Maximize if of == "line" => self.twice,
+            _ => act,
+        }
+    }
+
     fn on_window(&self, does: impl FnOnce(&Window)) {
         if let Some(app) = self.app.upgrade() {
             app.window().with_winit_window(does);
@@ -1052,6 +1066,8 @@ impl Desk {
         if self.away.is_none() && !matches!(act, Act::Minimize | Act::Maximize) {
             self.bar = None;
         }
+        #[cfg(target_os = "linux")]
+        let act = self.meant(act, of);
         match act {
             Act::None if of == "lost" => self.lost = self.all["kvm"]["lastEnd"].clone(),
             Act::None => {}
@@ -1859,6 +1875,17 @@ mod tests {
         assert_eq!(says().expect("still there").text, warning);
         with(|desk| desk.act(Act::None, ""));
         assert!(says().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_double_click_does_something_else_and_the_button_does_not() {
+        let mut desk = Desk::new(slint::Weak::default(), channel().0);
+        assert_eq!(desk.meant(Act::Maximize, "line"), Act::Maximize);
+        desk.twice = Act::Minimize;
+        assert_eq!(desk.meant(Act::Maximize, "line"), Act::Minimize);
+        assert_eq!(desk.meant(Act::Maximize, ""), Act::Maximize);
+        assert_eq!(desk.meant(Act::Close, ""), Act::Close);
     }
 
     #[test]

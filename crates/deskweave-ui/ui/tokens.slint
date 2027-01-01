@@ -173,7 +173,7 @@ export global Loom {
     pure callback tile(tone: Tone, wide: int, high: int, corner: float) -> image;
 }
 
-// The line on top of the app, and the buttons at its right end. frame.rs has one for each desktop.
+// The line on top of the app, and the buttons in it. frame.rs has one for each desktop.
 export struct Shape {
     line: length,
     // Of one button, and from one to the next. No width: the app has the frame of the system, as on a Mac.
@@ -183,16 +183,29 @@ export struct Shape {
     corner: bool,
     // The system draws them, and hears what is pressed there.
     drawn: bool,
-    // What does nothing on this desktop is left out.
-    minimizes: bool, maximizes: bool,
+    // Each on a round ground of its own, as far from the side as from the top. As on GNOME.
+    round: bool,
+    // Where each one stands: 1 is the last one at the right, -1 the first one at the left. Without one, 0: it does nothing on
+    // this desktop, or nobody wants it there.
+    close: int, minimize: int, maximize: int,
+    // The app can fill the screen there, also without a button for it.
+    maximizes: bool,
 }
 export global Frame {
-    in property <Shape> shape: { line: 56px, wide: 32px, high: 32px, gap: 4px, icon: 18px, thick: 1.7 };
+    in property <Shape> shape: { line: 56px, wide: 32px, high: 32px, gap: 4px, icon: 18px, thick: 1.7, close: 1 };
     in-out property <bool> maximized;
-    property <int> more: (shape.minimizes ? 1 : 0) + (shape.maximizes ? 1 : 0);
-    out property <length> wide: shape.wide + more * (shape.wide + shape.gap);
-    // So much at the right is not free for anything else, if the last button ends at `edge`.
-    pure public function room(edge: length) -> length { return wide + (shape.corner ? 8px : edge + shape.gap); }
+    property <int> lefts: -Math.min(shape.close, shape.minimize, shape.maximize, 0);
+    property <int> rights: Math.max(shape.close, shape.minimize, shape.maximize, 0);
+    out property <length> step: shape.wide + shape.gap;
+    // Those at the right, with what is between them.
+    out property <length> wide: rights * step - shape.gap;
+    out property <length> top: (shape.line - shape.high) / 2;
+    // How far they are from the side. `edge`: as far as the other things on the page.
+    pure public function beside(edge: length) -> length { return shape.corner ? 0px : shape.round ? top : edge; }
+    // So much at the right is not free for anything else.
+    pure public function room(edge: length) -> length { return rights == 0 ? edge : wide + (shape.corner ? 8px : beside(edge) + shape.gap); }
+    // Where the line begins: right of those at the left, and of the round ones of a Mac.
+    pure public function start(edge: length) -> length { return shape.wide == 0px ? 96px : lefts == 0 ? edge : beside(edge) + lefts * step; }
 }
 
 export global Do {
