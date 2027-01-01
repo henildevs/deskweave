@@ -41,7 +41,7 @@ xcursor = "=0.3.12"
 # The same as in `winit`, only to load it early.
 xkbcommon-dl = "=0.4.2"
 # For the portal of GNOME and KDE. The service has the same one.
-zbus = { version = "=5.19.2", default-features = false, features = ["tokio"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
@@ -89,4 +89,4 @@ windows = { version = "=0.62.2", features = ["Win32_Graphics_Dwm", "Win32_System
 # With the library of the system, as `winit` chooses it for the whole program. It behaves differently.
 wayland-client = { version = "=0.31.15", features = ["system", "dlopen"] }
 x11rb = { version = "=0.14.0", default-features = false, features = ["xtest"] }
-zbus = { version = "=5.19.2", default-features = false, features = ["bus-impl", "tokio"] }  # a test plays the bus
+zbus = { version = "=5.19.3", default-features = false, features = ["bus-impl", "tokio"] }  # a test plays the bus

@@ -258,10 +258,10 @@ if [[ "$OS" == "Linux" && "$KIND" != "minimal" ]]; then
 fi
 
 if [[ "$KIND" == "window" ]]; then
-  # 9150464 until the app had its own buttons to minimize and to maximize, which made it 31 KB larger.
-  # Measured: 5.52 MB on a Mac, 9.17 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
+  # 9179136 until zbus 5.19.3, which brings 44 KB more of a part that the app never uses.
+  # Measured: 5.52 MB on a Mac, 9.22 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
   # (vendor/i-slint-backend-winit/README.md).
-  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-9179136}" bytes
+  check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-9224192}" bytes
   python3 "$(dirname "$0")/no-search.py" check
   start idle
   wait_for "daemon 'idle'" ready idle
