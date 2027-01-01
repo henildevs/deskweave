@@ -601,7 +601,7 @@ fn page(known: &Known, open: &Open) -> View {
         (Open::Keys, _) => keys(known),
         (Open::Edit(_), Some(device)) => edit(device),
         (Open::Forget(_), Some(device)) => forget(device),
-        (Open::Message(message), Some(device)) => answer(message, device),
+        (Open::Message(message), Some(device)) => answer(known, message, device),
         (_, Some(device)) => {
             // Its name and colour are saved here, so it need not be here itself.
             view.can_edit = !known.away;
@@ -963,7 +963,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
 }
 
 /// A press names the version too, so that it is never meant for another message.
-fn answer(message: &Message, device: &Device) -> Part {
+fn answer(known: &Known, message: &Message, device: &Device) -> Part {
     let on = |what: &str, press| on(&format!("{} {what}", message.version), press);
     let mut part = said(message.title.as_str(), message.text.as_str());
     part.said.from = w::from(&message.app, &device.name).into();
@@ -972,7 +972,8 @@ fn answer(message: &Message, device: &Device) -> Part {
     // any, most take no answer.
     let has_buttons = !message.version.is_empty() && !message.buttons.is_empty();
     let is_away = !device.here && !message.can_reply && has_buttons;
-    if is_away {
+    // While Weave does not answer, nobody knows it. The bar says so.
+    if is_away && !known.away {
         part.said.problem = Problem {
             title: w::DISCONNECTED.into(),
             text: w::WHEN_BACK.into(),

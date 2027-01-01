@@ -1433,6 +1433,15 @@ mod tests {
             }
         }
         assert_eq!(short("Everything is off"), "Everything is off");
+        // Each of these could be mixed up with another one.
+        assert_eq!(short("Not enough room here"), "Not enough room");
+        for (word, title) in [
+            ("disk_full", "Not enough room here"),
+            ("password_field", "macOS kept the keyboard"),
+            ("no_keyboard", "Another app keeps the keyboard"),
+        ] {
+            assert_eq!(why(word).expect(word).0, title);
+        }
     }
 
     /// It gets mixed up with Windows.
@@ -1669,5 +1678,7 @@ mod tests {
             card("desktop_asks"),
             (asks, "Somebody there has to answer.")
         );
+        assert_eq!(card("waiting").0, "One moment");
+        assert_eq!(card("not_here").0, "Does not answer");
     }
 }

@@ -347,14 +347,16 @@ mod tests {
         assert_eq!(desk.tried[0].1["do"], "ask");
         assert_eq!(desk.tried[0].1["id"], "b");
         assert_eq!(desk.tried[0].1["dark"], false);
-        for (stage, line, button) in [
-            ("waits", w::MAY_HAVE_TO, w::CANCEL),
-            ("starts", w::A_MOMENT, w::CANCEL),
-            ("on", "", w::CLOSE),
+        let waits = w::waits_for("laptop");
+        for (stage, title, line, button) in [
+            ("waits", &waits, w::MAY_HAVE_TO, w::CANCEL),
+            ("starts", &waits, w::A_MOMENT, w::CANCEL),
+            ("on", &w::looks_at("laptop"), "", w::CLOSE),
         ] {
             desk.all["screen"] =
                 json!({ "now": { "number": 7, "device": "b", "shows": false, "stage": stage } });
             let said = shown(&desk).right.said;
+            assert_eq!(said.sight.title, title, "{stage}");
             assert_eq!((&*said.sight.text, &*said.sight.press.text), (line, button));
             assert_eq!(
                 said.sight.press.of, "close 7 b",
