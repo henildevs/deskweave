@@ -24,6 +24,7 @@ fn ask_for(
         let chosen = chosen.map(sized);
         in_window(move |desk| match chosen {
             Ok(chosen) => then(desk, chosen),
+            Err(why) if why == chooser::SILENT => desk.say(w::SILENT_DESKTOP.into()),
             Err(_) => desk.say(w::NO_CHOOSER.into()),
         });
     });

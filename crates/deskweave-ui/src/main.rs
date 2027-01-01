@@ -16,6 +16,8 @@ mod dropping;
 mod early;
 mod known;
 mod login_line;
+#[cfg(target_os = "linux")]
+mod looks;
 #[cfg(all(test, target_os = "macos"))]
 mod mac_real;
 #[cfg(all(test, any(target_os = "macos", windows)))]
@@ -308,6 +310,8 @@ fn heard(app: &slint::Weak<App>, event: &WindowEvent) {
 fn open() -> Result<App, slint::PlatformError> {
     deskweave_core::starts();
     daemon::was_replaced(); // the first call remembers which file this is
+    #[cfg(target_os = "linux")]
+    looks::follow();
     let app = window()?;
     let (start, wanted) = channel();
     DESK.set(Some(Desk::new(app.as_weak(), start)));

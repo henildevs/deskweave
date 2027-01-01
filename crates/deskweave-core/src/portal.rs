@@ -2,23 +2,22 @@
 
 //! What each part of the desktop's portal has in common: a request, and what the person or the desktop says to it.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use tokio::time::timeout;
 use zbus::Message;
 use zbus::export::serde::Serialize;
 use zbus::message::Flags;
-use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{DynamicType, OwnedObjectPath, Value};
 
+use crate::bus::reply_to;
+pub use crate::bus::{Options, PATH, PORTAL, Results, call, is_from, response, serial};
 use crate::dbus::{self, BUS_NAME};
 
 /// For each question that needs no answer of the user. The first one may have to start the portal.
 pub const CALL: Duration = Duration::from_secs(10);
 /// So long the desktop's own part of the portal may take to start. If it has not, the portal says why.
 pub const START: Duration = Duration::from_secs(2);
-pub const PORTAL: &str = "org.freedesktop.portal.Desktop";
-pub const PATH: &str = "/org/freedesktop/portal/desktop";
 /// The part of the portal that is the desktop's own.
 pub const GNOME: &str = "org.freedesktop.impl.portal.desktop.gnome";
 pub const KDE: &str = "org.freedesktop.impl.portal.desktop.kde";
@@ -31,9 +30,6 @@ pub const SHIELD_PATH: &str = "/org/gnome/ScreenSaver";
 pub const PORTAL_ENDED: &str = "the portal of the desktop ended";
 pub const BROKEN_OFF: &str = "the desktop has not let it, or broke off its question";
 pub const SILENT: &str = "the desktop does not answer";
-
-pub type Options<'a> = HashMap<&'a str, Value<'a>>;
-pub type Results = HashMap<String, OwnedValue>;
 
 /// Why a request brought nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,26 +56,8 @@ impl From<String> for Refused {
     }
 }
 
-pub fn call(
-    to: &str,
-    path: &str,
-    interface: &str,
-    method: &str,
-    body: &(impl Serialize + DynamicType),
-) -> Message {
-    let build = || {
-        let message = Message::method_call(path, method)?;
-        message.destination(to)?.interface(interface)?.build(body)
-    };
-    build().expect("the names are right, and it is short")
-}
-
 pub fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
-}
-
-pub fn serial(message: &Message) -> u32 {
-    message.primary_header().serial_num().get()
 }
 
 /// Whether the portal has ended, or its part that is the desktop's own if that is watched. Both are started on demand, so
@@ -102,13 +80,6 @@ pub async fn read(bus: &mut dbus::Connection) -> Result<Message, String> {
     }
 }
 
-pub fn is_from(message: &Message, name: &str) -> bool {
-    message
-        .header()
-        .sender()
-        .is_some_and(|s| s.as_str() == name)
-}
-
 /// The reply to a call. If it went to the bus or to one program, nobody else can answer it.
 pub async fn ask(
     bus: &mut dbus::Connection,
@@ -121,32 +92,15 @@ pub async fn ask(
         dbus::send(&bus.to, message).await?;
         loop {
             let reply = read(bus).await?;
-            // The bus itself answers for a program that is gone.
-            let from_it = |to| is_from(&reply, to) || is_from(&reply, BUS_NAME);
-            if to.as_deref().is_some_and(|to| !from_it(to)) {
-                continue;
-            }
-            let header = reply.header();
-            if header.reply_serial().map(std::num::NonZero::get) == Some(serial(message)) {
-                return match header.error_name() {
-                    Some(name) => Err(format!("the desktop refused: {name}")),
-                    None => Ok(reply.clone()),
+            if let Some(said) = reply_to(serial(message), to.as_deref(), &reply) {
+                return match said {
+                    Err(name) => Err(format!("the desktop refused: {name}")),
+                    Ok(()) => Ok(reply),
                 };
             }
         }
     };
     timeout(limit, reply).await.unwrap_or(Err(SILENT.into()))
-}
-
-/// What a request has brought, if this is the answer to it. `Err`: 1 when the user said no, 2 when it ended in another way.
-pub fn response(message: &Message, request: &str) -> Option<Result<Results, u32>> {
-    let header = message.header();
-    let ours = header.path().is_some_and(|p| p.ends_with(request));
-    if !ours || header.member().is_none_or(|m| m != "Response") {
-        return None;
-    }
-    let (code, results) = message.body().deserialize::<(u32, Results)>().ok()?;
-    Some(if code == 0 { Ok(results) } else { Err(code) })
 }
 
 pub fn take<T: TryFrom<Value<'static>>>(results: &mut Results, name: &str) -> Option<T> {

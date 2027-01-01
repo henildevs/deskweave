@@ -101,7 +101,7 @@ RULES = [
     # The real app asks for the permission there.
     (r"crates/deskweave/src/kvm/macos\.rs$", {"lint", "features", "macos-intel", "macos-tests", "app"}),
     (r"crates/deskweave/src/kvm/(x11|wayland)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS),
-    (r"crates/deskweave-core/src/(dbus|portal)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS | {"gnome-newest"}),
+    (r"crates/deskweave-core/src/(bus|dbus|dbus_thread|portal)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests"} - WINDOWS | {"gnome-newest"}),
     (r"crates/deskweave/src/(clipboard/(x11|wayland)|notify/linux|icon)\.rs$", SERVICE - {"macos-intel", "mac-image", "macos-tests", "gnome"} - WINDOWS),
     (r"crates/deskweave-media/src/capture/x11\.rs$", {"lint", "app", "linux-tests", "minimal", "x11-lockers"}),  # `app` films with it
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "minimal", "x11-lockers"}),
@@ -246,6 +246,8 @@ def self_test():
         "crates/deskweave/tests/mac_icon.rs": {"lint", "features", "macos-tests"}, "crates/deskweave/tests/common/mac_bar.rs": {"lint", "features", "macos-tests"},
         "crates/deskweave/src/icon.rs": on_linux | {"app"}, "crates/deskweave-core/src/dbus.rs": on_linux | {"app", "gnome", "gnome-newest"},
         "crates/deskweave-core/src/portal.rs": on_linux | {"app", "gnome", "gnome-newest"},
+        "crates/deskweave-core/src/bus.rs": on_linux | {"app", "gnome", "gnome-newest"},
+        "crates/deskweave-core/src/dbus_thread.rs": on_linux | {"app", "gnome", "gnome-newest"},
         "crates/deskweave-media/src/capture.rs": {"lint", "app", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
         "crates/deskweave-media/src/capture/memory.rs": {"lint", "app", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"},
         "crates/deskweave-media/examples/capture.rs": {"lint", "linux-tests", "gnome", "gnome-newest"},
