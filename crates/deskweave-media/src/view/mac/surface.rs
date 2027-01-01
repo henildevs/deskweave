@@ -196,6 +196,10 @@ impl Surface {
         Some((self.layer.frame(), self.size, all))
     }
 
+    pub fn has_others(&self) -> bool {
+        self.buffers.len() > 1
+    }
+
     /// macOS begins or ends to read some of them.
     pub fn is_read(&self, mut toss: impl FnMut() -> bool) {
         for Buffer { memory, .. } in self.buffers.iter().filter(|_| toss()) {

@@ -309,6 +309,12 @@ impl Dots {
         self.below.stands() == other.below.stands() && self.above.stands() == other.above.stands()
     }
 
+    /// Nothing but what is seen is left.
+    pub fn rests(&mut self) {
+        self.rest();
+        assert!(!self.below.has_others() && !self.above.has_others());
+    }
+
     pub fn is_read(&self, toss: &mut dyn FnMut() -> bool) {
         self.below.is_read(&mut *toss);
         self.above.is_read(toss);

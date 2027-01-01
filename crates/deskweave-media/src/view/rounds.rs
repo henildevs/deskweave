@@ -156,6 +156,9 @@ impl Front {
             mac.draws(&app.face, &app.scene, what, new);
             assert!(mac.is_like(&anew), "an old dot on the Mac");
             mac.is_read(&mut || dice.below(3) == 0);
+            if dice.below(20) == 0 {
+                mac.rests();
+            }
         }
         let is_lost = std::mem::take(&mut self.loses) && !show_all;
         for area in shown.into_iter().filter(|_| !is_lost) {
