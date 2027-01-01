@@ -781,7 +781,8 @@ impl Desk {
     fn loading(&mut self) {
         let is_loading = answers::transfer(&self.all).is_some();
         if is_loading && self.loads.is_none() {
-            later(SHOWS, |_| ());
+            // A little later, or it could be too early by a hair.
+            later(SHOWS + Duration::from_millis(10), |_| ());
             self.ask_calm();
         }
         self.loads = is_loading.then(|| self.loads.unwrap_or_else(Instant::now));

@@ -272,7 +272,7 @@ mod tests {
         assert!(!is_shown(), "it can be over in a moment");
         // Nothing more is heard of it, and still it is drawn.
         let before = ask(|desk| desk.draws);
-        i_slint_backend_testing::mock_elapsed_time(SHOWS);
+        i_slint_backend_testing::mock_elapsed_time(SHOWS * 2);
         assert_eq!(ask(|desk| desk.draws), before + 1);
         with(|desk| desk.loads = desk.loads.map(|since| since - SHOWS));
         assert!(is_shown());
