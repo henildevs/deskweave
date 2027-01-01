@@ -8,6 +8,7 @@ pub mod frame;
 #[path = "../../../vendor/i-slint-backend-winit/renderer/layer.rs"]
 mod layer;
 pub mod letters;
+pub mod loads;
 mod loom;
 #[cfg(test)]
 #[path = "../../deskweave-core/src/name_test.rs"]
@@ -238,7 +239,14 @@ pub fn show(app: &App, mut view: state::View) {
     drag.set_over(view.drag.is_some());
     drag.set_other(view.drag.unwrap_or_default().into());
     let now = app.global::<Now>();
-    now.set_part(view.sent);
+    // Never two that move.
+    let works = |l: &Line| matches!(l.state, Switch::Working | Switch::Stopping);
+    let alone = view.page != Page::Pair && !view.right.lines.iter().any(works);
+    // A page takes the place of the map in a narrow window (`narrow` in app.slint).
+    let window = app.window();
+    let is_narrow = window.size().width as f32 <= 740.0 * window.scale_factor();
+    let is_seen = view.page == Page::Map || !is_narrow;
+    loads::go(app, view.sent, alone && is_seen);
     now.set_left(view.remains.into());
     let marks = std::mem::take(&mut view.scene.marks);
     now.set_marks(filled(now.get_marks(), marks));

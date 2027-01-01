@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Files on their way: on the screen where they arrive its own picture comes back from the left.
+import { Now } from "tokens.slint";
+
+export component Loads inherits Rectangle {
+    // On whole pixels of the screen, or there would be a line of light between the two.
+    property <length> edge: Math.round(root.width * Now.part / 1phx) * 1phx;
+    // What is still dark, in two pieces: a step draws only the narrow one again.
+    property <length> block: Math.min(root.width, (Math.floor(edge / 16px) + 1) * 16px);
+    strip := Rectangle { x: root.edge; width: root.block - root.edge; background: #14181cc0; }
+    Rectangle { x: root.block; width: root.width - root.block; background: #14181cc0; }
+}

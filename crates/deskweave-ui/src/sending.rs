@@ -258,6 +258,38 @@ mod tests {
     }
 
     #[test]
+    fn files_that_take_a_moment_are_shown() {
+        on_the_clock(beside());
+        let hear = |id: u64, state: &str| {
+            let it = json!({ "id": id, "direction": "out", "device": "b", "kind": "file",
+                "files": 1, "filesDone": 0, "state": state, "name": "a" });
+            with(|desk| desk.hears("files", json!({ "transfers": [it] })));
+        };
+        let is_shown = || {
+            let view = view(&ask(Desk::known), &Open::Map);
+            !view.devices[0].sign.is_empty()
+        };
+        hear(1, "running");
+        assert!(!is_shown(), "it can be over in a moment");
+        // Nothing more is heard of it, and still it is drawn.
+        let before = ask(|desk| desk.draws);
+        assert_eq!(ask(|desk| desk.calm_asked), 0, "not yet");
+        i_slint_backend_testing::mock_elapsed_time(SHOWS * 2);
+        assert_eq!(ask(|desk| desk.draws), before + 1);
+        assert_eq!(ask(|desk| desk.calm_asked), 1, "whether it may move");
+        with(|desk| desk.loads = desk.loads.map(|since| since - SHOWS));
+        assert!(is_shown());
+        hear(2, "running");
+        assert!(is_shown(), "the next one follows at once");
+        hear(2, "done");
+        hear(3, "running");
+        assert!(!is_shown(), "a new one");
+        hear(3, "done");
+        i_slint_backend_testing::mock_elapsed_time(SHOWS * 2);
+        assert_eq!(ask(|desk| desk.calm_asked), 1, "nothing was shown");
+    }
+
+    #[test]
     fn the_map_says_what_has_just_come() {
         let mut desk = beside();
         desk.open = Open::Map;
@@ -269,11 +301,14 @@ mod tests {
         };
         let hear = |all: &[&Value]| {
             let files = json!({ "transfers": all });
-            with(|desk| desk.hears("files", files));
+            with(|desk| {
+                desk.hears("files", files);
+                desk.loads = desk.loads.map(|since| since - SHOWS);
+            });
             let view = view(&ask(Desk::known), &Open::Map);
             let mut all = view.devices.iter().chain(&view.shelf);
             let it = all.find(|d| d.id == "b").expect("shown");
-            (it.moving, it.line.to_string())
+            (it.sign == "send", it.line.to_string())
         };
         let says = |text: &str| (false, text.to_owned());
         let old = file(1, "done", 9, false);
