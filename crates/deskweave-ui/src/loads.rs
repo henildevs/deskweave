@@ -25,11 +25,8 @@ thread_local! {
 }
 
 fn draw(app: &App, part: f32, steps: f32) {
-    let now = app.global::<Now>();
-    let part = (part * steps).floor() / steps;
-    if now.get_part() != part {
-        now.set_part(part);
-    }
+    // The same once more draws nothing.
+    app.global::<Now>().set_part((part * steps).floor() / steps);
 }
 
 /// `part`: so much is there. `alone`: nothing else in the app moves.
@@ -79,10 +76,12 @@ fn step(app: &App) -> bool {
     let Some((to, at)) = AT.get() else {
         return false;
     };
-    let next = at + (to - at) * FOLLOWS;
-    let is_near = to - next < 0.5 / STEPS;
-    AT.set(Some((to, if is_near { to } else { next })));
-    draw(app, if is_near { to } else { next }, STEPS);
+    let mut next = at + (to - at) * FOLLOWS;
+    if to - next < 0.5 / STEPS {
+        next = to;
+    }
+    AT.set(Some((to, next)));
+    draw(app, next, STEPS);
     is_behind()
 }
 
