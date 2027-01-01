@@ -257,6 +257,33 @@ mod tests {
     }
 
     #[test]
+    fn files_that_take_a_moment_are_shown() {
+        on_the_clock(beside());
+        let hear = |id: u64, state: &str| {
+            let it = json!({ "id": id, "direction": "out", "device": "b", "kind": "file",
+                "files": 1, "filesDone": 0, "state": state, "name": "a" });
+            with(|desk| desk.hears("files", json!({ "transfers": [it] })));
+        };
+        let is_shown = || {
+            let view = view(&ask(Desk::known), &Open::Map);
+            !view.devices[0].sign.is_empty()
+        };
+        hear(1, "running");
+        assert!(!is_shown(), "it can be over in a moment");
+        // Nothing more is heard of it, and still it is drawn.
+        let before = ask(|desk| desk.draws);
+        i_slint_backend_testing::mock_elapsed_time(SHOWS);
+        assert_eq!(ask(|desk| desk.draws), before + 1);
+        with(|desk| desk.loads = desk.loads.map(|since| since - SHOWS));
+        assert!(is_shown());
+        hear(2, "waiting");
+        assert!(is_shown(), "the next one follows at once");
+        hear(2, "done");
+        hear(3, "running");
+        assert!(!is_shown(), "a new one");
+    }
+
+    #[test]
     fn the_map_says_what_has_just_come() {
         let mut desk = beside();
         desk.open = Open::Map;
