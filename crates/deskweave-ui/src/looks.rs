@@ -168,7 +168,7 @@ fn number(value: &Value<'_>) -> Option<i32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -179,7 +179,7 @@ mod tests {
 
     use super::*;
 
-    struct Bus(Child, String, PathBuf);
+    pub struct Bus(Child, String, PathBuf);
 
     impl Drop for Bus {
         fn drop(&mut self) {
@@ -191,7 +191,7 @@ mod tests {
 
     /// A bus that no other program knows. It has no folder with services: `--session` always has the one of the system, and
     /// would start the real portal of this computer.
-    fn bus() -> Bus {
+    pub fn bus() -> Bus {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let folder = format!("deskweave-looks-{}-{count}", std::process::id());
@@ -218,8 +218,16 @@ mod tests {
     }
 
     impl Bus {
+        pub fn path(&self) -> PathBuf {
+            self.2.join("bus")
+        }
+
+        pub fn address(&self) -> &str {
+            &self.1
+        }
+
         fn follows(&self) -> Receiver<Heard> {
-            let (path, (tell, hear)) = (self.2.join("bus"), channel());
+            let (path, (tell, hear)) = (self.path(), channel());
             std::thread::spawn(move || {
                 let _ = listen(&path, |heard| drop(tell.send(heard)));
             });
@@ -352,7 +360,13 @@ mod tests {
         // Everybody can see who is on the bus.
         let names = zbus::block_on(zbus::fdo::DBusProxy::new(&stranger)).expect("the bus");
         let names = zbus::block_on(names.list_names()).expect("names");
+        let me = stranger.unique_name().expect("a name").as_str();
         for name in names.iter().filter(|name| name.starts_with(':')) {
+            // It says that it is the portal now.
+            let (path, member) = ("/org/freedesktop/DBus", "NameOwnerChanged");
+            let (to, says) = (Some(name.as_str()), (PORTAL, "", me));
+            let told = stranger.emit_signal(to, path, BUS_NAME, member, &says);
+            zbus::block_on(told).expect("told");
             change(&stranger, Some(name.as_str()), 99);
         }
         for number in 0..5000 {

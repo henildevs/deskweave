@@ -39,7 +39,7 @@ pub(crate) const START: usize = 16;
 /// input of a portal would end.
 pub(crate) const LONGEST: usize = 1024 * 1024;
 /// The bus allows no longer one.
-pub(crate) const LONGEST_OF_ALL: usize = 128 * 1024 * 1024;
+pub const LONGEST_OF_ALL: usize = 128 * 1024 * 1024;
 /// A desktop sends one, for the input. A message with more is thrown away, too.
 pub(crate) const MOST_HANDLES: usize = 16;
 /// The most that is read at once.
@@ -308,8 +308,12 @@ pub fn response(message: &Message, request: &str) -> Option<Result<Results, u32>
     if !ours || header.member().is_none_or(|m| m != "Response") {
         return None;
     }
-    let (code, results) = message.body().deserialize::<(u32, Results)>().ok()?;
-    Some(if code == 0 { Ok(results) } else { Err(code) })
+    Some(match message.body().deserialize::<(u32, Results)>() {
+        Ok((0, results)) => Ok(results),
+        Ok((code, _)) => Err(code),
+        // It is over, whatever it was.
+        Err(_) => Err(2),
+    })
 }
 
 #[cfg(test)]

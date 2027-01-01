@@ -32,7 +32,7 @@ i-slint-backend-winit = { version = "=1.19.1", default-features = false }
 # For files that are dropped on the window. winit has both anyway, and uses them for everything but this.
 wayland-client = "=0.31.15"
 x11rb = { version = "=0.13.2", default-features = false }
-# Only its messages. Its connections would be 400 KB of the app and two threads. It wants one of the two features.
+# Only its messages. Its connections would be 641 KB of the app and two threads. It wants one of the two features.
 zbus = { version = "=5.19.3", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

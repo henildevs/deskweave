@@ -182,8 +182,8 @@ crates/deskweave-ui/
 - Dependencies at the start (today's stand in `crates/deskweave-ui/Cargo.toml`): `deskweave-core`;
   `serde_json` as in the workspace; `slint = "=1.19.1"` and `slint-build = "=1.19.1"`,
   `default-features = false`, features `std`, `compat-1-2`, `backend-winit-x11`, `backend-winit-wayland`,
-  `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.3"`, `default-features = false`, `async-io`
-  (06c, for the file chooser; Slint brings the same one along but does not hand it on); on macOS `objc2`,
+  `renderer-software`, `software-renderer-path`; on Linux `zbus = "=5.19.3"`, `default-features = false`, `tokio`
+  (only for its messages, see the next point); on macOS `objc2`,
   `objc2-foundation` and `objc2-app-kit` in the versions that `crates/deskweave` has, `=0.6.5` and `=0.3.2`, for
   `NSOpenPanel` and `NSWorkspace`. For tests `i-slint-backend-testing` with `renderer-software` and `i-slint-core`,
   both `=1.19.1`. No tokio.

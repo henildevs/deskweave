@@ -3,7 +3,7 @@
 //! hears what was chosen, which is nothing if somebody closed it. And showing a file in its folder.
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use deskweave_core::{
@@ -14,8 +14,10 @@ use deskweave_core::{
 #[cfg(windows)]
 pub use crate::windows_shell::{choose, reveal};
 
-/// An error: this desktop has no such dialog.
+/// An error: this desktop has no such dialog, or it is [`SILENT`].
 pub type Chosen = Result<Vec<PathBuf>, String>;
+/// It has one, but nothing came back, or its portal ended.
+pub const SILENT: &str = "the desktop does not answer";
 
 #[cfg(target_os = "linux")]
 pub fn choose(title: &'static str, folder: bool, then: impl FnOnce(Chosen) + Send + 'static) {
@@ -71,19 +73,27 @@ pub fn is_there(path: &std::path::Path, inside: bool) -> bool {
     if inside { path.is_dir() } else { path.exists() }
 }
 
-/// The names of 100,000 files have room in it, and each connection is there for one dialog only.
-#[cfg(target_os = "linux")]
-const LONGEST_CHOICE: usize = 32 * 1024 * 1024;
-
 /// Asks `org.freedesktop.portal.*` and waits for what the user does. Inside: what it brought, or 1 if somebody closed it.
 #[cfg(target_os = "linux")]
 fn portal(
     interface: &str,
     method: &str,
     what: zbus::zvariant::Value<'_>,
+    options: bus::Options<'_>,
+) -> Result<Result<bus::Results, u32>, String> {
+    let bus = Connection::with(&bus::bus_path()?, bus::LONGEST_OF_ALL)?;
+    portal_of(bus, CALL, (interface, method), what, options)
+}
+
+/// `limit`: for the portal to take the question, not for the person.
+#[cfg(target_os = "linux")]
+fn portal_of(
+    mut bus: Connection,
+    limit: Duration,
+    (interface, method): (&str, &str),
+    what: zbus::zvariant::Value<'_>,
     mut options: bus::Options<'_>,
 ) -> Result<Result<bus::Results, u32>, String> {
-    let mut bus = Connection::with(&bus::bus_path()?, LONGEST_CHOICE)?;
     bus.watch_name(bus::PORTAL)?;
     let portal = bus.start(bus::PORTAL)?;
     // The answer is a signal of an object that has our name on the bus. Whoever asks first and
@@ -104,7 +114,7 @@ fn portal(
     let interface = format!("org.freedesktop.portal.{interface}");
     let call = bus::call(&portal, bus::PATH, &interface, method, &body);
     bus.send(&call)?;
-    let mut end = Some(Instant::now() + CALL);
+    let mut end = Some(Instant::now() + limit);
     loop {
         let message = bus.next(end)?;
         if let Some(said) = bus::reply_to(bus::serial(&call), Some(&portal), &message) {
@@ -112,7 +122,7 @@ fn portal(
             // The person may take as long as they want.
             end = None;
         } else if bus::new_owner(&message, bus::PORTAL).is_some() {
-            return Err("the portal of the desktop ended".to_owned());
+            return Err(SILENT.to_owned());
         // Any program can send us such a signal, and the rule does not stop it: a file of its choice.
         } else if bus::is_from(&message, &portal)
             && let Some(answer) = bus::response(&message, &request)
@@ -313,6 +323,73 @@ mod tests {
         ] {
             assert_eq!(path(bad), None, "{bad}");
         }
+    }
+
+    /// A portal where the title says what happens to the question.
+    struct Portal;
+
+    #[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
+    impl Portal {
+        async fn open_file(
+            &self,
+            _parent: String,
+            title: String,
+            _options: bus::Results,
+            #[zbus(header)] call: zbus::message::Header<'_>,
+            #[zbus(connection)] bus: &zbus::Connection,
+        ) -> zbus::zvariant::OwnedObjectPath {
+            let sender = call.sender().expect("a name").trim_start_matches(':');
+            let request = format!(
+                "{}/request/{}/deskweave",
+                bus::PATH,
+                sender.replace('.', "_")
+            );
+            let (of, bus) = (request.clone(), bus.clone());
+            match &*title {
+                "takes long" => drop(std::thread::spawn(move || {
+                    std::thread::sleep(3 * LIMIT);
+                    let interface = "org.freedesktop.portal.Request";
+                    let what = (
+                        0u32,
+                        bus::Options::from([("uris", vec!["file:///a"].into())]),
+                    );
+                    let told = bus.emit_signal(None::<&str>, &*of, interface, "Response", &what);
+                    zbus::block_on(told).expect("told");
+                })),
+                "ends" => drop(std::thread::spawn(move || {
+                    std::thread::sleep(3 * LIMIT);
+                    zbus::block_on(bus.release_name(bus::PORTAL)).expect("released");
+                })),
+                _ => std::future::pending().await,
+            }
+            request.try_into().expect("a path")
+        }
+    }
+
+    const LIMIT: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_person_has_all_the_time_and_a_portal_has_not() {
+        let bus = crate::looks::tests::bus();
+        let portal = zbus::connection::Builder::address(bus.address()).expect("an address");
+        let portal = portal.name(bus::PORTAL).expect("a name");
+        let portal = portal.serve_at(bus::PATH, Portal).expect("a path");
+        let _portal = zbus::block_on(portal.build()).expect("a portal");
+        let asks = |title: &'static str| {
+            let (path, (tell, hear)) = (bus.path(), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                let what = ("FileChooser", "OpenFile");
+                let said = Connection::with(&path, bus::LONGEST_OF_ALL).map_err(str::to_owned);
+                let said = said.and_then(|ours| {
+                    portal_of(ours, LIMIT, what, title.into(), bus::Options::new())
+                });
+                tell.send(said.map(|said| said.map(|all| all.contains_key("uris"))))
+            });
+            hear.recv_timeout(20 * LIMIT).expect("it waits for ever")
+        };
+        assert_eq!(asks("does not take it"), Err(SILENT.into()));
+        assert_eq!(asks("takes long"), Ok(Ok(true)));
+        assert_eq!(asks("ends"), Err(SILENT.into()));
     }
 
     /// The desktop is not asked here: it would show what it gets.
