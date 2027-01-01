@@ -567,6 +567,21 @@ impl Desk {
         }
     }
 
+    fn come_forward(&mut self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        // A desktop can ignore what the button asked for. Then it is there all the time.
+        self.minimized = false;
+        app.window().set_minimized(false);
+        app.window().with_winit_window(|window| {
+            window.focus_window();
+            // Wayland lets no program do that itself.
+            window.request_user_attention(Some(UserAttentionType::Informational));
+        });
+        self.rest();
+    }
+
     fn hear(&mut self, news: News) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -589,17 +604,12 @@ impl Desk {
                 });
                 return;
             }
-            News::Front => {
-                // A desktop can ignore what the button asked for. Then it is there all the time.
-                self.minimized = false;
-                app.window().set_minimized(false);
-                app.window().with_winit_window(|window| {
-                    window.focus_window();
-                    // Wayland lets no program do that itself.
-                    window.request_user_attention(Some(UserAttentionType::Informational));
-                });
-                self.rest();
+            #[cfg(windows)]
+            News::Front if windows_shell::comes_back(&app) => {
+                let forward = || with(|desk| desk.come_forward());
+                slint::Timer::single_shot(Duration::from_millis(50), forward);
             }
+            News::Front => self.come_forward(),
             News::Away(Away::Stopped) if self.away == Some(Away::Ending) => return quit(),
             // Its last changes. They must not look as if it went on.
             News::Answers(_) if self.away == Some(Away::Ending) => {}

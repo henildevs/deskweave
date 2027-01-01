@@ -24,9 +24,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetClientRect, GetShellWindow, GetWindowRect, GetWindowTextW,
     HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDOK, IsIconic, IsZoomed, MINMAXINFO, PostMessageW,
-    SPI_GETWORKAREA, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos,
-    SetDlgItemTextW, SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
-    WM_GETMINMAXINFO, WM_NCHITTEST, WindowFromPoint,
+    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SPI_GETWORKAREA, SPIF_UPDATEINIFILE,
+    SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos, SetDlgItemTextW,
+    SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETMINMAXINFO,
+    WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
 };
 use windows::core::{HSTRING, w as wide};
 
@@ -582,6 +583,119 @@ fn placed() {
     });
 }
 
+/// The scale changes while the app is as large as the screen, and while it is put away. Then winit tells no size, or one
+/// of the small thing that Windows keeps of it.
+#[test]
+#[ignore = "started by a_window_on_windows"]
+fn scaled() {
+    // SAFETY: Nothing has asked Windows for a size yet.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    set_screen(1920, 1080, 0);
+    window_that(|| {
+        until("the daemon runs", runs);
+        let window = HWND(handle() as _);
+        let does = |what: u32| {
+            // SAFETY: The window lives, and the message has only a number.
+            unsafe {
+                PostMessageW(
+                    Some(window),
+                    WM_SYSCOMMAND,
+                    WPARAM(what as usize),
+                    LPARAM(0),
+                )
+            }
+            .expect("asked");
+        };
+        // As the taskbar does it, and as a second start of the app does.
+        let home = std::env::current_exe().expect("a path");
+        let home = home.parent().expect("a folder");
+        let starts = || ends_well(self::window(home, "by_hand::second"), "a second start");
+        let ways: [(&str, &dyn Fn()); 2] = [("back", &|| does(SC_RESTORE)), ("started", &starts)];
+
+        let put_away = || {
+            does(SC_MINIMIZE);
+            // SAFETY: The window lives.
+            at_last("put away", || {
+                unsafe { IsIconic(window) }.as_bool().then_some(())
+            });
+        };
+
+        for (way, comes_back) in ways {
+            for step in [1, 0] {
+                put_away();
+                set_screen(1920, 1080, step);
+                comes_back();
+                is_whole(way, step, [1060, 672].map(|n| n * (4 + step) / 4));
+            }
+        }
+        does(SC_MAXIMIZE);
+        for step in [1, 0] {
+            let free = set_screen(1920, 1080, step);
+            is_whole("large", step, [free.right, free.bottom]);
+        }
+        for (step, (way, comes_back)) in [1, 0].into_iter().zip(ways) {
+            put_away();
+            let free = set_screen(1920, 1080, step);
+            comes_back();
+            is_whole(way, step, [free.right, free.bottom]);
+        }
+        // Not how large it is after that: Windows keeps that size, and can miss a change of the scale while it is busy.
+
+        // Even if nothing tells Slint the new size, it must not draw more than there is room for.
+        look(|d| {
+            let app = d.app.upgrade().expect("a window");
+            let scale_factor = 2.0;
+            let scale = slint::platform::WindowEvent::ScaleFactorChanged { scale_factor };
+            app.window().dispatch_event(scale);
+            app.window().request_redraw();
+        });
+        sleep(Duration::from_millis(500)); // until it is drawn again
+        assert!(look(is_filled));
+    });
+}
+
+/// It gets this size in pixels, and keeps it, and its picture fills it.
+fn is_whole(way: &str, step: i32, size: [i32; 2]) {
+    let what = format!("{way}, {step}: {size:?}");
+    let is_so = move || {
+        look(move |d| {
+            let app = d.app.upgrade().expect("a window");
+            let window = app.window();
+            let (now, scale) = (window.size(), window.scale_factor());
+            let near = |is: u32, wanted: i32| (is as i32 - wanted).abs() <= 2;
+            scale == (4 + step) as f32 / 4.0
+                && near(now.width, size[0])
+                && near(now.height, size[1])
+                && is_filled(d)
+        })
+    };
+    let says = || {
+        format!(
+            "{what}, not {:?}, {:?}",
+            rect(),
+            look(|d| {
+                let app = d.app.upgrade().expect("a window");
+                (app.window().size(), app.window().scale_factor())
+            })
+        )
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !is_so() {
+        assert!(Instant::now() < end, "{}", says());
+        sleep(Duration::from_millis(50));
+    }
+    // Older sizes can still come.
+    sleep(Duration::from_millis(500));
+    assert!(is_so(), "{}", says());
+}
+
+/// What Slint does not draw stays clear. And it takes no picture that is larger than the app.
+fn is_filled(d: &Desk) -> bool {
+    let app = d.app.upgrade().expect("a window");
+    let picture = app.window().take_snapshot().expect("a picture");
+    picture.as_slice().last().is_some_and(|dot| dot.a == 255)
+}
+
 /// What is seen of the window.
 fn rect() -> RECT {
     let (window, mut rect, mut at) = (HWND(handle() as _), RECT::default(), POINT::default());
@@ -695,6 +809,12 @@ fn a_window_on_windows() {
             }
             ends_well(window.spawn().expect("a window"), screens);
         }
+    }
+
+    if std::env::var_os("CI").is_some() {
+        let mut window = window_for(&home.join("window.exe"), "windows_real::scaled");
+        both.of(home, &mut window);
+        ends_well(window.spawn().expect("a window"), "scaled");
     }
 
     // Its daemon lives on, and has written its log.

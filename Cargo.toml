@@ -80,4 +80,4 @@ i-slint-renderer-software.opt-level = 2
 [patch.crates-io]
 icu_segmenter_data = { git = "https://github.com/withweave/weave", rev = "f153d52ea6b26c847a3c6b4b19b730900a198bc2" }
 # Without what reads PNG, JPEG and SVG files, about 950 KB. See vendor/i-slint-backend-winit/README.md.
-i-slint-backend-winit = { git = "https://github.com/withweave/weave", rev = "fc4965a74655f989a51a86480742b5e86fdd42a2" }
+i-slint-backend-winit = { git = "https://github.com/withweave/weave", rev = "676711f7fbb64dfb1419dd9f39408d5cbeca8365" }
