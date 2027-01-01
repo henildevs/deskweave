@@ -608,8 +608,8 @@ impl Windows {
         (shown.map_or(1, |at| at as u8 + 1), self.screens.len() as u8)
     }
 
-    /// Shows this one from now on, or the next one that can be shown. If there is none, the old one begins anew. `false`: it
-    /// just stays.
+    /// Shows this one from now on, or the next one that can be shown. If there is none, the old one begins anew, or
+    /// another one if that is gone by then. `false`: it just stays.
     pub fn choose(&mut self, number: u8) -> Result<bool, End> {
         let (first, all) = (usize::from(number).wrapping_sub(1), self.screens.len());
         if first >= all {
@@ -632,7 +632,10 @@ impl Windows {
             }
         }
         if is_over {
-            self.start_again(None)?;
+            // While a display is pulled out Windows finds none for a moment. Then the old one never comes back, another one does.
+            let others = (0..all).map(|at| self.screens[(first + at) % all]);
+            let ones: Vec<_> = [self.display].into_iter().chain(others).collect();
+            self.start_one_of(&ones, None)?;
         }
         Ok(is_over)
     }
@@ -822,11 +825,16 @@ impl Windows {
     }
 
     fn start_again(&mut self, size: Option<SizeInt32>) -> Result<(), End> {
+        self.start_one_of(&[self.display], size)
+    }
+
+    /// The first of them that is there.
+    fn start_one_of(&mut self, ones: &[Display], size: Option<SizeInt32>) -> Result<(), End> {
         self.stop();
         let mut end = End::Gone;
         for pause in LOOK_AGAIN {
             sleep(pause);
-            let Some(display) = self.display.again() else {
+            let Some(display) = ones.iter().find_map(|one| one.again()) else {
                 end = End::Gone;
                 continue;
             };

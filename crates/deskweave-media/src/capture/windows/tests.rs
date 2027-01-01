@@ -1297,12 +1297,13 @@ fn another_screen_is_shown() {
         assert!(screen.film.bell.as_ref().is_none_or(Bell::is_there));
         Both::new().until_exact(&mut screen, "another screen");
     }
-    // It cannot be shown. So the old one has to begin anew, and that one is gone.
+    // It cannot be shown. So the old one has to begin anew, and that one is gone: only the one that cannot be shown is there.
     screen.display = one;
     FAILS.store(true, SeqCst);
     let end = screen.choose(2);
     FAILS.store(false, SeqCst);
-    assert!(matches!(end, Err(End::Gone)), "{end:?}");
+    assert!(matches!(end, Err(End::Broken(_))), "{end:?}");
+    assert!(matches!(screen.start_again(None), Err(End::Gone)));
 }
 
 /// The next film does not begin.

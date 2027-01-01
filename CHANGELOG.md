@@ -97,7 +97,9 @@
 - Looking at another computer from a Mac takes far less of the processor, most of all while only the mouse moves.
 - While you scroll on a computer with a large display, its picture is ready sooner, and that computer works less for it.
 - On Windows 10, and on Windows 11 before 24H2, a computer works far less while somebody looks at a screen that is connected to
-  another graphics card than the main one, or that is turned.
+  another graphics card than the main one.
+- When a screen is unplugged on Windows just as you go to another one, you see one that is still there.
+  Before, the picture could end.
 
 **Smaller**
 
