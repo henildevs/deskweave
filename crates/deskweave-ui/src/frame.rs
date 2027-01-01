@@ -13,6 +13,7 @@ pub const THREE: Shape = Shape {
     icon: 24.0,
     thick: 1.4,
     corner: false,
+    drawn: false,
     minimizes: true,
     maximizes: true,
 };
@@ -21,7 +22,7 @@ pub const TWO: Shape = Shape {
     minimizes: false,
     ..THREE
 };
-/// Where Windows does not draw them into our line.
+/// On Windows 10, which cannot draw them into our line.
 pub const WINDOWS: Shape = Shape {
     line: 48.0,
     wide: 46.0,
@@ -30,6 +31,12 @@ pub const WINDOWS: Shape = Shape {
     thick: 1.0,
     corner: true,
     ..THREE
+};
+/// Windows 11 draws them there itself. Our line only leaves them their room, which is about 146 wide.
+pub const WINDOWS_ITSELF: Shape = Shape {
+    wide: 49.0,
+    drawn: true,
+    ..WINDOWS
 };
 
 /// Call it before the app is shown. Without it there is only the button for closing.

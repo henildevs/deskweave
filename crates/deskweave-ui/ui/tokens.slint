@@ -181,6 +181,8 @@ export struct Shape {
     icon: length, thick: float,
     // They stand in the corner of the app, as on Windows.
     corner: bool,
+    // The system draws them, and hears what is pressed there.
+    drawn: bool,
     // What does nothing on this desktop is left out.
     minimizes: bool, maximizes: bool,
 }

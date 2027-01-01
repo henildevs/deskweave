@@ -137,7 +137,10 @@ fn is_seen(id: &str) {
             let _ = slint::invoke_from_event_loop(|| {
                 let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
                 let close = slint::platform::WindowEvent::CloseRequested;
-                app.expect("a window").window().dispatch_event(close);
+                let app = app.expect("a window");
+                // Twice at once: the second one comes before anybody has read the question.
+                app.window().dispatch_event(close.clone());
+                app.window().dispatch_event(close);
             });
         }
         until(how, |d| {

@@ -7,9 +7,10 @@ use crate::one_real::*;
 use std::fs;
 use std::process::{Child, Command};
 use std::thread::sleep;
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CDS_TYPE, ChangeDisplaySettingsW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_PELSHEIGHT, DM_PELSWIDTH,
+    CDS_TYPE, ChangeDisplaySettingsW, ClientToScreen, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
+    DM_PELSHEIGHT, DM_PELSWIDTH,
 };
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
@@ -21,10 +22,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     mouse_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowRect, GetWindowTextW, IDOK, IsIconic, IsZoomed,
-    MINMAXINFO, PostMessageW, SPI_GETWORKAREA, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION,
-    SendMessageW, SetCursorPos, SetDlgItemTextW, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
-    WM_GETMINMAXINFO,
+    FindWindowExW, FindWindowW, GetClientRect, GetShellWindow, GetWindowRect, GetWindowTextW,
+    HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDOK, IsIconic, IsZoomed, MINMAXINFO, PostMessageW,
+    SPI_GETWORKAREA, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos,
+    SetDlgItemTextW, SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
+    WM_GETMINMAXINFO, WM_NCHITTEST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w as wide};
 
@@ -137,10 +139,10 @@ fn the_hand() {
             drag::Hand::Up => None,
         }
     };
-    let at = look(|d| d.app.upgrade().expect("a window").window().position());
+    let at = rect();
     // SAFETY: Only numbers go in.
     unsafe {
-        SetCursorPos(at.x + 200, at.y + 100).expect("it moves");
+        SetCursorPos(at.left + 200, at.top + 100).expect("it moves");
         assert_eq!(look(hand), None);
         mouse_event(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0);
     }
@@ -164,26 +166,29 @@ fn is_10() -> bool {
     build.expect(&version) < 22_000
 }
 
-/// Our three buttons: Windows 10 has them, and Windows 11 only here.
+/// Ours on Windows 10, and on Windows 11 those that Windows draws. Both do the same in the same places.
 fn the_buttons_of_the_app() {
-    let has_three = look(|d| {
+    let shape = look(|d| {
         let app = d.app.upgrade().expect("a window");
-        let has = app.global::<deskweave_ui::Frame>().get_shape().maximizes;
-        frame::put(&app, frame::WINDOWS);
-        has
+        app.global::<deskweave_ui::Frame>().get_shape()
     });
-    assert_eq!(has_three, is_10());
+    let expected = if is_10() {
+        frame::WINDOWS
+    } else {
+        frame::WINDOWS_ITSELF
+    };
+    assert_eq!(shape, expected);
 
     let scale = look(|d| d.app.upgrade().expect("a window").window().scale_factor());
     // From the right end of the line, or from its left one.
-    let point = |x: f32, y: f32| {
-        let r = rect();
+    let go = |r: RECT, x: f32, y: f32| {
         let from = if x < 0.0 { r.right } else { r.left };
         let at = (from + (x * scale) as i32, r.top + (y * scale) as i32);
         // SAFETY: Only numbers go in.
         unsafe { SetCursorPos(at.0, at.1) }.expect("it moves");
         sleep(Duration::from_millis(100));
     };
+    let point = |x: f32, y: f32| go(rect(), x, y);
     let finger = |what| {
         // SAFETY: Only numbers go in.
         unsafe { mouse_event(what, 0, 0, 0, 0) };
@@ -213,7 +218,8 @@ fn the_buttons_of_the_app() {
     };
     let small = rect();
     for _ in 0..2 {
-        point(maximize, 24.0);
+        the_corner_is_free();
+        point(maximize, 15.0);
         click();
         becomes("as large as the screen", &is_large, true);
         let drawn = |d: &Desk| {
@@ -221,7 +227,9 @@ fn the_buttons_of_the_app() {
             app.global::<deskweave_ui::Frame>().get_maximized()
         };
         until("the button leads back", drawn);
-        point(maximize, 24.0);
+        the_corner_is_free();
+        // At the very edge of the screen. Nothing pulls at the app there while it is so large.
+        point(maximize, 0.0);
         click();
         becomes("as before", &is_large, false);
         assert_eq!(rect(), small);
@@ -237,7 +245,7 @@ fn the_buttons_of_the_app() {
         assert_eq!(rect(), small);
 
         // A second start brings it back.
-        point(minimize, 24.0);
+        point(minimize, 15.0);
         click();
         becomes("put away", &is_away, true);
         let home = std::env::current_exe().expect("a path");
@@ -250,12 +258,144 @@ fn the_buttons_of_the_app() {
         });
     }
     // Let go somewhere else.
-    point(close, 24.0);
+    point(close, 15.0);
     finger(MOUSEEVENTF_LEFTDOWN);
-    point(minimize, 24.0);
+    go(small, minimize, 15.0); // While Windows holds a button of its own, the app does not answer.
     finger(MOUSEEVENTF_LEFTUP);
     sleep(Duration::from_millis(500));
     assert!(!is_away() && !is_large());
+    if !is_10() {
+        the_ground_of_the_buttons(scale);
+    }
+}
+
+/// On Windows 11 our small window keeps the picture away from the buttons, and each of them is found where it is seen.
+fn the_corner_is_free() {
+    if is_10() {
+        return;
+    }
+    let (window, seen, mut hole) = (HWND(handle() as _), rect(), RECT::default());
+    let scale = look(|d| {
+        let app = d.app.upgrade().expect("a window");
+        app.window()
+            .with_winit_window(|w: &Window| w.scale_factor() as f32)
+    });
+    let scale = scale.expect("one of winit");
+    // SAFETY: The window lives, and Windows writes one `RECT`.
+    unsafe {
+        let child = FindWindowExW(Some(window), None, wide!("STATIC"), None).expect("it is there");
+        GetWindowRect(child, &raw mut hole).expect("an answer");
+    }
+    assert_eq!((hole.right, hole.top), (seen.right, seen.top));
+    let size = [hole.right - hole.left, hole.bottom - hole.top].map(|n| n as f32 / scale);
+    assert!(
+        (size[0] - 146.0).abs() < 4.0 && (size[1] - 30.5).abs() < 2.0,
+        "{size:?}"
+    );
+    for (x, what) in [
+        (-23.0, HTCLOSE),
+        (-69.0, HTMAXBUTTON),
+        (-115.0, HTMINBUTTON),
+    ] {
+        let at = POINT {
+            x: seen.right + (x * scale) as i32,
+            y: seen.top + (15.0 * scale) as i32,
+        };
+        let point = LPARAM((at.y as isize) << 16 | at.x as isize & 0xffff);
+        // SAFETY: Only numbers go in.
+        unsafe {
+            assert_eq!(
+                WindowFromPoint(at),
+                window,
+                "{x}: no other window is in front"
+            );
+            assert_eq!(
+                SendMessageW(window, WM_NCHITTEST, None, Some(point)).0,
+                what as isize,
+                "{x}"
+            );
+        }
+    }
+}
+
+/// The buttons of Windows stand on the same colour as what is beside them, on each page and in both looks.
+fn the_ground_of_the_buttons(scale: f32) {
+    use deskweave_ui::{Page, Theme, Tone};
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    let r = rect();
+    // Away from them: the one below it has another colour.
+    // SAFETY: Only numbers go in.
+    unsafe { SetCursorPos(r.left + 300, r.bottom - 20) }.expect("it moves");
+    let pixel = |from_right: f32, y: f32| {
+        let at = (
+            r.right - (from_right * scale) as i32,
+            r.top + (y * scale) as i32,
+        );
+        // SAFETY: It is the screen, and it goes back once.
+        unsafe {
+            let screen = GetDC(None);
+            let color = GetPixel(screen, at.0, at.1).0;
+            ReleaseDC(None, screen);
+            color
+        }
+    };
+    for (theme, is_front) in [
+        (Theme::Light, true),
+        (Theme::Dark, true),
+        (Theme::Light, false),
+    ] {
+        if !is_front {
+            // SAFETY: It is the desktop itself.
+            let _ = unsafe { SetForegroundWindow(GetShellWindow()) };
+        }
+        for (page, asks) in [
+            (Page::Pair, false),
+            (Page::Map, false),
+            (Page::Map, true),
+            (Page::Side, false),
+            (Page::Side, true),
+        ] {
+            // The page of this test draws itself again now and then.
+            for _ in 0..5 {
+                // Past `in_window`, which would draw the page of this test again.
+                let _ = slint::invoke_from_event_loop(move || {
+                    let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
+                    let app = app.expect("a window");
+                    app.global::<Look>().set_theme(theme);
+                    app.set_page(page);
+                    let mut right = app.get_right();
+                    right.tone = Tone::Leaf;
+                    app.set_right(right);
+                    app.set_question(if asks { "Really?".into() } else { "".into() });
+                    windows_shell::tint(&app);
+                });
+                sleep(Duration::from_millis(200));
+            }
+            let (ours, its_own) = (pixel(152.0, 6.0), pixel(143.0, 6.0));
+            println!("{theme:?} {page:?} {asks}: {ours:06x} {its_own:06x}");
+            // What lies there on the page of connecting is a picture.
+            if page != Page::Pair {
+                // Slint mixes the shade of a question a little differently. Nobody sees one step of 255.
+                let is_near =
+                    [0, 8, 16].map(|n| (ours >> n & 0xff).abs_diff(its_own >> n & 0xff) < 2);
+                assert_eq!(is_near, [true; 3], "{theme:?} {page:?} {asks}");
+            }
+            // Its sign for closing can be seen on it.
+            let signs = (12..36).flat_map(|x| (8..22).map(move |y| (x as f32, y as f32)));
+            let light = |c: u32| [0, 8, 16].map(|n| c >> n & 0xff).iter().sum::<u32>() as i32;
+            let most = signs
+                .map(|(x, y)| (light(pixel(x, y)) - light(its_own)).abs())
+                .max();
+            // Windows makes them paler behind another program.
+            let least = if is_front { 200 } else { 100 };
+            assert!(most > Some(least), "{theme:?} {page:?} {asks}: {most:?}");
+        }
+    }
+    // The app draws its own page again, and the ground follows without the test.
+    in_window(|_| {});
+    at_last("the ground of its own page", || {
+        (pixel(152.0, 6.0) == pixel(143.0, 6.0)).then_some(())
+    });
 }
 
 /// Somebody types the name of a file into the dialog of Windows. Then closes the one for a folder.
@@ -408,6 +548,14 @@ fn placed() {
             let expected = (wants(1060, free.right), wants(672, free.bottom));
             assert_eq!(size, expected, "{step}");
         }
+        if !is_double {
+            // Not lower than the page needs, if there is that much room.
+            let least = (480 * (4 + step) / 4).min(free.bottom);
+            assert!(least_height() >= least - 1, "{} {least}", least_height());
+        }
+        the_corner_is_free();
+        let mut size =
+            [at.right - at.left, at.bottom - at.top].map(|n| (n * 4 / (4 + step)) as f32);
         for [width, height, step] in screens {
             let free = set_screen(width, height, step);
             let scale = (4 + step) as f32 / 4.0;
@@ -417,16 +565,37 @@ fn placed() {
             at_last("all of it is on the screen", || {
                 is_inside(&rect(), &free).then_some(())
             });
+            // As large as before, if there is room.
+            sleep(Duration::from_millis(1200));
+            let now = rect();
+            let now = [now.right - now.left, now.bottom - now.top].map(|n| n as f32 / scale);
+            let room = [free.right, free.bottom].map(|n| n as f32 / scale);
+            for n in 0..2 {
+                assert!(
+                    now[n] > size[n].min(room[n]) - 4.0,
+                    "{step}: {size:?} {now:?}"
+                );
+            }
+            size = now;
+            the_corner_is_free();
         }
     });
 }
 
-/// What is seen of the window, with all that belongs to it.
+/// What is seen of the window.
 fn rect() -> RECT {
-    let mut rect = RECT::default();
-    // SAFETY: The window lives, and Windows writes one `RECT`.
-    unsafe { GetWindowRect(HWND(handle() as _), &raw mut rect) }.expect("an answer");
-    rect
+    let (window, mut rect, mut at) = (HWND(handle() as _), RECT::default(), POINT::default());
+    // SAFETY: The window lives, and Windows writes one of each.
+    unsafe {
+        GetClientRect(window, &raw mut rect).expect("an answer");
+        assert!(ClientToScreen(window, &raw mut at).as_bool());
+    }
+    RECT {
+        left: at.x,
+        top: at.y,
+        right: at.x + rect.right,
+        bottom: at.y + rect.bottom,
+    }
 }
 
 /// How low somebody can make the window by hand.
@@ -435,7 +604,10 @@ fn least_height() -> i32 {
     let to = LPARAM(&raw mut sizes as isize);
     // SAFETY: The window is one of this process, and `sizes` lives until it has answered.
     unsafe { SendMessageW(HWND(handle() as _), WM_GETMINMAXINFO, None, Some(to)) };
-    sizes.ptMinTrackSize.y
+    let (mut all, seen) = (RECT::default(), rect());
+    // SAFETY: See above.
+    unsafe { GetWindowRect(HWND(handle() as _), &raw mut all) }.expect("an answer");
+    sizes.ptMinTrackSize.y - (all.bottom - all.top) + (seen.bottom - seen.top)
 }
 
 fn is_inside(a: &RECT, b: &RECT) -> bool {

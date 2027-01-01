@@ -415,6 +415,7 @@ pub const NAMES: &[&str] = &[
     "bar-windows-device",
     "bar-windows-connect",
     "bar-windows-question",
+    "bar-its-own",
     "bar-three",
     "bar-three-connect",
 ];
@@ -426,6 +427,9 @@ pub fn page(name: &'static str) -> &'static str {
 }
 
 fn bar(name: &str) -> Option<(&str, Shape)> {
+    if name == "bar-its-own" {
+        return Some(("map-5", frame::WINDOWS_ITSELF));
+    }
     let (shape, page) = match name.strip_prefix("bar-windows") {
         Some(page) => (frame::WINDOWS, page),
         None => (frame::THREE, name.strip_prefix("bar-three")?),

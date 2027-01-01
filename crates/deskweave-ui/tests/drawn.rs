@@ -595,6 +595,8 @@ fn everything_stands_on_the_margin() {
             .fold(0.0, f32::max);
         let end = if c.what.starts_with("bar-windows") {
             c.w
+        } else if c.what.starts_with("bar-its-own") {
+            c.w - 155.0 // ours end before those that the system draws
         } else {
             c.w - c.m + 9.0
         };

@@ -27,6 +27,8 @@ mod put_program;
 mod real;
 mod sending;
 mod sight;
+#[cfg(windows)]
+mod windows_bar;
 #[cfg(all(test, windows))]
 mod windows_real;
 #[cfg(windows)]
@@ -296,6 +298,8 @@ fn heard(app: &slint::Weak<App>, event: &WindowEvent) {
         }
         #[cfg(windows)]
         WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(app.clone()),
+        #[cfg(windows)]
+        WindowEvent::ThemeChanged(_) => in_window(|_| {}),
         _ => {}
     }
 }
@@ -336,11 +340,13 @@ fn open() -> Result<App, slint::PlatformError> {
     let weak = app.as_weak();
     // Alt+F4, or the menu of the desktop.
     app.window().on_close_requested(move || {
+        let mut stays = false;
         if let Some(app) = weak.upgrade() {
             end_typing(&app);
+            // Whoever pressed it twice has not read yet what the first press asks.
+            stays = !app.get_question().is_empty() && app.global::<Do>().invoke_waits(true);
         }
-        let mut stays = false;
-        with(|desk| stays = desk.asks_to_stay());
+        with(|desk| stays = stays || desk.asks_to_stay());
         if stays {
             return slint::CloseRequestResponse::KeepWindowShown;
         }
@@ -423,6 +429,8 @@ fn change_and_draw(change: &mut dyn FnMut(&mut Desk)) {
     if let Some((app, theme, view)) = drawn {
         app.global::<Look>().set_theme(theme);
         show(&app, view);
+        #[cfg(windows)]
+        windows_shell::tint(&app);
         see();
         DESK.with_borrow_mut(|desk| desk.as_mut().map(Desk::show_question));
         #[cfg(target_os = "macos")]
