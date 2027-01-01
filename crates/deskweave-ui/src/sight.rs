@@ -62,8 +62,9 @@ impl Desk {
         if matches!(&self.question, Some((of, device, _)) if *of == number && *device == id) {
             return;
         }
-        let app = self.app.upgrade();
-        if app.is_some_and(|app| !app.window().is_visible() || app.window().is_minimized()) {
+        // `minimized`: Wayland does not say it.
+        let is_away = |app: App| !app.window().is_visible() || app.window().is_minimized();
+        if self.minimized || self.app.upgrade().is_some_and(is_away) {
             // It is on its way to the front, and not every desktop says when it is there.
             return later(SEEN, |_| {});
         }
@@ -171,6 +172,40 @@ mod tests {
             desk.tried[1],
             ("screen", json!({ "do": "always", "id": "b", "number": 7 }))
         );
+    }
+
+    /// As long as the app is not on the screen, nobody has read the question.
+    #[test]
+    fn the_question_waits_while_the_app_is_away() {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().expect("a window");
+        let mut desk = with("question", json!({ "shows": true }));
+        desk.minimized = true;
+        desk.show_question();
+        assert!(desk.tried.is_empty());
+        desk.minimized = false;
+        desk.app = app.as_weak();
+        desk.show_question();
+        assert!(desk.question.is_none(), "it is not on the screen yet");
+        desk.app = slint::Weak::default();
+        desk.show_question();
+        assert_eq!(desk.tried.len(), 1);
+
+        desk.app = app.as_weak();
+        app.show().expect("a window");
+        // It comes to the front, maybe with the pointer over an answer.
+        let after = |ms| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            app.global::<deskweave_ui::Do>().invoke_waits(false)
+        };
+        after(20); // it has got its size
+        assert!(!after(1000));
+        desk.hear(News::Front);
+        assert!(after(20));
+        assert!(!after(1000));
+        desk.minimized = true;
+        desk.is_back();
+        assert!(after(20) && !desk.minimized);
     }
 
     /// On its own page, on every other one, and on the map.

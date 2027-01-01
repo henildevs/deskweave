@@ -284,6 +284,29 @@ pressed, 12 for groups and the window.
 **What can be pressed looks like it.** A button has a surface. No underlined words in place of buttons, no icon
 without a hint on hover.
 
+### The buttons of the app itself
+
+The app draws the line at its top alone. `Frame.shape` in `ui/tokens.slint` says how high the line is and which buttons stand in it, and the
+Rust code sets it once before the app is shown (`src/frame.rs`). Without that there is only the one for closing.
+
+| Where | Buttons | Line |
+|---|---|---|
+| Windows 10 | minimize, maximize, close, in the corner, 46 wide. Closing turns red | 48 |
+| X11 without GNOME, and Wayland desktops that are not named here | the same three, round and as large as the others | 56 |
+| niri | maximize, close | 56 |
+| sway, i3, Hyprland | close | 56 |
+| Windows 11, macOS, GNOME, KDE on Wayland | close, until each has what fits there | 56 |
+
+- A double click on the free part of the line maximizes, or leads back, where that button is. Both clicks have to meet the line: one for a button
+  that has gone since does not count.
+- The buttons work while a question waits, but only with the mouse: the Tab key stays in the question.
+- They rest for half a second after the page has turned, as all buttons do: a double click on close must not answer the question that it brings up.
+  When only the buttons of the page became others, they go on.
+- The buttons of a page and of a question also wait half a second after the app has changed its size or has come to the front.
+- They stand there once for all pages, and the Tab key reaches them last. Over a question they stand once more, in the same place.
+- **Wayland lets no program end its own minimizing.** When the app is started again, it takes its window away and shows a new one of the same size, but
+  only if nobody has looked at the app since our button was pressed.
+
 ### One device
 
 From top to bottom, always in this order:
@@ -469,6 +492,16 @@ again close above it. The memory and the work at rest stay as they were, and so 
 **Raised once more on 1 January 2027, for the app on Linux:** from 9,138,176 to 9,150,464 bytes. That who was left out can be brought back made it
 9,136,304 bytes, and the note about a computer that ended the pair makes it 9,141,552. The limit is about 9 KB above that. The memory and the work at rest keep
 their limits. On Windows it goes from 5,424,128 to 5,429,248 bytes, so the limit there goes from 5,427,200 to 5,437,440.
+
+**The buttons of the app itself** made it larger, on 1 January 2027. The limits are again close above the sizes; with
+Apple silicon there is room for one step of 16 KiB. The memory and the work at rest keep their limits:
+
+| | Before | After | Limit before | Limit now |
+|---|---|---|---|---|
+| The app on Linux | 9,141,552 bytes | 9,172,272 | 9,150,464 | 9,179,136 |
+| On Windows | 5,429,248 | 5,448,704 | 5,437,440 | 5,455,872 |
+| On a Mac with Intel | 5,500,800 | 5,521,456 | 5,505,024 | 5,529,600 |
+| On a Mac with Apple silicon | 5,012,512 | 5,029,200 | 5,029,888 | 5,046,272 |
 
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 

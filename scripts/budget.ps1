@@ -123,7 +123,8 @@ try {
             may = @('kvm-send'); says = 'send on, capture windows'; late = '^(imm32.dll )?user32.dll$' }
     )
     $rows = $Only ? @() : $Window ? @(
-        , @('`deskweave-ui` file size', (Get-Item $program).Length, 5437440, 'bytes')
+        # 5437440 until the app had its own buttons to minimize and to maximize, which made it 19 KB larger.
+        , @('`deskweave-ui` file size', (Get-Item $program).Length, 5455872, 'bytes')
     ) : @(
         # 2650112 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve. 2662400 until plan
         # 23b: one computer chooses for both. With room for 23e.
