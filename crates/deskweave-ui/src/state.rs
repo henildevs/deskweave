@@ -1207,14 +1207,14 @@ fn rows(known: &Known, device: &Device, place: Place) -> Vec<Line> {
 }
 
 /// Whether this one looks at the screen here, or when it last did. It has no name: it goes on with the row above.
-/// `alone`: no row says of which screen it speaks.
+/// `alone`: no row says what it looks at.
 fn last_look(known: &Known, device: &Device, alone: bool) -> Option<Line> {
     let sight = known.sight.as_ref();
     let looks = sight.filter(|it| it.shows && it.stage == Stage::On && it.device == device.id);
     if let Some(it) = looks {
         return Some(Line {
             press: it.press(w::STOP, "stop"),
-            ..line("", w::looks_now(alone), LineKind::Button)
+            ..line("", w::looks_now(alone, it.screens), LineKind::Button)
         });
     }
     let when = device.last_look.as_str();

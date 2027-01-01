@@ -593,7 +593,7 @@ asks and answers, and shows the picture if the program `deskweave-media` lies be
 
 | Word and id | What it allows |
 |---|---|
-| `screen-look` | that computer may ask to see **this** screen |
+| `screen-look` | that computer may ask to see **your** screen |
 | `screen-show` | this computer may ask to see **its** screen |
 
 - Nobody sees anything because of these words alone. Somebody at the computer that is seen has to answer: "Once", "Always" or "No".
