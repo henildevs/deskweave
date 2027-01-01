@@ -906,11 +906,9 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         _ if early.is_some_and(|early| early.is_over || is_on_map) && !first.is_empty() => first,
         _ if early.is_some() => second,
         Some(note) => note,
-        // On the map the dot says it.
-        None if is_on_map => "",
         None if gone => w::DISCONNECTED,
-        // It may still be connected, and the bar says what is wrong.
-        None if !here => "",
+        // On the map the dot says it. And one that is not gone may still be connected: the bar says what is wrong.
+        None if is_on_map || !here => "",
         None if device.kind == Kind::Phone || !known.controls => w::CONNECTED,
         None => w::NO_PLACE,
     };
@@ -1644,13 +1642,17 @@ mod tests {
                     assert_eq!(mac.line, w::CONNECTED);
                 }
             }
-            // Not here, or all is off: the sign or the line on top says it.
+            // All is off, or Weave does not answer: the line on top says it. Who is away has no other word.
             known.devices[0].place = Place::Right;
             known.paused = true;
             let screen = |known: &Known| view(known, &Open::Map).devices.remove(1);
             assert!(screen(&known).line.is_empty() && !screen(&known).needs_you);
             (known.paused, known.devices[0].here) = (false, false);
-            assert!(screen(&known).line.is_empty() && !screen(&known).needs_you);
+            let mac = screen(&known);
+            assert_eq!((&*mac.line, mac.needs_you), (w::DISCONNECTED, false));
+            assert!(mac.gone, "the word and the crossed sign are one");
+            known.away = true;
+            assert!(screen(&known).line.is_empty() && !screen(&known).gone);
         }
     }
 

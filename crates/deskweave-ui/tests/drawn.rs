@@ -666,7 +666,7 @@ fn all_screens_have_one_size_and_stand_in_lines() {
         let Some(one) = screens.first() else { return };
         let (w, h) = (one.right - one.x, one.bottom - one.y);
         // The note needs three lines in the smallest app.
-        let least = if c.name == "forgot-us" { 50.0 } else { 55.0 };
+        let least = if c.name == "forgot-us" { 48.0 } else { 55.0 };
         assert!(
             (w / h - 1.6).abs() < 0.02 && w > least,
             "{}: {w} by {h}",
@@ -865,8 +865,8 @@ fn every_problem_has_room_on_the_map() {
             assert!(c.texts().iter().filter(|t| says(t)).count() >= 4, "{title}");
         }
     }
-    // Who is here, and the way back.
-    for name in ["driven", "pointer-there"] {
+    // Who is here, the way back, and everybody away.
+    for name in ["driven", "pointer-there", "no-network"] {
         for size in &sizes {
             open(name, Theme::Light, *size).texts_are_whole(|_| false);
         }

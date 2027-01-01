@@ -139,7 +139,9 @@ ring that nothing is. If something is not as you expect, a few words stand below
 | "Used by MacBook", below this computer | the MacBook controls this computer now. The frame of its screen has the colour of the MacBook. Press it to see how to take it back |
 | "Go left to come back", below this computer | your pointer is on another computer |
 | "Scroll Lock is on", below this computer | the pointer stays on the computer where it is until you press Scroll Lock again |
-| "Pointer stayed here", "Pointer came back" | something was in the way, for example a program that covers the whole screen. It goes away after ten minutes, or with "OK" on its page |
+| "Disconnected", with a crossed sign | it is not connected. It connects by itself when it is back. While Weave is off, this is not said |
+| "An app blocked it", "Was used remotely", "Maybe it was locked", "Screen was covered" and others | why the pointer came back or stayed here. It says how it was, because that may be over by now. It goes away after ten minutes, when the pointer goes over the next time, or with "OK" on its page, which says more |
+| "It took no files", "A key was held", "That was no file" and others | why files that you dragged over the edge stayed here. It goes away in the same way |
 | "Place differs there" | each of the two computers was put on a side by hand, and the sides do not fit. Its page says which side each means, and has the button that takes over the other one |
 | "Nothing is on", with a green ring | it is connected, but you allow it nothing yet |
 | "Waits for its yes", with a green ring | you allow it something, the other side does not yet |
