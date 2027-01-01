@@ -525,7 +525,8 @@ icon has this setting. The app would have 12 MiB less, but it needs more process
 | Processor while its size changes for 12 s | 5869 ms | 6755 ms | +878 ms (+494 to +1317), more in all rounds |
 | Processor for a picture with ribbons, on the pages of connecting | 25.1 ms | 27.2 ms | +1.5 ms (+0.6 to +2.3), more in 7 of 8 rounds |
 
-The likely reason: each picture of the app is a new piece of memory of several MB. With the setting macOS keeps no old ones, so it has to make each new one from nothing.
+The likely reason: each picture of the app was a new piece of memory of several MB then. With the setting macOS keeps no old ones, so it had to make each new one from nothing.
+Since 1 January 2027 the app has up to three pictures that stay while something moves (`vendor/i-slint-backend-winit/README.md`). The setting was not measured again since.
 
 **CI.** One new job, `app`, on Linux and on the Intel Mac: format, clippy, tests, size. It runs when
 `crates/deskweave-ui`, `vendor`, `crates/deskweave-core`, `crates/deskweave/src` or `Cargo.lock` changes, because it
