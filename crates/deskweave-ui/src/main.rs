@@ -384,6 +384,16 @@ fn close() {
 
 /// Changes something and draws. What is drawn may press something itself, so the desk is free then.
 fn with(change: impl FnOnce(&mut Desk)) {
+    let mut change = Some(change);
+    change_and_draw(&mut |desk| {
+        if let Some(change) = change.take() {
+            change(desk);
+        }
+    });
+}
+
+/// The same for all, so that it is in the program only once.
+fn change_and_draw(change: &mut dyn FnMut(&mut Desk)) {
     let drawn = DESK.with_borrow_mut(|desk| {
         let desk = desk.as_mut()?;
         let was = desk.open.clone();

@@ -2953,14 +2953,21 @@ fn the_edge_follows_the_files() {
     deskweave_ui::loads::cover(&c.app, false);
     assert!(near(0.7));
 
+    c.app.window().set_minimized(true);
+    sent(0.8);
+    assert!(near(0.7) && steps() == 0);
+    c.app.window().set_minimized(false);
+    sent(0.8);
+    assert!(near(0.8), "at once: nobody saw the picture before");
+
     // A switch that works moves by itself, so this does not.
     let (mut known, open) = made_up::situation("working").unwrap();
     let mut both = |part| {
         known.sending = Some(made_up::sending(part));
         show(&c.app, view(&known, &open));
     };
-    both(0.8);
-    assert!(near(0.8) && steps() == 0);
+    both(0.85);
+    assert!(near(0.85) && steps() == 0);
 
     // The system wants that nothing moves: ten times in all.
     c.app.global::<deskweave_ui::Loom>().set_calm(true);

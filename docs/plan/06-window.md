@@ -58,7 +58,7 @@ GNOME shows it only with an extension, which Ubuntu brings along.
 3. **The daemon is the only writer.** Name, colour, look and all other settings are saved by it, in the files it has.
    The window has no file.
 4. **Nothing moves by itself.** No animation at rest. Everything that is drawn has a cause: a change, a hand, or a
-   transfer (at most ten steps a second, and never while something else moves).
+   transfer (at most five steps a second, and never while something else moves).
 5. **The window never guesses.** A switch shows "working" until the daemon has answered, and stands in the middle if
    only this side allows. A device that is not connected is "Not here": we do not know whether it sleeps.
 
@@ -456,9 +456,10 @@ The limits are now 9.5 MiB, for 10 % more with what 06c brings, and 20 MiB of me
 **Files on their way (1 January 2027).** The screen where they arrive goes dark, and its picture comes back from the left. An
 arrow is on both screens. To a phone, which is too small for that, this computer shows it. It begins after 0.3 seconds, so that nothing flashes
 for a small file. The service says four times a second how far it is; the edge follows on whole pixels (`loads.rs`), and a step draws a strip of at most 16 px.
-A Mac draws the whole app for each step, so there it is at most five a second.
-Its timer runs only while there is a step to draw: not while the app is minimized, or covered if the system says so. If the
-system wants no animations, the edge moves ten times in all.
+It is at most five a second: each one wakes the app three times on Linux (the timer, the answer of the desktop, and the pause
+of Slint after a picture), and a Mac draws the whole app for it. Its timer runs only while there is a step to draw: not while the app is minimized,
+or covered if the system says so, or while a page lies over the map. If the system wants no animations, the edge moves ten times in all.
+What has arrived before stays there until the next files are shown.
 
 **A transfer draws less.** Its progress and time left are by themselves (`Now`), because a change in a struct draws
 everything again that reads any part of it. And the ribbon is a picture that is drawn once for each colour, place and

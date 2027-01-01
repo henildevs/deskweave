@@ -64,7 +64,11 @@ pub fn go(app: &App, part: Option<f32>, alone: bool) {
 /// Slint itself knows only what the app has asked for, not what the desktop did.
 fn is_minimized(app: &App) -> bool {
     let is = |window: &Window| window.is_minimized() == Some(true);
-    app.window().with_winit_window(is).unwrap_or(false)
+    let window = app.window();
+    // The tests have no desktop to ask.
+    window
+        .with_winit_window(is)
+        .unwrap_or_else(|| window.is_minimized())
 }
 
 /// Whether there is a step to draw.

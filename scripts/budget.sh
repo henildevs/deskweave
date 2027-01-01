@@ -329,16 +329,6 @@ if [[ "$KIND" == "window" ]]; then
   check "Window: CPU time over 10 s, sending files" "$sending" "<=" 200 ms
   # A press beside the button would look wonderfully light. Each step wakes the window at least once.
   if (( $(wakeups "$pid") - woken < 30 )); then echo "error: the window did not send" >&2; exit 1; fi
-  # The same once more, minimized: what the service says still comes, but there is nothing to draw. Here no desktop says it.
-  sleep 2
-  xdotool mousemove 785 177 click 1
-  xprop -id "$(xdotool search --onlyvisible --pid "$pid" | tail -1)" -f _NET_WM_STATE 32a -set _NET_WM_STATE _NET_WM_STATE_HIDDEN
-  sleep 1
-  woken="$(wakeups "$pid")"
-  sleep 8
-  woken="$(($(wakeups "$pid") - woken))"
-  check "Window: wakeups over 8 s, sending files, minimized" "$woken" "<=" 120 ""
-  if (( woken < 24 )); then echo "error: the minimized window did not send" >&2; exit 1; fi
   closes
   opens copied "$LOOK_BIN" login-line light 1060x640
   sleep 1
