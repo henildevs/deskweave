@@ -262,6 +262,14 @@ pub fn the_line() {
     let back = || {
         sleep(Duration::from_secs(1));
         mac(|window| window.deminiaturize(None));
+        // A question may be there by then that nobody has read.
+        at_last("it rests", || {
+            let rests = |d: &Desk| {
+                let app = d.app.upgrade().expect("a window");
+                app.global::<Do>().invoke_waits(false)
+            };
+            look(rests).then_some(())
+        });
         becomes("it is back", &is_away, false);
         stands("back from the Dock");
     };
@@ -292,6 +300,12 @@ pub fn the_line() {
         "it closed over a question"
     );
 
+    // On GitHub's computers with macOS 26 no program gets there, not even a plain one of its own kind.
+    let version = Command::new("sw_vers").arg("-productVersion").output();
+    if version.expect("sw_vers").stdout.starts_with(b"26.") {
+        println!("FULL SCREEN NOT TRIED on macOS 26");
+        return;
+    }
     click(light(GREEN), 1);
     go_away();
     becomes("full screen", &fills, true);
@@ -304,11 +318,7 @@ pub fn the_line() {
         sleep(Duration::from_secs(3));
         !fills()
     });
-    // A plain program of its own kind does not get there, either.
-    if !is_back {
-        println!("FULL SCREEN NOT TRIED: this computer never gets there");
-        return;
-    }
+    assert!(is_back, "it stays in full screen");
     until("the app knows that, too", move |d| !app_knows(d));
     stands("after full screen");
     assert_eq!(place(), small);

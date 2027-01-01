@@ -73,6 +73,8 @@ pub fn take(window: &Window) {
         return;
     };
     keep_still(view);
+    // macOS would keep one with a title bar, to open it again after a restart. That takes 1 MB of memory.
+    bar.window.setRestorable(false);
     bar.lay();
     let bar = Rc::new(bar);
     let (this, later) = (bar.clone(), bar.clone());
