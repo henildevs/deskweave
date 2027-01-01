@@ -139,6 +139,9 @@ mod tests {
         desk.open = Open::Message(message.expect("it is still there"));
         let page = seen(&desk);
         assert!(page.lines.is_empty() && page.said.problem.title == w::DISCONNECTED);
+        desk.away = Some(Away::Silent);
+        assert_eq!(seen(&desk).said.problem.title, "", "nobody knows it");
+        desk.away = None;
         phone(&mut desk, true);
         let page = seen(&desk);
         assert_eq!(page.lines[0].name, w::YOUR_ANSWER);
