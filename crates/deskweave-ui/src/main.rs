@@ -231,8 +231,7 @@ fn without_menu() -> Result<(), slint::PlatformError> {
     backend.select()
 }
 
-/// Each frame is a new picture of the whole window, and macOS keeps the memory of the old ones for the
-/// next. That is a third of all memory of this program.
+/// macOS keeps the memory of what a page was drawn with for the next one: about 3 MB.
 #[cfg(target_os = "macos")]
 fn release_frames() {
     unsafe extern "C" {

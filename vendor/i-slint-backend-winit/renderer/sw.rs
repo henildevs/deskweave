@@ -3,8 +3,11 @@
 
 //! Delegate the rendering to the [`i_slint_renderer_software::SoftwareRenderer`]
 
+#[cfg(not(target_os = "macos"))]
 use core::num::NonZeroU32;
+#[cfg(not(target_os = "macos"))]
 use core::ops::DerefMut;
+#[cfg(not(target_os = "macos"))]
 use i_slint_core::graphics::Rgb8Pixel;
 use i_slint_core::platform::PlatformError;
 use i_slint_core::renderer::DrawOutcome;
@@ -17,12 +20,23 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::WinitCompatibleRenderer;
 
+#[cfg(target_os = "macos")]
+#[path = "layer.rs"]
+mod layer;
+
 pub struct WinitSoftwareRenderer {
     renderer: SoftwareRenderer,
+    #[cfg(not(target_os = "macos"))]
     _context: RefCell<Option<softbuffer::Context<Arc<winit::window::Window>>>>,
+    #[cfg(not(target_os = "macos"))]
     surface: RefCell<
         Option<softbuffer::Surface<Arc<winit::window::Window>, Arc<winit::window::Window>>>,
     >,
+    #[cfg(target_os = "macos")]
+    layer: Rc<RefCell<Option<(layer::Layer, Arc<winit::window::Window>)>>>,
+    /// Until nothing has moved for a second.
+    #[cfg(target_os = "macos")]
+    rests: i_slint_core::timers::Timer,
 }
 
 #[repr(transparent)]
@@ -79,13 +93,60 @@ impl WinitSoftwareRenderer {
         }
         Ok(Box::new(Self {
             renderer: SoftwareRenderer::new(),
+            #[cfg(not(target_os = "macos"))]
             _context: RefCell::new(None),
+            #[cfg(not(target_os = "macos"))]
             surface: RefCell::new(None),
+            #[cfg(target_os = "macos")]
+            layer: Default::default(),
+            #[cfg(target_os = "macos")]
+            rests: Default::default(),
         }))
     }
 }
 
 impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+    #[cfg(target_os = "macos")]
+    fn render(&self, window: &i_slint_core::api::Window) -> Result<DrawOutcome, PlatformError> {
+        let size = window.size();
+        let mut layer = self.layer.borrow_mut();
+        let Some((layer, winit_window)) = layer.as_mut().filter(|_| size.width > 0 && size.height > 0) else {
+            // Nothing to render
+            return Ok(DrawOutcome::Success);
+        };
+        let display = || winit_window.current_monitor().map_or((0, 0), |it| it.size().into());
+        let is_drawn = layer.draw((size.width, size.height), display, |dots, row, is_all| {
+            self.renderer.set_repaint_buffer_type(if is_all {
+                RepaintBufferType::NewBuffer
+            } else {
+                RepaintBufferType::ReusedBuffer
+            });
+            let dots: &mut [SoftBufferPixel] = bytemuck::cast_slice_mut(dots);
+            let region = self.renderer.render(dots, row);
+            let (at, size) = (region.bounding_box_origin(), region.bounding_box_size());
+            let (left, top) = (at.x.max(0) as usize, at.y.max(0) as usize);
+            [left, top, left + size.width as usize, top + size.height as usize]
+        });
+        if !is_drawn {
+            // Slint asks for it again with the next picture of the display.
+            return Ok(DrawOutcome::Skipped);
+        }
+        let layer = self.layer.clone();
+        self.rests.start(
+            i_slint_core::timers::TimerMode::SingleShot,
+            std::time::Duration::from_secs(1),
+            move || {
+                if let Some((layer, window)) = layer.borrow_mut().as_mut()
+                    && layer.rests()
+                {
+                    window.request_redraw();
+                }
+            },
+        );
+        Ok(DrawOutcome::Success)
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn render(&self, window: &i_slint_core::api::Window) -> Result<DrawOutcome, PlatformError> {
         let size = window.size();
 
@@ -196,6 +257,34 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             })?;
         let winit_window = Arc::new(winit_window);
 
+        #[cfg(target_os = "macos")]
+        {
+            let view = crate::macos::ns_view(&winit_window).ok_or("The window has no view")?;
+            view.setWantsLayer(true);
+            let below = view.layer().ok_or("The view has no layer")?;
+            *self.layer.borrow_mut() = Some((layer::Layer::new(below), winit_window.clone()));
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.surface_for(&winit_window)?;
+
+        Ok(winit_window)
+    }
+
+    fn suspend(&self) -> Result<(), PlatformError> {
+        #[cfg(target_os = "macos")]
+        drop(self.layer.borrow_mut().take());
+        #[cfg(not(target_os = "macos"))]
+        {
+            drop(self.surface.borrow_mut().take());
+            drop(self._context.borrow_mut().take());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl WinitSoftwareRenderer {
+    fn surface_for(&self, winit_window: &Arc<winit::window::Window>) -> Result<(), PlatformError> {
         let context = softbuffer::Context::new(winit_window.clone())
             .map_err(|e| format!("Error creating softbuffer context: {e}"))?;
 
@@ -205,13 +294,6 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
 
         *self._context.borrow_mut() = Some(context);
         *self.surface.borrow_mut() = Some(surface);
-
-        Ok(winit_window)
-    }
-
-    fn suspend(&self) -> Result<(), PlatformError> {
-        drop(self.surface.borrow_mut().take());
-        drop(self._context.borrow_mut().take());
         Ok(())
     }
 }
