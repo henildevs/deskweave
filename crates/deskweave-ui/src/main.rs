@@ -18,6 +18,10 @@ mod known;
 mod login_line;
 #[cfg(target_os = "linux")]
 mod looks;
+#[cfg(target_os = "macos")]
+mod mac_bar;
+#[cfg(all(test, target_os = "macos"))]
+mod mac_bar_real;
 #[cfg(all(test, target_os = "macos"))]
 mod mac_real;
 #[cfg(all(test, any(target_os = "macos", windows)))]
@@ -38,7 +42,6 @@ mod windows_shell;
 
 use answers::{TONES, entries, entry};
 use daemon::{Answers, Away, News, No, Steps};
-#[cfg(not(target_os = "macos"))]
 use deskweave_ui::frame;
 use deskweave_ui::{App, Do, Look, end_typing, show};
 use deskweave_ui::{loads, state::*, window, words as w};
@@ -231,7 +234,9 @@ fn without_menu() -> Result<(), slint::PlatformError> {
     use slint::winit_030::{EventLoopBuilder, winit::event_loop::EventLoop};
     let mut events: EventLoopBuilder = EventLoop::with_user_event();
     events.with_default_menu(false);
-    let backend = slint::BackendSelector::new().with_winit_event_loop_builder(events);
+    let backend = slint::BackendSelector::new()
+        .with_winit_event_loop_builder(events)
+        .with_winit_window_attributes_hook(mac_bar::frame);
     backend.select()
 }
 
@@ -330,6 +335,8 @@ fn open() -> Result<App, slint::PlatformError> {
     #[cfg(target_os = "linux")]
     looks::follow();
     let app = window()?;
+    #[cfg(target_os = "macos")]
+    frame::put(&app, frame::MAC);
     let (start, wanted) = channel();
     DESK.set(Some(Desk::new(app.as_weak(), start)));
     app.global::<Do>()
@@ -448,6 +455,8 @@ fn change_and_draw(change: &mut dyn FnMut(&mut Desk)) {
         Some((app, known.theme, view))
     });
     if let Some((app, theme, view)) = drawn {
+        #[cfg(target_os = "macos")]
+        mac_bar::look(&app, theme);
         app.global::<Look>().set_theme(theme);
         show(&app, view);
         #[cfg(windows)]
@@ -644,6 +653,8 @@ impl Desk {
             }
             app.show()
                 .expect("the display is there: the loop runs on it");
+            #[cfg(target_os = "macos")]
+            app.window().with_winit_window(mac_bar::take);
         }
     }
 
@@ -1047,6 +1058,11 @@ impl Desk {
                 in_window(|desk| desk.minimized = true);
                 self.on_window(|window| window.set_minimized(true));
             }
+            // Only a double click says it there.
+            #[cfg(target_os = "macos")]
+            Act::Maximize if mac_bar::minimizes() => self.act(Act::Minimize, ""),
+            #[cfg(target_os = "macos")]
+            Act::Maximize if mac_bar::stays() => {}
             Act::Maximize => self.on_window(|window| window.set_maximized(!window.is_maximized())),
             Act::Sight => self.sight(&id, of),
             Act::Map => self.open = Open::Map,
