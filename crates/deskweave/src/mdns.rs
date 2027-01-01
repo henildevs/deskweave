@@ -16,7 +16,7 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 
 use crate::link::{self, LinkContext};
-use crate::netif::{Adapter, is_local};
+use crate::netif::{self, Adapter, is_local};
 use crate::packet;
 
 pub const MDNS_PORT: u16 = 5353;
@@ -493,8 +493,7 @@ impl MdnsService {
                 IpAddr::V6(_) => continue,
             };
 
-            let is_ours =
-                src_ip.is_loopback() || adapters_ref.borrow().iter().any(|a| a.ip == src_ip);
+            let is_ours = src_ip.is_loopback() || netif::is_ours(&adapters_ref, src_ip);
 
             if (!is_ours || ctx.is_test()) && should_answer(data, &self.device_id) {
                 let ips = Self::adapter_ips(&adapters_ref.borrow());

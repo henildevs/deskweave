@@ -1154,3 +1154,103 @@ fn a_device_behind_a_router_gets_one_link() {
     let _link = link(call, &pair.id, copy_of(&own));
     assert!(pair.is_refused_after_tls(its_call, own));
 }
+
+/// What the daemon says of itself, once more from this address. `heard` is one of its targets.
+fn repeat(pair: &Pair, heard: &UdpSocket, from: &UdpSocket) {
+    assert!(pair.daemon.run_cli(&["refresh"]).status.success());
+    let mut said = [0; 1024];
+    let len = heard.recv(&mut said).expect("an announcement");
+    from.send_to(&said[..len], ("127.0.0.1", pair.udp_port))
+        .expect("send");
+}
+
+/// A daemon that announces itself to the socket.
+fn heard_pair() -> (Pair, UdpSocket) {
+    let heard = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    heard
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    let options = DaemonOptions {
+        discovery_targets: heard.local_addr().expect("address").to_string(),
+        ..DaemonOptions::default()
+    };
+    let pair = Pair::start('z', options);
+    heard.recv(&mut [0; 1024]).expect("that of its start");
+    (pair, heard)
+}
+
+fn is_called(listener: &TcpListener) -> bool {
+    thread::sleep(Duration::from_millis(400));
+    listener.accept().is_ok()
+}
+
+#[test]
+fn what_the_daemon_says_itself_keeps_nobody_out_at_its_address() {
+    let (pair, heard) = heard_pair();
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    for _ in 0..3 {
+        repeat(&pair, &heard, &udp);
+    }
+    assert!(is_called(&pair.announce_from(&udp, false)));
+}
+
+#[test]
+fn another_one_at_the_address_of_the_daemon_has_one_turn_in_half_a_second() {
+    let mut pair = Pair::new('z');
+    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let first = pair.announce_from(&udp, false);
+    pair.id = "y".repeat(32);
+    let second = pair.announce_from(&udp, false);
+    assert!(is_called(&first) && !is_called(&second));
+    assert!(is_called(&pair.announce_from(&udp, false)));
+}
+
+/// macOS has no second address of its own without an administrator.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn from_another_address_what_the_daemon_has_said_counts_too() {
+    let (pair, heard) = heard_pair();
+    let udp = UdpSocket::bind("127.0.0.2:0").expect("bind");
+    repeat(&pair, &heard, &udp);
+    assert!(!is_called(&pair.announce_from(&udp, false)));
+    thread::sleep(RATE_LIMIT_WINDOW);
+    assert!(is_called(&pair.announce_from(&udp, false)));
+}
+
+/// Two accounts of one computer: one address, and one port for the search. Without mDNS each announcement counts. Only Linux
+/// has an address of loopback for all who listen; on Windows this was tried with two real accounts.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_at_one_address_are_together_soon_after_each_new_start() {
+    let udp_port = free_udp_port();
+    let options = || DaemonOptions {
+        udp_port: udp_port.to_string(),
+        discovery_targets: format!("127.255.255.255:{udp_port}"),
+        ..DaemonOptions::default()
+    };
+    let a = DaemonGuard::start(options());
+    thread::sleep(RATE_LIMIT_WINDOW);
+    let mut b = DaemonGuard::start(options());
+    wait_until("they find each other", || common::are_connected(&a, &b));
+    common::pair_by_number(&a, &b);
+
+    let mut waited = Duration::ZERO;
+    for round in 0..20 {
+        // Each call counts for so long, and this is about the announcements.
+        thread::sleep(RATE_LIMIT_WINDOW);
+        if round % 2 == 0 {
+            b.crash();
+        } else {
+            b.stop();
+        }
+        a.wait_for_the_end_of_the_link(&b.device_id);
+        // As `a` does by itself at some time after the end of a link.
+        assert!(a.run_cli(&["refresh"]).status.success());
+        b = b.again(options());
+        let start = Instant::now();
+        wait_until("they are together", || common::are_connected(&a, &b));
+        waited += start.elapsed();
+    }
+    // If one of them is not heard, the next call comes after 2.2 s.
+    assert!(waited < Duration::from_secs(10), "{waited:?} in all");
+}
