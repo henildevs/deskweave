@@ -53,7 +53,7 @@ static void follow(void) {
   CGRect area = CGDisplayBounds(under);
   // AppKit counts from the lower edge of the main display.
   double top = CGDisplayBounds(CGMainDisplayID()).size.height;
-  if (CGDisplayIsActive(under)) [window setFrameOrigin:NSMakePoint(area.origin.x, top - NSMaxY(area))];
+  if (CGDisplayIsActive(under) == 1) [window setFrameOrigin:NSMakePoint(area.origin.x, top - NSMaxY(area))];
 }
 
 // The same as `drawn` in the tests.
@@ -118,6 +118,7 @@ static void obey(char *order) {
   } else if (!strcmp(what, "mode")) { // points, dots
     set_mode(CGMainDisplayID(), a, b, false);
   } else if (!strcmp(what, "gone")) {
+    [window orderOut:nil]; // or macOS lays it on another display
     display = nil;
   } else if (!strcmp(what, "canvas")) {
     CGDirectDisplayID here = under = display ? display.displayID : CGMainDisplayID();
@@ -139,7 +140,8 @@ static void obey(char *order) {
     fill(0, 0, (uint32_t)width, (uint32_t)height, a);
   } else if (!strcmp(what, "fill")) {
     fill(a, b, c, d, e);
-  } else if (!strcmp(what, "pointer")) { // in points
+  } else if (!strcmp(what, "pointer") || !strcmp(what, "away")) { // in points, or into the upper right corner of the main display
+    if (*what == 'a') a = CGDisplayBounds(CGMainDisplayID()).size.width - 50, b = 10;
     CGEventRef move = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointMake(a, b), kCGMouseButtonLeft);
     CGEventPost(kCGHIDEventTap, move);
     CFRelease(move);
@@ -152,7 +154,7 @@ static void obey(char *order) {
       usleep(60000);
     }
   }
-  printf("%s %zu %zu\n", what, width, height);
+  printf("%s %zu %zu %u\n", what, width, height, under);
   fflush(stdout);
 }
 

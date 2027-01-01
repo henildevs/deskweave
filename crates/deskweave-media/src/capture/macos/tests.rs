@@ -34,6 +34,8 @@ struct Canvas {
     program: Child,
     orders: ChildStdin,
     answers: BufReader<ChildStdout>,
+    /// macOS's number of the display under it.
+    number: CGDirectDisplayID,
     width: usize,
     pixels: Vec<u32>,
 }
@@ -68,6 +70,7 @@ impl Canvas {
             orders: program.stdin.take().expect("a line"),
             answers: BufReader::new(program.stdout.take().expect("a line")),
             program,
+            number: 0,
             width: 0,
             pixels: Vec::new(),
         }
@@ -80,8 +83,9 @@ impl Canvas {
         self.answers.read_line(&mut answer).expect("an answer");
         let mut words = answer.split_whitespace();
         assert_eq!(words.next(), order.split_whitespace().next(), "{answer}");
-        let mut size = || words.next().and_then(|n| n.parse().ok()).expect("a size");
-        let (width, height): (usize, usize) = (size(), size());
+        let mut next = || words.next().and_then(|n| n.parse().ok()).expect("a number");
+        let (width, height): (usize, usize) = (next(), next());
+        self.number = next() as CGDirectDisplayID;
         self.width = width;
         self.pixels.resize(width * height, 0);
     }
@@ -92,9 +96,9 @@ impl Canvas {
         self.note(0, 0, usize::MAX, usize::MAX, kind);
     }
 
-    /// In the corner that `wrong` leaves out, on a display with one dot for a point.
+    /// In the corner of the main display that `wrong` leaves out, as the pointer is in the picture.
     fn hide_pointer(&mut self) {
-        self.order(&format!("pointer {} 10", self.width - 50));
+        self.order("away");
     }
 
     fn fill(&mut self, x: usize, y: usize, width: usize, height: usize, kind: u32) {
@@ -517,6 +521,7 @@ fn another_display_changes_nothing() {
     let mut both = Both::new();
     both.until_exact(&mut screen, &canvas, "lines");
     other.order("display 1024 768 1 9 1");
+    canvas.hide_pointer();
     canvas.lay(0);
     canvas.fill(10, 10, 50, 50, 4);
     both.until_exact(&mut screen, &canvas, "beside another main one");
@@ -538,7 +543,7 @@ fn each_display_can_be_chosen() {
     made[1].order("display 1024 768 1 8 0");
     // The last one that comes, or macOS makes another one the main one again.
     made[0].order("display 1280 800 1 7 1");
-    made[0].order("pointer 1500 300");
+    made[0].hide_pointer();
     for (at, canvas) in made.iter_mut().enumerate() {
         canvas.lay(at as u32);
     }
@@ -549,15 +554,13 @@ fn each_display_can_be_chosen() {
     assert_eq!(screen.screens(), (screen.at as u8 + 1, 4));
     let left = |one: &Display| CGDisplayBounds(one.number).origin.x;
     assert!(screen.screens.is_sorted_by_key(|one| left(one) as i32));
-    let number = |width: u16| {
-        let at = all
-            .iter()
-            .position(|size| size.is_some_and(|size| size.0 == width));
-        at.expect("it is there") as u8 + 1
-    };
-    let numbers = [number(1280), number(1024), number(1440)];
+    let numbers = [0, 1, 2].map(|at: usize| number(&screen, &made[at]));
     let mut both = Both::new();
-    both.until_exact(&mut screen, &made[0], "the main one");
+    // With so many a Mac with Apple silicon keeps its own one as the main one.
+    if screen.screens().0 != numbers[0] {
+        assert_eq!(screen.choose(numbers[0]), Ok(true));
+    }
+    both.until_exact(&mut screen, &made[0], "the first one");
     assert_eq!(screen.screens().0, numbers[0]);
     // The one that is shown, and one that is not there.
     for wrong in [numbers[0], 0, 5] {
@@ -606,14 +609,19 @@ fn each_display_can_be_chosen() {
     assert_eq!(screen.choose(numbers[1]), Ok(is_new));
     assert_eq!(screen.screens(), (next, 4));
     assert_eq!(screen.choose(numbers[0]), Ok(is_new));
+    // In the dark it stays.
+    {
+        let (mut state, since) = (screen.shared.lock(), Instant::now());
+        let was_dark = true;
+        (state.hidden, state.looked) = (Some(Hidden { was_dark, since }), Some(since));
+    }
+    assert_eq!(screen.choose(numbers[2]), Ok(false));
+    screen.shared.lock().hidden = None;
     // None can be filmed: the one before begins anew, and its picture comes again.
     let number = screen.screens[screen.at].number;
     for at in (0..4).filter(|at| *at != screen.at) {
-        screen.screens[at] = Display {
-            number,
-            // SAFETY: a plain call. macOS films with the filter of one that is gone, but not with an empty one.
-            filter: unsafe { SCContentFilter::new() },
-        };
+        // SAFETY: a plain call. macOS films with the filter of one that is gone, but not with an empty one.
+        screen.screens[at] = Display::new(number, unsafe { SCContentFilter::new() });
     }
     both.until_exact(&mut screen, &made[0], "the main one");
     made[0].fill(120, 40, 30, 30, 71);
@@ -627,6 +635,123 @@ fn each_display_can_be_chosen() {
     both.until_exact(&mut screen, &made[0], "the main one again");
     says(&screen, &old, SCStreamErrorCode::UserStopped);
     assert_eq!(screen.news(), Err(End::Stopped));
+    let mut screen = open().expect("a capture");
+    first(&mut screen);
+    // One that was not wished for and has gone is the end.
+    let at = screen.at;
+    // No display has it. 0 is the main one.
+    screen.screens[at].number = 7777;
+    {
+        let mut state = screen.shared.lock();
+        (state.stream, state.newest, state.came) = (None, None, (0, 0));
+        state.awaits(Instant::now() - NO_FIRST);
+    }
+    assert_eq!(screen.news(), Err(End::Gone));
+    // macOS ends each before its first picture: the next one has its turn, and the lost one not before the next wish.
+    let mut screen = open().expect("a capture");
+    first(&mut screen);
+    let (go, wait) = channel::<()>();
+    screen.queue.exec_async(move || {
+        let _ = wait.recv();
+    });
+    let (shown, all) = screen.screens();
+    let wish = shown % all + 1;
+    assert_eq!(screen.choose(wish), Ok(true));
+    let now = screen.stream.clone();
+    says(&screen, &now, SCStreamErrorCode(1000));
+    screen.news().expect("another one");
+    assert_ne!(screen.screens().0, wish);
+    assert_eq!(screen.choose(wish), Ok(true));
+    assert_eq!(screen.screens().0, wish);
+    // Each has it once, and then it is over.
+    let mut turns = vec![screen.screens().0];
+    let end = loop {
+        let now = screen.stream.clone();
+        says(&screen, &now, SCStreamErrorCode(1000));
+        match screen.news() {
+            Ok(_) => turns.push(screen.screens().0),
+            Err(end) => break end,
+        }
+        assert!(turns.len() < 9, "no end: {turns:?}");
+    };
+    drop(go);
+    assert!(matches!(end, End::Broken(_)), "{end:?}");
+    turns.sort_unstable();
+    assert_eq!(turns, (1..=all).collect::<Vec<_>>());
+}
+
+/// As somebody can choose it.
+fn number(screen: &Mac, canvas: &Canvas) -> u8 {
+    let mut all = screen.screens.iter();
+    let at = all.position(|one| one.number == canvas.number);
+    at.expect("it is there") as u8 + 1
+}
+
+/// Somebody pulls the cable at about the moment of the wish. On an Intel Mac the capture begins then without an error, and
+/// nothing ever comes of it.
+#[test]
+fn one_that_goes_at_the_wish_is_passed_over() {
+    let Some(_one) = is_on("one that goes") else {
+        return;
+    };
+    let (mut next, mut main) = (Canvas::new(), Canvas::new());
+    for after in [-120, -60, -20, 0, 20, 60, 120, 200_i64] {
+        next.order("display 1024 768 1 8 0");
+        main.order("canvas 1");
+        next.order("canvas 2");
+        main.hide_pointer();
+        let mut screen = open().expect("a capture");
+        first(&mut screen);
+        let (shown, wish) = (screen.screens().0, number(&screen, &next));
+        let (ready, begin) = (channel(), Instant::now() + ms(200));
+        let goes = begin.checked_add(ms(after.unsigned_abs())).expect("a time");
+        let (wished, goes) = if after < 0 {
+            (goes, begin)
+        } else {
+            (begin, goes)
+        };
+        let puller = std::thread::spawn(move || {
+            sleep(goes.saturating_duration_since(Instant::now()));
+            next.order("gone");
+            let _ = ready.0.send(());
+            next
+        });
+        sleep(wished.saturating_duration_since(Instant::now()));
+        let answer = screen.choose(wish).expect("it goes on");
+        let (mut seen, asked) = (Vec::new(), Instant::now());
+        // It is told that the other one is shown, and then that it goes, or it never was.
+        let end = loop {
+            match screen.news() {
+                Ok(news) if news.picture => {
+                    screen.grab().expect("a picture");
+                    seen.push(screen.screens().0);
+                }
+                Ok(_) => {}
+                Err(end) => break Some(end),
+            }
+            if screen.screens().0 == shown && (!answer || seen.last() == Some(&shown)) {
+                break None;
+            }
+            assert!(
+                asked.elapsed() < ms(9000),
+                "{after} ms: {answer}, {seen:?}, at {:?}",
+                screen.screens()
+            );
+            screen.wait(Some(ms(100)));
+        };
+        println!(
+            "{after} ms: {answer}, {seen:?}, {end:?} after {:?}",
+            asked.elapsed()
+        );
+        match end {
+            None => assert_eq!(screen.choose(wish), Ok(false), "it is gone"),
+            // Only if it was seen.
+            Some(end) => assert_eq!((end, seen.last()), (End::Gone, Some(&wish))),
+        }
+        let _ = ready.1.recv();
+        next = puller.join().expect("it goes");
+        sleep(ms(1000));
+    }
 }
 
 /// From another thread, also while nothing moves.
@@ -695,35 +820,51 @@ fn changes_wait_until_somebody_fetches() {
 fn only_without_a_first_picture_it_begins_again() {
     let (mut state, begin) = (State::default(), Instant::now());
     let late = begin + NO_FIRST;
+    let needs = |state: &State, now| state.needs(now, || true);
     // A good one took up to 2.9 s, and after 15 s the service gives up.
     assert!(NO_FIRST > ms(3000) && NO_FIRST < ms(7000));
-    assert!(!state.begins_again(late));
+    assert_eq!(needs(&state, late), Need::Nothing);
     state.awaits(begin);
-    assert!(!state.begins_again(late - ms(1)) && state.begins_again(late));
-    // Once: the next one may take as long as it needs.
+    assert_eq!(needs(&state, late - ms(1)), Need::Nothing);
+    assert_eq!(needs(&state, late), Need::Again);
+    // Once, and then it is over.
     state.stream = Some(1);
     state.starts_over();
     assert_eq!(state.stream, None);
     state.awaits(begin);
-    assert!(!state.begins_again(late));
+    assert_eq!(needs(&state, late - ms(1)), Need::Nothing);
+    assert!(matches!(needs(&state, late), Need::Over(End::Broken(_))));
     // With a picture it only rests, until the display has another size.
     state.note((100, 100), None);
     state.awaits(begin);
-    assert!(!state.begins_again(late));
-    assert!(state.is_resized((100, 200), begin) && state.begins_again(late));
-    assert!(!state.is_resized((100, 200), late) && state.begins_again(late));
+    assert_eq!(needs(&state, late), Need::Nothing);
+    assert!(state.is_resized((100, 200), begin));
+    assert_eq!(needs(&state, late), Need::Again);
+    assert!(!state.is_resized((100, 200), late));
+    assert_eq!(needs(&state, late), Need::Again);
     // It was hidden before the picture came: that is no try.
     state.again = true;
+    assert_eq!(state.needs(begin, || false), Need::Again);
     state.starts_over();
-    assert!(!state.begins_again(late));
+    assert_eq!(needs(&state, late), Need::Nothing);
     state.awaits(begin);
-    assert!(state.begins_again(late));
-    // Another display has a first picture of its own, and a try of its own.
+    assert_eq!(needs(&state, late), Need::Again);
+    // The display has gone. macOS may need long to have one again after the dark.
+    assert_eq!(state.needs(late - ms(1), || false), Need::Nothing);
+    assert_eq!(state.needs(late, || false), Need::Over(End::Gone));
+    // Another display has a first picture of its own, and a try of its own. Whether it has gone is asked soon.
     state.changes_to((300, 200));
     assert!(state.changes.is_empty() && state.asked == (300, 200));
-    assert!(!state.begins_again(late));
+    assert_eq!(needs(&state, late), Need::Nothing);
     state.awaits(begin);
-    assert!(state.begins_again(late));
+    assert_eq!(needs(&state, late), Need::Again);
+    assert_eq!(state.needs(begin + SOON - ms(1), || false), Need::Nothing);
+    assert_eq!(state.needs(begin + SOON, || false), Need::Over(End::Gone));
+    state.lost = Some(End::Gone);
+    assert_eq!(needs(&state, begin), Need::Over(End::Gone));
+    // With its first picture it is the one that is shown.
+    state.note((300, 200), None);
+    assert!(!state.is_wished);
 }
 
 /// Whether it ran until now.
@@ -1048,8 +1189,6 @@ fn only_what_a_person_chooses_is_shown() {
     assert!(matches!(choose(234), Err(NotOpen::SaidNo)));
 }
 
-/// With the message that macOS sends when somebody presses Stop in its sign. The sign itself has a Stop only for a program
-/// that lies in an app.
 /// As macOS says that a capture has ended.
 fn says(screen: &Mac, of: &SCStream, why: SCStreamErrorCode) {
     let to = ProtocolObject::<dyn SCStreamDelegate>::from_ref(&*screen.hears);
@@ -1060,6 +1199,8 @@ fn says(screen: &Mac, of: &SCStream, why: SCStreamErrorCode) {
     }
 }
 
+/// With the message that macOS sends when somebody presses Stop in its sign. The sign itself has a Stop only for a program
+/// that lies in an app.
 #[test]
 fn a_stop_is_final() {
     let Some(_one) = is_on("a stop") else {
