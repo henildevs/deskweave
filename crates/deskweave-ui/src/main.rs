@@ -871,7 +871,12 @@ impl Desk {
             Err(no) => Some((no.why.clone(), no.text.clone())),
             Ok(answer) => {
                 let warning = answer["warning"].as_str()?;
-                Some((answers::text(&answer["warningWhy"]), warning.into()))
+                // It was done all the same, and a refusal was not.
+                let why = match answers::text(&answer["warningWhy"]) {
+                    why if why == "not_saved" => w::NOT_KEPT.into(),
+                    why => why,
+                };
+                Some((why, warning.into()))
             }
         });
         if let Some((why, text)) = wrong {
@@ -882,7 +887,8 @@ impl Desk {
     fn explain(&mut self, why: &str, said: &str) {
         let text = early::explained(why, said);
         // A right that was taken away may come back.
-        let time = (why != "not_saved").then_some(WARNED);
+        let is_short = !["not_saved", w::NOT_KEPT].contains(&why);
+        let time = is_short.then_some(WARNED);
         self.say_for(text, time);
     }
 
@@ -1712,11 +1718,29 @@ mod tests {
         assert!(!is_there());
     }
 
+    /// What is turned on is refused then. What is turned off is off, and on again after a restart.
+    #[test]
+    fn what_was_not_saved_says_whether_it_was_done() {
+        let done = || json!({ "warning": "on again", "warningWhy": "not_saved" });
+        for (said, text) in [
+            (vec![no("not_saved")], "So it was not done."),
+            (vec![Ok(done())], "After a restart it is as before."),
+            // "Ask again" turns it off first. That it is on again was not done.
+            (vec![Ok(json!({})), no("not_saved")], "So it was not done."),
+        ] {
+            let mut desk = Desk::new(slint::Weak::default(), channel().0);
+            desk.complain(said);
+            let bar = desk.bar.expect("it is said").text;
+            let whole = format!("This could not be saved. {text} Is the disk full?");
+            assert_eq!(bar, whole);
+        }
+    }
+
     #[test]
     fn a_warning_stays_until_it_is_read() {
         on_the_clock(beside());
         let says = || ask(|desk| desk.known().bar);
-        with(|desk| desk.explain("not_saved", ""));
+        with(|desk| desk.explain(w::NOT_KEPT, ""));
         let warning = says().expect("a warning").text;
         with(|desk| desk.lose(Away::Stopped));
         assert_eq!(says().expect("another line").text, w::NOT_RUNNING);

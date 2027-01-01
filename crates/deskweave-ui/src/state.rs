@@ -696,8 +696,8 @@ impl Known {
                     w::STOP,
                 )
             }
-            (false, Stage::Asks) => (w::is_asking(name), w::HAS_TO_ANSWER.into(), w::CANCEL),
-            (false, Stage::Begins) => (w::looks_at(name), w::A_MOMENT.into(), w::CANCEL),
+            (false, Stage::Asks) => (w::waits_for(name), w::MAY_HAVE_TO.into(), w::CANCEL),
+            (false, Stage::Begins) => (w::waits_for(name), w::A_MOMENT.into(), w::CANCEL),
             (false, Stage::On) => (w::looks_at(name), String::new(), w::CLOSE),
         };
         problem(
@@ -856,6 +856,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         .filter(|_| !needs_you && !news && sending.is_none());
     let [first, second] = early.map_or([""; 2], |early| [&*early.lines[0], &*early.lines[1]]);
     let is_on_map = place != Place::Nowhere;
+    let gone = !device.here && !known.paused && !known.away;
     let line = match note {
         _ if sending.is_some() => "",
         // Where its progress was.
@@ -866,7 +867,9 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         Some(note) => note,
         // On the map the dot says it.
         None if is_on_map => "",
-        None if !here => w::NOT_HERE,
+        None if gone => w::DISCONNECTED,
+        // It may still be connected, and the bar says what is wrong.
+        None if !here => "",
         None if device.kind == Kind::Phone || !known.controls => w::CONNECTED,
         None => w::NO_PLACE,
     };
@@ -883,7 +886,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
             _ => Course::Beside,
         },
         here,
-        gone: !device.here && !known.paused && !known.away,
+        gone,
         needs_you,
         idle: matches!(note, Some(w::ALL_IS_OFF | w::WAITS_THERE)),
         open,
@@ -928,7 +931,7 @@ fn answer(message: &Message, device: &Device) -> Part {
     let is_away = !device.here && !message.can_reply && has_buttons;
     if is_away {
         part.said.problem = Problem {
-            title: w::NOT_HERE.into(),
+            title: w::DISCONNECTED.into(),
             text: w::WHEN_BACK.into(),
             ..Problem::default()
         };
@@ -1041,10 +1044,14 @@ fn one(known: &Known, device: &Device) -> Part {
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
         let is_phone = device.kind == Kind::Phone;
-        let mut text = w::not_here(&device.last, known.no_network, is_phone);
+        // While Weave does not answer, nobody knows it.
+        let mut text = match known.away {
+            true => String::new(),
+            false => w::not_here(&device.last, known.no_network, is_phone),
+        };
         // Whoever comes home and finds it off wants to know that. To stop it is above the page.
         if let Some(last) = last_look(known, device, true) {
-            text = format!("{text}\n{}", last.text);
+            text = format!("{text}\n{}", last.text).trim_start().to_owned();
         }
         let mut part = said(name, text);
         if let Some(it) = known.early_of(device) {
@@ -1633,7 +1640,7 @@ mod tests {
             let view = view(known, &Open::Map);
             for device in view.devices[1..].iter().chain(&view.shelf) {
                 assert!(!device.needs_you && !device.idle, "{}", device.id);
-                assert!(["", w::CONNECTED, w::NOT_HERE].contains(&&*device.line));
+                assert!(["", w::CONNECTED, w::DISCONNECTED].contains(&&*device.line));
             }
             let settings = super::view(known, &Open::Settings).right.said.problem;
             (
@@ -1753,6 +1760,27 @@ mod tests {
             assert_eq!((off, view.bar.press.act == Act::Resume), (!paused, paused));
             assert!(view.right.lines.iter().any(|l| l.press.act == Act::Quit));
         }
+    }
+
+    /// While all is off they stay connected, and a service that does not answer may still have its links.
+    #[test]
+    fn only_who_is_away_is_called_disconnected() {
+        let mut known = known();
+        let old = Open::Device("old".into());
+        let says = |known: &Known| {
+            let shelf = view(known, &Open::Map).shelf;
+            let it = shelf.iter().find(|d| d.id == "old").expect("it is shown");
+            let text = view(known, &old).right.said.text;
+            (
+                it.line == w::DISCONNECTED,
+                text.starts_with(w::DISCONNECTED),
+            )
+        };
+        assert_eq!(says(&known), (true, true));
+        known.paused = true;
+        assert_eq!(says(&known), (false, false));
+        (known.paused, known.away) = (false, true);
+        assert_eq!(says(&known), (false, false));
     }
 
     #[test]

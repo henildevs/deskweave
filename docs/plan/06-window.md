@@ -60,7 +60,7 @@ GNOME shows it only with an extension, which Ubuntu brings along.
 4. **Nothing moves by itself.** No animation at rest. Everything that is drawn has a cause: a change, a hand, or a
    transfer (at most four steps a second).
 5. **The window never guesses.** A switch shows "working" until the daemon has answered, and stands in the middle if
-   only this side allows. A device that is not connected is "Not here": we do not know whether it sleeps.
+   only this side allows. A device that is not connected is "Disconnected": we do not know whether it sleeps.
 
 ## 06a: the daemon
 
@@ -624,7 +624,7 @@ other jobs never build Slint, so they stay as fast as they are.
 - GNOME without the extension shows no icon. The window then opens from the list of programs, and settings say so.
 - On Wayland it cannot bring itself to the front.
 - A new name of this computer counts from the next start of Deskweave.
-- When the other side changes its choice, the window shows "Not here" for one to two seconds.
+- When the other side changes its choice, the app shows "Disconnected" for one to two seconds.
 - A text of another device is hidden after 20 s. The time in which this computer sleeps does not count.
 - "Forget" waits 6 s for "Undo". If the window is killed in this time, the device is not forgotten.
 - A Mac has no pop-ups.

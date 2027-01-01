@@ -138,7 +138,7 @@ mod tests {
         let message = desk.known().devices[1].message.clone();
         desk.open = Open::Message(message.expect("it is still there"));
         let page = seen(&desk);
-        assert!(page.lines.is_empty() && page.said.problem.title == w::NOT_HERE);
+        assert!(page.lines.is_empty() && page.said.problem.title == w::DISCONNECTED);
         phone(&mut desk, true);
         let page = seen(&desk);
         assert_eq!(page.lines[0].name, w::YOUR_ANSWER);

@@ -300,7 +300,7 @@ mod tests {
                 // The app itself was replaced. That waits just as long, and the page keeps its own buttons.
                 desk.updated = true;
                 let scene = show(&desk);
-                let updated = ("Weave was updated", "Close this window and open it again.");
+                let updated = ("Weave was updated", "Close it and open it again.");
                 assert_eq!(
                     (&*scene.title, &*scene.text) == updated,
                     is_said,

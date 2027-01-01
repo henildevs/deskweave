@@ -201,7 +201,7 @@ fn why(error: Option<&Reason>, files: u64) -> String {
         return WRONG.to_owned();
     };
     let text = match error.why {
-        Some("disk_full") => "The disk here is full.",
+        Some("disk_full") => "Not enough room here.",
         Some("cannot_write") => "Nothing can be saved in the folder for received files.",
         Some("folder_too_big") => "The folder is too big.",
         Some("no_answer") if files == 1 => {
@@ -283,7 +283,7 @@ pub mod tests {
             "From Studio. 1 has not come. The connection broke off, or it was stopped there.";
         assert_eq!(say(&some), pair("2 of 3 files arrived", rest));
         some.error = Some(Reason::new("disk_full", "not enough free disk space"));
-        let full = "From Studio. The disk here is full.";
+        let full = "From Studio. Not enough room here.";
         for (done, title) in [
             (0, "The 3 files did not arrive"),
             (3, "Not all of the 3 files arrived"),
