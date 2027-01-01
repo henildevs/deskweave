@@ -1006,7 +1006,9 @@ fn every_switch_and_icon_says_what_it_does() {
         // The app can be put away while a question waits, too.
         if c.what.starts_with("bar-") {
             icons.pop();
-            icons.extend(["Minimize ", "Maximize ", "Close "]);
+            if !c.what.starts_with("bar-its-own") {
+                icons.extend(["Minimize ", "Maximize ", "Close "]);
+            }
         }
         let mut found = press_all("IconButton");
         if c.what.starts_with("bar-windows") {
@@ -1026,19 +1028,31 @@ fn captions(c: &Case) -> Vec<Rect> {
 /// With all three, on each page and with a question: nothing else reaches below them, and what was free stays so.
 #[test]
 fn the_buttons_of_the_app_cover_nothing() {
-    for shape in [frame::WINDOWS, frame::THREE] {
+    for shape in [frame::WINDOWS, frame::WINDOWS_ITSELF, frame::THREE] {
         each(&[(760, 620), (420, 680), (380, 480)], |c| {
             frame::put(&c.app, shape.clone());
             mock_elapsed_time(Duration::from_millis(20));
-            let own = captions(c);
-            assert_eq!(own.len(), 3, "{}", c.what);
+            let mut own = captions(c);
+            assert_eq!(own.len(), if shape.drawn { 0 } else { 3 }, "{}", c.what);
+            if shape.drawn {
+                // The room for those of Windows. Ours are not there, for no hand and no Tab key.
+                own = [146.0, 97.0, 49.0]
+                    .map(|x| Rect {
+                        x: c.w - x,
+                        y: 0.0,
+                        right: c.w - x + 49.0,
+                        bottom: 31.0,
+                    })
+                    .into();
+            }
             let end = if shape.corner { c.w } else { c.w - c.m + 9.0 };
             let at_page = c.view.page != Page::Pair || shape.corner;
             assert!(!at_page || near(own[2].right, end), "{}: {own:?}", c.what);
             // One line: the others stand in its middle, and in the corner of Windows a button is as high as it.
             if c.view.page == Page::Map && !c.asks() {
                 let settings = Rect::of(&c.any("IconButton")[0]).middle().y;
-                assert!(near(own[0].middle().y, settings), "{}: {own:?}", c.what);
+                let middle = own[0].middle().y;
+                assert!(shape.drawn || near(middle, settings), "{}: {own:?}", c.what);
                 assert!(near(settings, shape.line / 2.0), "{}: {settings}", c.what);
                 let mut icons: Vec<_> = c.any("IconButton").iter().map(Rect::of).collect();
                 icons.retain(|it| !own.contains(it));
@@ -1184,16 +1198,30 @@ fn only_a_double_click_on_the_free_line_fills_the_screen() {
 /// Something else lies under the pointer then.
 #[test]
 fn nothing_is_pressed_right_after_the_size_has_changed() {
-    let c = open("bar-windows-question", Theme::Light, (500, 480));
-    assert_eq!(c.press(captions(&c)[1].middle()), ["Maximize "]);
-    // Also when the desktop puts it to one half of the screen.
-    c.app.window().set_size(PhysicalSize::new(960, 1080));
-    mock_elapsed_time(Duration::from_millis(20));
-    let answers = c.on_top("Button");
-    let once = Rect::of(&answers[0]).middle();
-    assert_eq!(c.press(once), [""; 0]);
-    mock_elapsed_time(Duration::from_secs(1));
-    assert_eq!(c.press(once).len(), 1);
+    // Also when the desktop puts it to one half of the screen, or makes it only higher or wider.
+    for (w, h) in [(960, 1080), (500, 1080), (960, 480)] {
+        let c = open("bar-windows-question", Theme::Light, (500, 480));
+        assert_eq!(c.press(captions(&c)[1].middle()), ["Maximize "]);
+        c.app.window().set_size(PhysicalSize::new(w, h));
+        mock_elapsed_time(Duration::from_millis(20));
+        let answers = c.on_top("Button");
+        let once = Rect::of(&answers[0]).middle();
+        assert_eq!(c.press(once), [""; 0], "{w} {h}");
+        mock_elapsed_time(Duration::from_secs(1));
+        assert_eq!(c.press(once).len(), 1);
+    }
+}
+
+/// As on Windows: only the one for closing turns red below the hand.
+#[test]
+fn closing_turns_red_in_the_corner() {
+    let c = open("bar-windows", Theme::Light, (1060, 640));
+    for (i, own) in captions(&c).iter().enumerate() {
+        c.point(own.middle());
+        mock_elapsed_time(Duration::from_secs(1));
+        let below = c.draw().at(own.x + 3.0, own.y + 3.0);
+        assert_eq!(below == [0xc4, 0x2b, 0x1c], i == 2, "{i}: {below:?}");
+    }
 }
 
 /// Another computer may ask while one is being connected.

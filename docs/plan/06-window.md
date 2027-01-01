@@ -295,16 +295,22 @@ Rust code sets it once before the app is shown (`src/frame.rs`). Without that th
 | Where | Buttons | Line |
 |---|---|---|
 | Windows 10 | minimize, maximize, close, in the corner, 46 wide. Closing turns red | 48 |
+| Windows 11 | the same three, but Windows draws them, 30 high | 48 |
 | X11 without GNOME, and Wayland desktops that are not named here | the same three, round and as large as the others | 56 |
 | niri | maximize, close | 56 |
 | sway, i3, Hyprland | close | 56 |
-| Windows 11, macOS, GNOME, KDE on Wayland | close, until each has what fits there | 56 |
+| macOS, GNOME, KDE on Wayland | close, until each has what fits there | 56 |
 
+- On Windows 11 the frame of Windows reaches below the picture of the app at the top, and a small black window of ours in the corner keeps the
+  picture away from its buttons (`src/windows_bar.rs`). So the menu for placing an app opens over "maximize". The ground of the buttons follows
+  the page, the look and a question. If Windows refuses a part of that, the three of Windows 10 are there. Buttons as high as the line need the
+  Windows App SDK, and we do not have it.
 - A double click on the free part of the line maximizes, or leads back, where that button is. Both clicks have to meet the line: one for a button
   that has gone since does not count.
 - The buttons work while a question waits, but only with the mouse: the Tab key stays in the question.
 - They rest for half a second after the page has turned, as all buttons do: a double click on close must not answer the question that it brings up.
   When only the buttons of the page became others, they go on.
+- Closing from outside, as with Alt+F4 or the button of Windows 11, waits only where a question has just come.
 - The buttons of a page and of a question also wait half a second after the app has changed its size or has come to the front.
 - They stand there once for all pages, and the Tab key reaches them last. Over a question they stand once more, in the same place.
 - **Wayland lets no program end its own minimizing.** When the app is started again, it takes its window away and shows a new one of the same size, but
@@ -516,7 +522,7 @@ work at rest keep their limits.
 
 | | With the connection of `zbus` | With our own |
 |---|---|---|
-| Size | 9,217,840 bytes | 8,576,792 |
+| Size | 9,217,840 bytes | 8,576,984 |
 | Memory (PSS), with a portal / without a bus | 13,806 / 14,588 KiB | 12,888 / 13,749 |
 | Its own part of that (RssAnon), with a portal | 3,141 KiB | 2,971 |
 | Threads, with a portal / without a bus | 5 / 4 | 4 / 3 |

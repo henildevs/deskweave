@@ -2,6 +2,7 @@
 //! What the window asks of Windows: its dialog for files, its Explorer, and where things are on the screen.
 use crate::chooser::{Chosen, is_there};
 use crate::drag::Hand;
+use crate::windows_bar;
 use deskweave_ui::{App, Shape, frame::WINDOWS};
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{WinitWindowAccessor, winit::window::Window};
@@ -155,19 +156,20 @@ pub fn place(app: &App) {
             GetMonitorInfoW(monitor, &raw mut screen).ok().ok()?;
         }
         let at = window.outer_position().ok()?;
-        Some((screen.rcWork, at.x, at.y)) // without the taskbar
+        let edge = windows_bar::edge(handle(window)?);
+        Some((screen.rcWork, at.x + edge, at.y, edge)) // without the taskbar
     };
     let window = app.window();
-    if let Some((free, x, y)) = window.with_winit_window(screen).flatten() {
+    if let Some((free, x, y, edge)) = window.with_winit_window(screen).flatten() {
         // Slint makes the smallest height a whole number, and a larger one would end below the screen.
         app.set_room(((free.bottom - free.top) as f32 / window.scale_factor()).floor());
         let (x, y, width, height) = inside(&free, x, y, window.size());
-        window.set_size(PhysicalSize::new(width, height));
-        window.set_position(PhysicalPosition::new(x, y));
+        windows_bar::of_picture(|| window.set_size(PhysicalSize::new(width, height)));
+        window.set_position(PhysicalPosition::new(x - edge, y));
     }
 }
 
-/// Our three buttons on Windows 10. On Windows 11 it is not known yet what fits there: `None`.
+/// Windows 11 draws its own buttons. On Windows 10, or where it refuses that, there are ours.
 pub fn shape(app: &App) -> Option<Shape> {
     let is_10 = |window: &Window| {
         let colour = DWMWA_COLOR_DEFAULT; // what it has anyway
@@ -184,7 +186,17 @@ pub fn shape(app: &App) -> Option<Shape> {
         Some(set.is_err_and(|e| e.code() == E_INVALIDARG))
     };
     let is_10 = app.window().with_winit_window(is_10).flatten()?;
-    is_10.then_some(WINDOWS)
+    let window = app.window().with_winit_window(handle).flatten()?;
+    let of_windows = || windows_bar::take(window, app.window().scale_factor());
+    let its_own = (!is_10).then(of_windows).flatten();
+    Some(its_own.unwrap_or(WINDOWS))
+}
+
+/// What lies beside the buttons of Windows may have another colour now.
+pub fn tint(app: &App) {
+    if let Some(window) = app.window().with_winit_window(handle).flatten() {
+        windows_bar::tint(app, window);
+    }
 }
 
 /// The scale has changed: Windows makes the window as much larger, also past the end of the screen. The

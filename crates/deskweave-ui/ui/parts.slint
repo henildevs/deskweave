@@ -259,7 +259,7 @@ export component Captions inherits Rectangle {
         height: 32px - 2 * less;
         border-radius: Frame.shape.corner ? 0px : 15px;
         border-bottom-left-radius: Frame.shape.corner ? 8px : 15px;
-        background: !root.on-picture ? transparent : Frame.shape.corner ? root.ground.with-alpha(60%) : root.ground;
+        background: !root.on-picture || Frame.shape.drawn ? transparent : Frame.shape.corner ? root.ground.with-alpha(60%) : root.ground;
     }
     HorizontalLayout {
         x: root.right - Frame.wide;
@@ -268,7 +268,7 @@ export component Captions inherits Rectangle {
         height: root.on-picture ? 32px : Frame.shape.high;
         spacing: Frame.shape.gap;
         // Written once, because each copy of a button makes the program larger.
-        for act in Frame.shape.minimizes ? [Act.minimize, Act.maximize, Act.close] : Frame.shape.maximizes ? [Act.maximize, Act.close] : [Act.close]: own := IconButton {
+        for act in Frame.shape.drawn ? [] : Frame.shape.minimizes ? [Act.minimize, Act.maximize, Act.close] : Frame.shape.maximizes ? [Act.maximize, Act.close] : [Act.close]: own := IconButton {
             quick: true;
             width: Frame.shape.wide;
             height: parent.height;
