@@ -85,7 +85,9 @@ impl Surface {
         Ok(())
     }
 
-    /// One that macOS does not read. If it reads all, the oldest: then a picture may be seen half old for a moment.
+    /// One that macOS does not read. If it still has all, the oldest: `write` then waits until it is not read just now. That was
+    /// measured on a Mac without a graphics chip; with one, a picture may be seen half old for a moment. To wait here until one
+    /// is free cost more of the processor.
     fn free(&mut self) -> Result<Buffer, End> {
         let others = self.buffers.len().saturating_sub(1);
         let free = self.buffers[..others]
@@ -99,6 +101,12 @@ impl Surface {
                 lacks: None,
             }),
         }
+    }
+
+    /// Nothing moves: only what is seen stays. The next time another one is made.
+    pub fn rest(&mut self) {
+        let others = self.buffers.len().saturating_sub(1);
+        self.buffers.drain(..others);
     }
 
     /// It shows nothing, and keeps no memory.
@@ -263,6 +271,10 @@ mod tests {
             // As if macOS never stopped reading it.
             if n > 30 {
                 seen.memory.increment_use_count();
+            }
+            if n % 11 == 0 {
+                surface.rest();
+                assert_eq!(surface.buffers.len(), 1);
             }
         }
         assert_eq!(surface.buffers.len(), MOST);

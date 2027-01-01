@@ -178,6 +178,12 @@ impl Dots {
         Ok(())
     }
 
+    /// Nothing was drawn for a while.
+    pub fn rest(&mut self) {
+        self.below.rest();
+        self.above.rest();
+    }
+
     /// Gives a layer this area of the view. Its measures are not in dots, and begin at the bottom if nobody has turned them.
     fn fits(&self, layer: &CALayer, scene: &Scene, area: Area) {
         let all = self.view.bounds().size;

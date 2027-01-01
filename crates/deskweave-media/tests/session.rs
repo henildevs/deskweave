@@ -1358,6 +1358,49 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
     view.ends().await;
 }
 
+/// While much moves, a Mac takes turns with up to three memories for the view. At rest only the one that is seen stays.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_mac_gives_memory_back_at_rest() {
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("memory at rest: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let _alone = DESKTOP.lock().await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut show = End::new(Role::Show, "stops", &folder).await;
+    let mut view = End::begin(Role::View, "stops", None, None, 1.0, json!(blocks())).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    are_connected(&mut show, &mut view).await;
+    let its = view.process.id().to_string();
+    let memories = || {
+        let all = std::process::Command::new("footprint")
+            .args(["-p", &its])
+            .output();
+        let all = String::from_utf8(all.expect("it runs").stdout).expect("text");
+        let line = all
+            .lines()
+            .find(|line| line.trim_end().ends_with("IOSurface"));
+        println!("memory at rest: {line:?}");
+        let number =
+            line.and_then(|line| line.split_whitespace().rev().nth(1)?.parse::<u32>().ok());
+        number.unwrap_or_else(|| panic!("no memory of the view: {all}"))
+    };
+    tokio::time::sleep(5 * SECOND).await;
+    let moves = memories();
+    show.ends_the_film();
+    tokio::time::sleep(2 * SECOND).await;
+    let begin = Instant::now();
+    // macOS always has some small ones of its own.
+    while memories() >= moves {
+        assert!(begin.elapsed() < 20 * SECOND, "{moves} while it moves");
+        tokio::time::sleep(SECOND).await;
+    }
+    show.tell(&ToMedia::Stop).await;
+    view.ends().await;
+}
+
 /// The Dock asks an app for "Quit", and offers only "Force Quit" for one that has never told it that it is there.
 #[cfg(target_os = "macos")]
 #[tokio::test]

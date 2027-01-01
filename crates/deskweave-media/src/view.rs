@@ -75,6 +75,10 @@ const SHOWN: f64 = 60.0;
 /// While only parts are drawn, all of it is shown again this often. On X11 and Windows a part that another program had
 /// covered can get lost otherwise.
 const ALL: Duration = Duration::from_secs(1);
+/// When nothing was drawn for so long, memory that only takes turns is given back: 31 MB for each picture of 3584 x 2240. The
+/// next drawing makes all of it anew, so a clock that shows the seconds must not come to it.
+#[cfg(target_os = "macos")]
+const RESTS: Duration = Duration::from_secs(3);
 /// What was new in so many pictures before. Wayland takes turns with two buffers.
 const BEFORE: usize = 3;
 /// Its shape comes with up to 384 dots a side, and somebody could send it with a picture of a few dots.
@@ -212,6 +216,8 @@ struct App {
     is_x11: bool,
     /// The system makes a picture larger, for nearly nothing.
     can_stretch: bool,
+    #[cfg(target_os = "macos")]
+    rests_at: Option<Instant>,
     #[cfg(target_os = "macos")]
     green: objc2::rc::Retained<mac::Green>,
     /// Read before the fence, where the desktop does not draw them itself.
@@ -372,6 +378,8 @@ impl App {
             is_title_bar: false,
             is_x11: false,
             can_stretch: false,
+            #[cfg(target_os = "macos")]
+            rests_at: None,
             #[cfg(target_os = "macos")]
             green: mac::Green::new(),
             #[cfg(target_os = "linux")]
@@ -645,6 +653,10 @@ impl App {
     fn has_shown(&mut self, all: bool, now: Instant) {
         self.answers.has_drawn();
         let keeps = !cfg!(windows) && !self.is_x11;
+        #[cfg(target_os = "macos")]
+        {
+            self.rests_at = Some(now + RESTS);
+        }
         self.show_all = (!all && !keeps).then(|| self.show_all.unwrap_or(now + ALL));
         self.is_drawn();
     }
@@ -1067,6 +1079,13 @@ impl App {
         if is_due(self.show_all) || is_due(self.fit.sharp_at()) {
             self.redraw();
         }
+        #[cfg(target_os = "macos")]
+        if is_due(self.rests_at) {
+            self.rests_at = None;
+            if let Some((_, dots)) = &mut self.screen {
+                dots.rest();
+            }
+        }
         if self.pointer.next.is_some_and(|next| next <= now) {
             self.pointer_moves(now);
         }
@@ -1092,6 +1111,8 @@ impl App {
             draws[1],
             pointer,
             answer,
+            #[cfg(target_os = "macos")]
+            self.rests_at,
         ];
         next.into_iter().flatten().min()
     }
