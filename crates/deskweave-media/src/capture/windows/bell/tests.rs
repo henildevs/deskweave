@@ -165,3 +165,31 @@ fn what_a_turned_display_tells_is_named_as_it_is_seen() {
         assert_eq!((is.left, is.top, is.right, is.bottom), seen, "{turned:?}");
     }
 }
+
+#[test]
+fn on_a_turned_display_each_place_is_turned() {
+    let seen = |n: i32| RectInt32 {
+        X: 95 - n,
+        Y: 193 - 2 * n,
+        Width: 5,
+        Height: 7,
+    };
+    let mut bell = bell();
+    (bell.shown, bell.turned) = ((100, 200), DXGI_MODE_ROTATION_ROTATE180);
+    let moved = DXGI_OUTDUPL_MOVE_RECT {
+        DestinationRect: part(1),
+        ..DXGI_OUTDUPL_MOVE_RECT::default()
+    };
+    bell.changed(TOLD, &[moved], &[part(2)]);
+    assert_eq!(bell.pick(TOLD + NEAR), Some(vec![seen(1), seen(2)]));
+    // Nobody knows which one it means, so both count.
+    bell.pointed(2 * TOLD, part(3));
+    let all = bell.pick(2 * TOLD).expect("it heard everything");
+    let told = RectInt32 {
+        X: 3,
+        Y: 6,
+        Width: 5,
+        Height: 7,
+    };
+    assert!(all.contains(&told) && all.contains(&seen(3)), "{all:?}");
+}
