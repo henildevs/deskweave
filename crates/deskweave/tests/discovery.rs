@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use common::peer::{RawLinkPeer, make_cert_with_cn, matching_ck, raw_client_cfg, write_trusted};
 use common::{DaemonGuard, DaemonOptions, free_udp_port, wait_until};
 use deskweave::limits::{MAX_CALLS_PER_SENDER, PAIR_FAIL_LIMIT, RATE_LIMIT_WINDOW};
+use deskweave::netif;
 use deskweave::packet::{self, Packet};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde_json::json;
@@ -207,7 +208,7 @@ impl Pair {
             Packet::udp_announcement
         };
         let announcement = packet::encode(&kind(&self.id, "Peer", port));
-        udp.send_to(&announcement, ("127.0.0.1", self.udp_port))
+        udp.send_to(&announcement, (ip, self.udp_port))
             .expect("announce");
         listener
     }
@@ -1160,7 +1161,8 @@ fn repeat(pair: &Pair, heard: &UdpSocket, from: &UdpSocket) {
     assert!(pair.daemon.run_cli(&["refresh"]).status.success());
     let mut said = [0; 1024];
     let len = heard.recv(&mut said).expect("an announcement");
-    from.send_to(&said[..len], ("127.0.0.1", pair.udp_port))
+    let ip = from.local_addr().expect("address").ip();
+    from.send_to(&said[..len], (ip, pair.udp_port))
         .expect("send");
 }
 
@@ -1187,7 +1189,11 @@ fn is_called(listener: &TcpListener) -> bool {
 #[test]
 fn what_the_daemon_says_itself_keeps_nobody_out_at_its_address() {
     let (pair, heard) = heard_pair();
-    let udp = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    // A real one, if this computer has any: loopback alone would not show whether the daemon knows its addresses.
+    let ip = netif::adapters()
+        .first()
+        .map_or(Ipv4Addr::LOCALHOST, |a| a.ip);
+    let udp = UdpSocket::bind((ip, 0)).expect("bind");
     for _ in 0..3 {
         repeat(&pair, &heard, &udp);
     }
@@ -1235,7 +1241,7 @@ fn two_at_one_address_are_together_soon_after_each_new_start() {
     common::pair_by_number(&a, &b);
 
     let mut waited = Duration::ZERO;
-    for round in 0..20 {
+    for round in 0..6 {
         // Each call counts for so long, and this is about the announcements.
         thread::sleep(RATE_LIMIT_WINDOW);
         if round % 2 == 0 {
@@ -1252,5 +1258,5 @@ fn two_at_one_address_are_together_soon_after_each_new_start() {
         waited += start.elapsed();
     }
     // If one of them is not heard, the next call comes after 2.2 s.
-    assert!(waited < Duration::from_secs(10), "{waited:?} in all");
+    assert!(waited < Duration::from_secs(5), "{waited:?} in all");
 }

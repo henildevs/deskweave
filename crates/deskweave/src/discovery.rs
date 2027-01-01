@@ -70,9 +70,12 @@ pub fn announce_targets(
 
 pub fn bind_listen_socket(port: u16) -> io::Result<UdpSocket> {
     let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    sock.set_reuse_address(true)?;
-    #[cfg(unix)]
-    sock.set_reuse_port(true)?;
+    // Nobody shares a port that the system gives.
+    if port != 0 {
+        sock.set_reuse_address(true)?;
+        #[cfg(unix)]
+        sock.set_reuse_port(true)?;
+    }
     sock.set_broadcast(true)?;
     sock.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
     sock.set_nonblocking(true)?;
@@ -80,11 +83,7 @@ pub fn bind_listen_socket(port: u16) -> io::Result<UdpSocket> {
 }
 
 pub fn bind_send_only_socket() -> io::Result<UdpSocket> {
-    let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    sock.set_broadcast(true)?;
-    sock.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0).into())?;
-    sock.set_nonblocking(true)?;
-    UdpSocket::from_std(sock.into())
+    bind_listen_socket(0)
 }
 
 pub async fn announce(
