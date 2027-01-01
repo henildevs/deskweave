@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One device or this computer: always the same order.
-import { Now, Drag, Part, Ink, Press, Look, Act, Do, Say } from "tokens.slint";
+import { Frame, Now, Drag, Part, Ink, Press, Look, Act, Do, Say } from "tokens.slint";
 import { Words, Button, Back, IconButton, Icons, Lines, FileView, ProblemView, SightView, RowButton } from "parts.slint";
 
 // Once in the program for all rows of buttons. `full`: they share the whole width.
@@ -102,15 +102,14 @@ export component Side inherits Rectangle {
     property <string> title: part.title;
     changed title => { scroll.content-y = 0; }
     if part.takes && Drag.on == "": taker := Rectangle { border-width: 3px; border-color: root.ink.main; }
-    Back { x: root.m - 10px; y: 12px; width: self.preferred-width; ink: root.ink; act: Act.map; }
+    Back { x: root.m - 10px; y: (Frame.shape.line - 32px) / 2; width: self.preferred-width; ink: root.ink; act: Act.map; }
     HorizontalLayout {
-        x: parent.width - self.width - root.m + 9px;
-        y: 12px;
+        x: parent.width - self.width - Frame.room(root.m - 9px);
+        y: (Frame.shape.line - 32px) / 2;
         width: self.preferred-width;
         height: 32px;
         spacing: 4px;
         if root.can-edit: IconButton { icon: Icons.pen; hint: Say.edit; ink: root.ink; act: Act.edit; }
-        IconButton { icon: Icons.close; hint: Say.close; ink: root.ink; act: Act.close; }
     }
     scroll := Flickable {
         y: root.below;

@@ -120,7 +120,7 @@ component Grab inherits Rectangle {
     // `first`: it was not pulled before.
     callback pull(first: bool, x: length, y: length);
     callback let-go(aimed: bool);
-    function open() { if (!Do.wait) { Do.act(device.place == Place.middle ? Act.settings : Act.open, device.id); } }
+    function open() { if (!Do.waits(true)) { Do.act(device.place == Place.middle ? Act.settings : Act.open, device.id); } }
     touch := TouchArea {
         mouse-cursor: root.pulled ? grabbing : pointer;
         moved => {

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Connecting: a dark picture on top, in which the ribbons of the computers come closer, and one thing to do below it.
-import { Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile, Tip, Now } from "tokens.slint";
-import { Words, Icon, Icons, IconButton, Button, Meaning, Pressable } from "parts.slint";
+import { Frame, Look, Ink, Tone, Place, Act, Do, Say, Scene, Loom, Tie, Tile, Tip, Now } from "tokens.slint";
+import { Words, Icon, Icons, Button, Meaning, Pressable } from "parts.slint";
 
 // The picture is dark in both looks.
-global Dark {
+export global Dark {
+    out property <Ink> ink: { text: white, second: text, hover: #f4f2ec33, main: text };
     out property <color> ground: #1c2126;
     out property <color> text: #f4f2ec;
 }
@@ -235,6 +236,13 @@ export component Walk inherits Rectangle {
     // How large one step of the ribbons is, and one unit of what stands between them.
     property <float> scale: narrow ? art / 209.5px : Math.max(root.width / 780px, art / 290px);
     property <float> unit: narrow ? Math.min(root.width / 420px, art / 220px) : Math.min(root.width / 780px, art / 290px);
+    // From one thing to the next, how high it is, and where the first one begins.
+    property <length> pitch: (narrow ? 47 : 56) * unit * 1px;
+    property <length> high: (narrow ? 36 : 42) * unit * 1px;
+    property <length> first: (art - (scene.ties.length - 1) * pitch - high) / 2;
+    // In the lowest app three buttons would lie on the first name. Then all of it lies lower, as far as there is room.
+    property <length> lower: !narrow || !Frame.shape.maximizes || scene.ties.length == 0 ? 0px
+        : Math.max(0px, Math.min(first, (Frame.shape.corner ? 33px : 42px) - first - (high - 17 * unit * 1px) / 2));
     property <int> pixels-wide: Math.round(root.width / 1phx);
     property <int> pixels-high: Math.round(art / 1phx);
     property <float> step: scale * 1px / 1phx;
@@ -255,7 +263,7 @@ export component Walk inherits Rectangle {
         clip: true;
         for piece[i] in Loom.pieces: Image {
             x: i * Math.ceil(root.pixels-wide / 20) * 1phx;
-            y: piece.top * 1phx;
+            y: piece.top * 1phx + root.lower;
             width: piece.picture.width * 1phx;
             height: piece.picture.height * 1phx;
             source: piece.picture;
@@ -286,10 +294,8 @@ export component Walk inherits Rectangle {
             }
         }
         for tie[i] in root.scene.ties: Named {
-            property <length> high: (root.narrow ? 36 : 42) * root.unit * 1px;
-            property <length> pitch: (root.narrow ? 47 : 56) * root.unit * 1px;
-            y: (parent.height - (root.scene.ties.length - 1) * self.pitch - self.high) / 2 + (root.narrow ? 0 : 3) * root.unit * 1px + i * self.pitch;
-            height: self.high;
+            y: root.first + root.lower + (root.narrow ? 0 : 3) * root.unit * 1px + i * root.pitch;
+            height: root.high;
             at: i;
             tie: tie;
             unit: root.unit * 1px;
@@ -427,21 +433,6 @@ export component Walk inherits Rectangle {
                     }
                 }
             }
-        }
-    }
-    // On its own ground, because the cloth may lie under it. The last one for the Tab key.
-    Rectangle {
-        x: parent.width - 40px;
-        y: 10px;
-        width: 30px;
-        height: 30px;
-        border-radius: 15px;
-        background: Dark.ground;
-        IconButton {
-            ink: { text: white, second: Dark.text, hover: #f4f2ec33, main: Dark.text };
-            icon: Icons.close;
-            hint: Say.close;
-            act: Act.close;
         }
     }
 }

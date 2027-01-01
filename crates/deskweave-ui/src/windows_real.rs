@@ -17,12 +17,14 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, mouse_event,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    mouse_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowRect, GetWindowTextW, IDOK, MINMAXINFO, PostMessageW,
-    SPI_GETWORKAREA, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos,
-    SetDlgItemTextW, SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETMINMAXINFO,
+    FindWindowExW, FindWindowW, GetWindowRect, GetWindowTextW, IDOK, IsIconic, IsZoomed,
+    MINMAXINFO, PostMessageW, SPI_GETWORKAREA, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION,
+    SendMessageW, SetCursorPos, SetDlgItemTextW, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
+    WM_GETMINMAXINFO,
 };
 use windows::core::{HSTRING, w as wide};
 
@@ -68,6 +70,7 @@ fn first() {
         assert!(unsafe { LoadLibraryW(name) }.is_err());
 
         the_hand();
+        the_buttons_of_the_app();
         the_dialog();
         explorer();
 
@@ -148,6 +151,111 @@ fn the_hand() {
     let expected = [200.0, 100.0].map(|n: f32| (n / scale) as i32);
     assert_eq!(held, expected.into());
     at_last("it is let go", || look(hand).is_none().then_some(()));
+}
+
+/// Or a server of its age. Its taskbar is lower, too.
+fn is_10() -> bool {
+    let version = Command::new("cmd").args(["/c", "ver"]).output();
+    let version = String::from_utf8(version.expect("it runs").stdout).expect("letters");
+    let build = version
+        .split('.')
+        .nth(2)
+        .and_then(|n| n.parse::<u32>().ok());
+    build.expect(&version) < 22_000
+}
+
+/// Our three buttons: Windows 10 has them, and Windows 11 only here.
+fn the_buttons_of_the_app() {
+    let has_three = look(|d| {
+        let app = d.app.upgrade().expect("a window");
+        let has = app.global::<deskweave_ui::Frame>().get_shape().maximizes;
+        frame::put(&app, frame::WINDOWS);
+        has
+    });
+    assert_eq!(has_three, is_10());
+
+    let scale = look(|d| d.app.upgrade().expect("a window").window().scale_factor());
+    // From the right end of the line, or from its left one.
+    let point = |x: f32, y: f32| {
+        let r = rect();
+        let from = if x < 0.0 { r.right } else { r.left };
+        let at = (from + (x * scale) as i32, r.top + (y * scale) as i32);
+        // SAFETY: Only numbers go in.
+        unsafe { SetCursorPos(at.0, at.1) }.expect("it moves");
+        sleep(Duration::from_millis(100));
+    };
+    let finger = |what| {
+        // SAFETY: Only numbers go in.
+        unsafe { mouse_event(what, 0, 0, 0, 0) };
+        sleep(Duration::from_millis(40));
+    };
+    let click = || {
+        // Another page may have come, and then all buttons rest for a moment.
+        at_last("a page that can be pressed", || {
+            let rests = |d: &Desk| {
+                let app = d.app.upgrade().expect("a window");
+                app.global::<deskweave_ui::Do>().invoke_waits(true)
+            };
+            (!look(rests)).then_some(())
+        });
+        finger(MOUSEEVENTF_LEFTDOWN);
+        finger(MOUSEEVENTF_LEFTUP);
+    };
+    let [minimize, maximize, close] = [-115.0, -69.0, -23.0];
+    // SAFETY: The window lives, and it only asks.
+    let is_large = || unsafe { IsZoomed(HWND(handle() as _)) }.as_bool();
+    // SAFETY: See above.
+    let is_away = || unsafe { IsIconic(HWND(handle() as _)) }.as_bool();
+    let becomes = |what: &str, is: &dyn Fn() -> bool, so: bool| {
+        at_last(what, || (is() == so).then_some(()));
+        // What a system draws while it changes the size takes a moment.
+        sleep(Duration::from_millis(700));
+    };
+    let small = rect();
+    for _ in 0..2 {
+        point(maximize, 24.0);
+        click();
+        becomes("as large as the screen", &is_large, true);
+        let drawn = |d: &Desk| {
+            let app = d.app.upgrade().expect("a window");
+            app.global::<deskweave_ui::Frame>().get_maximized()
+        };
+        until("the button leads back", drawn);
+        point(maximize, 24.0);
+        click();
+        becomes("as before", &is_large, false);
+        assert_eq!(rect(), small);
+
+        point(300.0, 24.0);
+        click();
+        click();
+        becomes("large by a double click", &is_large, true);
+        point(300.0, 24.0);
+        click();
+        click();
+        becomes("small by a double click", &is_large, false);
+        assert_eq!(rect(), small);
+
+        // A second start brings it back.
+        point(minimize, 24.0);
+        click();
+        becomes("put away", &is_away, true);
+        let home = std::env::current_exe().expect("a path");
+        let home = home.parent().expect("a folder");
+        ends_well(window(home, "by_hand::second"), "the second window");
+        becomes("it is back", &is_away, false);
+        assert_eq!(rect(), small);
+        until("it draws again", |d| {
+            !d.app.upgrade().expect("a window").window().is_minimized()
+        });
+    }
+    // Let go somewhere else.
+    point(close, 24.0);
+    finger(MOUSEEVENTF_LEFTDOWN);
+    point(minimize, 24.0);
+    finger(MOUSEEVENTF_LEFTUP);
+    sleep(Duration::from_millis(500));
+    assert!(!is_away() && !is_large());
 }
 
 /// Somebody types the name of a file into the dialog of Windows. Then closes the one for a folder.
@@ -351,9 +459,10 @@ fn set_screen(width: i32, height: i32, step: i32) -> RECT {
         assert_eq!(set, DISP_CHANGE_SUCCESSFUL);
         SystemParametersInfoW(SET_SCALE, step as u32, None, SPIF_UPDATEINIFILE).expect("a scale");
     }
+    let taskbar = if is_10() { 40 } else { 48 };
     let expected = RECT {
         right: width,
-        bottom: height - 12 * (4 + step), // the taskbar is 48 high
+        bottom: height - taskbar * (4 + step) / 4,
         ..RECT::default()
     };
     at_last("the taskbar has its new size", || {
