@@ -51,6 +51,8 @@
   desktops. A double click on the free part of the line at the top makes the app as large as the screen, and one more leads back. On niri there is only
   the one for maximizing. On Windows 11 the buttons are those of Windows itself, with its menu for placing an app. Macs, GNOME, and KDE with
   Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
+- On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
+  starts again, the app follows as soon as the portal is back.
 
 **On a Mac**
 

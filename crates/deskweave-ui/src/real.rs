@@ -392,6 +392,7 @@ fn one() {
         until("the daemon runs, and the window started it", |d| {
             d.away.is_none() && d.all["status"].is_object()
         });
+        until("dark as its desktop", is_dark);
         let pid = daemon_pid();
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("it runs");
         let session = stat.rsplit(") ").next().expect("fields").split(' ').nth(3);
@@ -482,6 +483,7 @@ fn one() {
                 && files[1].part > 0.0
                 && files[1].size == "1.1 GB"
         });
+        until("light since the desktop is", |d| !is_dark(d));
         stop_it();
         let rest = move |d: &Desk| {
             let part = view(&d.known(), &d.open).right;
@@ -1399,11 +1401,41 @@ impl Portal {
             false => w::SEND,
         };
         assert_eq!(title, title_of(folder));
+        let light = (
+            "org.freedesktop.appearance",
+            "color-scheme",
+            zbus::zvariant::Value::U32(2),
+        );
+        let (path, interface) = (
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        );
+        let told = bus.emit_signal(None::<&str>, path, interface, "SettingChanged", &light);
+        told.await.expect("told");
         let uri = |path: &str| format!("file://{}", path.replace(' ', "%20"));
         let uris: Vec<_> = chosen.lines().map(uri).collect();
         let how = u32::from(uris.is_empty());
         answer(&call, bus, HashMap::from([("uris", uris.into())]), how).await
     }
+}
+
+/// The same desktop: it is dark, until somebody chooses files.
+struct Dark;
+
+#[zbus::interface(name = "org.freedesktop.portal.Settings")]
+impl Dark {
+    fn read_one(&self, _group: &str, key: &str) -> zbus::fdo::Result<zbus::zvariant::OwnedValue> {
+        match key {
+            "color-scheme" => Ok(1u32.into()),
+            _ => Err(zbus::fdo::Error::Failed("no such setting".into())),
+        }
+    }
+}
+
+fn is_dark(d: &Desk) -> bool {
+    d.app
+        .upgrade()
+        .is_some_and(|app| app.global::<Look>().get_dark())
 }
 
 /// The same desktop: it writes down what it was to show.
@@ -1798,7 +1830,8 @@ fn two_computers() {
     let portal = zbus::connection::Builder::address(address.trim())
         .and_then(|b| b.name("org.freedesktop.portal.Desktop"))
         .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", portal))
-        .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", folders));
+        .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", folders))
+        .and_then(|b| b.serve_at("/org/freedesktop/portal/desktop", Dark));
     let _portal = zbus::block_on(portal.expect("right names").build()).expect("a portal");
     let mut screens = Vec::new();
     for (me, display) in [("a", ":91"), ("b", ":92")] {

@@ -111,7 +111,7 @@ async fn work(mut wish: Ask, says: &File, to: &mut OwnedWriteHalf, gone: impl Fu
     // Before the pictures, so that no display goes unseen.
     let mut displays = Displays::here();
     let bus = async {
-        let bus = dbus::connect(&dbus::bus_path()?).await?;
+        let bus = dbus::connect(&dbus::bus_address()?).await?;
         // The bus and the displays are open, and there is nothing else to open.
         process::fence(false).map_err(|_| "no fence")?;
         Ok(bus)
