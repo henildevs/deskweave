@@ -126,6 +126,8 @@ mod accesskit;
 mod muda;
 #[cfg(xdg_desktop_settings)]
 mod xdg_desktop_settings;
+#[cfg(xdg_desktop_settings)]
+pub use xdg_desktop_settings::{DesktopSetting, DesktopTeller, set_desktop_settings_source};
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod wasm_input_helper;
