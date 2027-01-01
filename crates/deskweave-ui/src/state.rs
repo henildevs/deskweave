@@ -368,7 +368,7 @@ pub struct View {
     pub can_place: bool,
     /// Another device can be connected.
     pub can_add: bool,
-    /// How much of the files is sent, from 0 to 1, and how long the rest takes.
+    /// How much of the files is there, from 0 to 1, if a screen shows it, and how long the rest takes.
     pub sent: Option<f32>,
     pub drag: Option<String>,
     pub remains: String,
@@ -587,8 +587,8 @@ fn page(known: &Known, open: &Open) -> View {
         _ => Course::Beside,
     };
     view.said = known.moved();
+    view.sent = known.on_the_way().map(|way| way.0.part);
     if let Some(sending) = &known.sending {
-        view.sent = Some(sending.part);
         view.remains = sending.how.clone();
     }
     view.drag.clone_from(&known.drag);

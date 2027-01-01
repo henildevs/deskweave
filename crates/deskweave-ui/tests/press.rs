@@ -2872,10 +2872,11 @@ fn how_things_are_is_said() {
 /// The edge follows in small steps, and nothing runs when there is none to draw.
 #[test]
 fn the_edge_follows_the_files() {
-    let (mut known, open) = made_up::situation("map-sending").unwrap();
+    let (known, open) = made_up::situation("map-sending").unwrap();
     let c = open_this("map-sending", &known, &open, Theme::Light, (1060, 640));
     let now = || c.app.global::<deskweave_ui::Now>().get_part();
-    let mut sent = |part: f32| {
+    let sent = |part: f32| {
+        let mut known = known.clone();
         known.sending = Some(made_up::sending(part));
         show(&c.app, view(&known, &open));
     };
@@ -2901,6 +2902,15 @@ fn the_edge_follows_the_files() {
     assert_eq!(slint::platform::duration_until_next_timer_update(), None);
     sent(0.1);
     assert!(near(0.1), "others go");
+
+    // It is away: no screen shows them, so nothing runs.
+    let mut away = known.clone();
+    away.devices.iter_mut().for_each(|d| d.here = false);
+    for part in [0.3, 0.6] {
+        away.sending = Some(made_up::sending(part));
+        show(&c.app, view(&away, &open));
+        assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    }
 
     // Nobody can see it. Then it is where it should be.
     deskweave_ui::loads::cover(&c.app, true);

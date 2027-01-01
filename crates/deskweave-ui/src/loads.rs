@@ -3,6 +3,7 @@
 //! follows softly. A timer runs only while there is a step to draw.
 
 use crate::{App, Loom, Now};
+use slint::winit_030::{WinitWindowAccessor, winit::window::Window};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::Cell;
 use std::time::Duration;
@@ -38,7 +39,7 @@ pub fn go(app: &App, part: Option<f32>, alone: bool) {
     let Some(part) = part else {
         return TIMER.with(Timer::stop);
     };
-    if IS_COVERED.get() || app.window().is_minimized() {
+    if IS_COVERED.get() || is_minimized(app) {
         return TIMER.with(Timer::stop);
     }
     let is_calm = app.global::<Loom>().get_calm();
@@ -52,14 +53,19 @@ pub fn go(app: &App, part: Option<f32>, alone: bool) {
     TIMER.with(|timer| {
         if !timer.running() && is_behind() {
             timer.start(TimerMode::Repeated, PACE, move || {
-                let is_seen = |app: &App| !app.window().is_minimized();
-                let app = app.upgrade().filter(is_seen);
+                let app = app.upgrade().filter(|app| !is_minimized(app));
                 if !app.is_some_and(|app| step(&app)) {
                     TIMER.with(Timer::stop);
                 }
             });
         }
     });
+}
+
+/// Slint itself knows only what the app has asked for, not what the desktop did.
+fn is_minimized(app: &App) -> bool {
+    let is = |window: &Window| window.is_minimized() == Some(true);
+    app.window().with_winit_window(is).unwrap_or(false)
 }
 
 /// Whether there is a step to draw.
