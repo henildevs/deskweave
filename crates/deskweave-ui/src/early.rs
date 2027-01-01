@@ -500,6 +500,20 @@ mod tests {
         assert_eq!(says(&desk, "b")[0], "1 file arrived", "only the new one");
     }
 
+    /// A second press on "Send again" would send them twice.
+    #[test]
+    fn what_did_not_arrive_goes_as_soon_as_it_is_sent_again() {
+        let mut desk = two();
+        ours(&mut desk, 6, "b", &["x", "y"]);
+        hear(&mut desk, &[&job(6, "out", "b", "running", [0, 2])]);
+        let old = with_why(job(6, "out", "b", "failed", [1, 2]), "broken_off");
+        hear(&mut desk, &[&old]);
+        assert_eq!(says(&desk, "b")[3], "Send the rest");
+        let next = job(7, "out", "b", "running", [0, 1]);
+        desk.hears("files", json!({ "transfers": [next, old] }));
+        assert_eq!(says(&desk, "b"), [""; 4]);
+    }
+
     #[test]
     fn all_that_waits_for_one_is_said_and_stopped_together() {
         let mut desk = two();
