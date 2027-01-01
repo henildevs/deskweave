@@ -3,7 +3,6 @@
 //! The connection of the service to the session bus, beside all else on its one thread.
 
 use std::io::{self, ErrorKind};
-use std::path::Path;
 use std::rc::Rc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,7 +14,7 @@ use zbus::Message;
 use zbus::connection::socket::{ReadHalf, WriteHalf};
 use zbus::message::Type;
 
-pub use crate::bus::{BUS_NAME, LOST, NO_BUS, Problem, TIMEOUT, bus_path, to_bus};
+pub use crate::bus::{Address, BUS_NAME, LOST, NO_BUS, Problem, TIMEOUT, bus_address, to_bus};
 use crate::bus::{Incoming, LONGEST, LONGEST_LINE, this_user};
 
 /// So many pieces are read without a pause. A short message is two: its start and the rest. The socket never makes us wait
@@ -37,15 +36,16 @@ pub struct Connection {
 
 pub type Sender = Rc<Mutex<OwnedWriteHalf>>;
 
-pub async fn connect(path: &Path) -> Result<Connection, Problem> {
-    let socket = timeout(TIMEOUT, UnixStream::connect(path)).await;
+pub async fn connect(address: &Address) -> Result<Connection, Problem> {
+    let socket = timeout(TIMEOUT, UnixStream::connect(address.path())).await;
     let mut socket = socket.map_err(|_| NO_BUS)?.map_err(|_| NO_BUS)?;
     let user = this_user().map_err(|_| NO_BUS)?.to_string();
     // The number of the user as text, and that in hexadecimal digits.
     let user: String = user.bytes().map(|b| format!("{b:x}")).collect();
-    say(&mut socket, &format!("\0AUTH EXTERNAL {user}\r\n"), "OK ").await?;
+    let who = format!("\0AUTH EXTERNAL {user}\r\n");
+    say(&mut socket, &who, address.greeting()).await?;
     // It may refuse that. Then only the input of a portal does not come.
-    say(&mut socket, "NEGOTIATE_UNIX_FD\r\n", "").await?;
+    say(&mut socket, "NEGOTIATE_UNIX_FD\r\n", b"").await?;
     socket.write_all(b"BEGIN\r\n").await.map_err(|_| NO_BUS)?;
     let (from, to) = socket.into_split();
     let mut connection = Connection {
@@ -74,7 +74,7 @@ pub async fn connect(path: &Path) -> Result<Connection, Problem> {
 }
 
 /// One line to the bus, and its answer, before the messages begin.
-async fn say(socket: &mut UnixStream, line: &str, wanted: &str) -> Result<(), Problem> {
+async fn say(socket: &mut UnixStream, line: &str, wanted: &[u8]) -> Result<(), Problem> {
     let answer = async {
         socket.write_all(line.as_bytes()).await?;
         let mut answer = Vec::new();
@@ -87,7 +87,7 @@ async fn say(socket: &mut UnixStream, line: &str, wanted: &str) -> Result<(), Pr
                 return Err(ErrorKind::InvalidData.into());
             }
         }
-        io::Result::Ok(answer.starts_with(wanted.as_bytes()))
+        io::Result::Ok(answer.starts_with(wanted))
     };
     match timeout(TIMEOUT, answer).await {
         Ok(Ok(true)) => Ok(()),
@@ -130,6 +130,7 @@ pub async fn send(to: &Sender, message: &Message) -> Result<(), Problem> {
 #[cfg(test)]
 pub mod tests {
     use std::os::fd::{AsFd, OwnedFd};
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use tokio::net::UnixListener;
@@ -172,7 +173,8 @@ pub mod tests {
             bus.write_all(answer.data()).await.expect("write");
             bus
         };
-        tokio::join!(connect(&path), bus)
+        let address = path.into();
+        tokio::join!(connect(&address), bus)
     }
 
     /// The next one, if nothing else comes with it.
@@ -403,6 +405,30 @@ pub mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_number_of_the_bus_is_the_one_in_its_address() {
+        for (number, is_it) in crate::bus::tests::NUMBERS {
+            let folder = tempfile::tempdir().expect("folder");
+            let path = folder
+                .path()
+                .join("bus")
+                .into_os_string()
+                .into_encoded_bytes();
+            let address = Address::new(path, number);
+            let listener = UnixListener::bind(address.path()).expect("bind");
+            let bus = async {
+                let (mut bus, _) = listener.accept().await.expect("accept");
+                bus.write_all(b"OK 12ab\r\n").await.expect("write");
+                bus.shutdown().await.expect("no more");
+                let mut heard = String::new();
+                bus.read_to_string(&mut heard).await.expect("read");
+                heard
+            };
+            let (_, heard) = tokio::join!(connect(&address), bus);
+            assert_eq!(heard.contains("NEGOTIATE"), is_it, "{number:?}");
+        }
+    }
+
     /// The clock of the test jumps when all wait.
     #[tokio::test(start_paused = true)]
     async fn a_bus_that_does_not_greet_us_is_none() {
@@ -418,7 +444,8 @@ pub mod tests {
                     stays.then_some(bus)
                 };
                 let start = tokio::time::Instant::now();
-                let both = async { tokio::join!(connect(&path), bus) };
+                let address = path.into();
+                let both = async { tokio::join!(connect(&address), bus) };
                 let both = timeout(TIMEOUT * 4, both).await;
                 let (connection, _bus) = both.expect("it still waits for the bus");
                 assert_eq!(connection.map(|_| ()), Err(NO_BUS), "{says:.20} {stays}");
@@ -433,7 +460,7 @@ pub mod tests {
             let (connection, _bus) = greets.expect("it still waits for its name");
             assert_eq!(connection.map(|_| ()), Err(NO_BUS), "{gives_name:?}");
         }
-        let nobody = connect(Path::new("/nobody/is/here")).await;
+        let nobody = connect(&PathBuf::from("/nobody/is/here").into()).await;
         assert_eq!(nobody.map(|_| ()), Err(NO_BUS));
     }
 

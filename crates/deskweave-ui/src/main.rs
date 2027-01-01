@@ -41,7 +41,7 @@ use daemon::{Answers, Away, News, No, Steps};
 #[cfg(not(target_os = "macos"))]
 use deskweave_ui::frame;
 use deskweave_ui::{App, Do, Look, end_typing, show};
-use deskweave_ui::{state::*, window, words as w};
+use deskweave_ui::{loads, state::*, window, words as w};
 use dropping::hear_drag;
 use early::{Sent, why_files};
 use known::bar;
@@ -72,6 +72,8 @@ const LINK_AGAIN: Duration = Duration::from_secs(3);
 
 /// How long a word stands there, and one about something that went wrong.
 const SAID: Duration = Duration::from_secs(10);
+/// Files that take less are told only when they are there.
+const SHOWS: Duration = Duration::from_millis(300);
 const WARNED: Duration = Duration::from_secs(30);
 /// So long what has come stands where its progress was.
 const ARRIVED: Duration = Duration::from_secs(10);
@@ -152,6 +154,8 @@ struct Desk {
     asks_again: bool,
     /// The transfer that runs, when we first saw it, and how much of it was there then.
     speed: Option<(u64, Instant, f64)>,
+    /// Since when files are on their way.
+    loads: Option<Instant>,
     /// What this window sends.
     sent: Vec<Sent>,
     /// Files hang over the window.
@@ -180,6 +184,9 @@ struct Desk {
     /// How often it was drawn.
     #[cfg(test)]
     draws: usize,
+    /// How often the system was asked whether something may move.
+    #[cfg(test)]
+    calm_asked: usize,
     /// Who got what was dropped, and how many files.
     #[cfg(test)]
     gave: Vec<(String, usize)>,
@@ -258,6 +265,47 @@ fn release_later() {
     });
 }
 
+/// What the desktop says of the app.
+fn heard(app: &slint::Weak<App>, event: &WindowEvent) {
+    // Whoever looks at another window does not look at the text.
+    match event {
+        WindowEvent::Focused(false) => in_window(|desk| {
+            desk.hide();
+            #[cfg(not(target_os = "macos"))]
+            daemon::front(false);
+            #[cfg(target_os = "linux")]
+            if let Some(listener) = &desk.listener {
+                listener.focus_lost();
+            }
+        }),
+        // Draws again: "2 minutes ago" may be an hour ago by now.
+        WindowEvent::Focused(true) => in_window(|desk| {
+            #[cfg(not(target_os = "macos"))]
+            daemon::front(true);
+            desk.is_back();
+            desk.updated = daemon::was_replaced();
+            // The disk with the folder may be there again.
+            if desk.all["files"]["why"] == "folder_missing" {
+                desk.look_at("files");
+            }
+            if desk.waits_for_system() {
+                desk.look_at("kvm");
+            }
+            desk.look_for_line_again();
+        }),
+        WindowEvent::Occluded(is_covered) => {
+            if let Some(app) = app.upgrade() {
+                loads::cover(&app, *is_covered);
+            }
+        }
+        #[cfg(windows)]
+        WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(app.clone()),
+        #[cfg(windows)]
+        WindowEvent::ThemeChanged(_) => in_window(|_| {}),
+        _ => {}
+    }
+}
+
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
     deskweave_core::starts();
@@ -277,8 +325,7 @@ fn open() -> Result<App, slint::PlatformError> {
     app.on_resized(|| drop(slint::invoke_from_event_loop(see)));
     #[cfg(target_os = "linux")]
     let is_first = std::cell::Cell::new(true);
-    #[cfg(windows)]
-    let scaled = app.as_weak();
+    let seen = app.as_weak();
     app.window().on_winit_window_event(move |_, event| {
         // From now on it has a connection to the desktop.
         #[cfg(target_os = "linux")]
@@ -291,38 +338,7 @@ fn open() -> Result<App, slint::PlatformError> {
         // A pointer over a button draws, too.
         #[cfg(target_os = "macos")]
         release_later();
-        // Whoever looks at another window does not look at the text.
-        match event {
-            WindowEvent::Focused(false) => in_window(|desk| {
-                desk.hide();
-                #[cfg(not(target_os = "macos"))]
-                daemon::front(false);
-                #[cfg(target_os = "linux")]
-                if let Some(listener) = &desk.listener {
-                    listener.focus_lost();
-                }
-            }),
-            // Draws again: "2 minutes ago" may be an hour ago by now.
-            WindowEvent::Focused(true) => in_window(|desk| {
-                #[cfg(not(target_os = "macos"))]
-                daemon::front(true);
-                desk.is_back();
-                desk.updated = daemon::was_replaced();
-                // The disk with the folder may be there again.
-                if desk.all["files"]["why"] == "folder_missing" {
-                    desk.look_at("files");
-                }
-                if desk.waits_for_system() {
-                    desk.look_at("kvm");
-                }
-                desk.look_for_line_again();
-            }),
-            #[cfg(windows)]
-            WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(scaled.clone()),
-            #[cfg(windows)]
-            WindowEvent::ThemeChanged(_) => in_window(|_| {}),
-            _ => {}
-        }
+        heard(&seen, event);
         EventResult::Propagate
     });
     let weak = app.as_weak();
@@ -377,6 +393,16 @@ fn close() {
 
 /// Changes something and draws. What is drawn may press something itself, so the desk is free then.
 fn with(change: impl FnOnce(&mut Desk)) {
+    let mut change = Some(change);
+    change_and_draw(&mut |desk| {
+        if let Some(change) = change.take() {
+            change(desk);
+        }
+    });
+}
+
+/// The same for all, so that it is in the program only once.
+fn change_and_draw(change: &mut dyn FnMut(&mut Desk)) {
     let drawn = DESK.with_borrow_mut(|desk| {
         let desk = desk.as_mut()?;
         let was = desk.open.clone();
@@ -438,6 +464,11 @@ fn tells_time(known: &Known, open: &Open) -> bool {
 /// The same from another thread. When the window is closed, nobody needs it any more.
 fn in_window(change: impl FnOnce(&mut Desk) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || with(change));
+}
+
+/// Something is told differently by then.
+fn draw_after(time: Duration) {
+    later(time, |_| ());
 }
 
 fn later(time: Duration, change: impl FnOnce(&mut Desk) + 'static) {
@@ -505,6 +536,7 @@ impl Desk {
             turned: Instant::now(),
             asks_again: false,
             speed: None,
+            loads: None,
             sent: Vec::new(),
             drags: false,
             looks: 0,
@@ -522,6 +554,8 @@ impl Desk {
             held: Vec::new(),
             #[cfg(test)]
             draws: 0,
+            #[cfg(test)]
+            calm_asked: 0,
             #[cfg(test)]
             gave: Vec::new(),
             #[cfg(test)]
@@ -724,10 +758,11 @@ impl Desk {
             let new = (id, Instant::now(), t["bytesDone"].as_f64()?);
             Some(self.speed.filter(|old| old.0 == id).unwrap_or(new))
         });
+        self.loading();
         self.sending();
         // What waits a moment longer is said.
         if answers::list(&self.all["files"]["transfers"]).any(early::may_begin) {
-            later(early::AT_ONCE, |_| ());
+            draw_after(early::AT_ONCE);
         }
         if let Some(failed) = failed.filter(|_| self.all["files"].is_object()) {
             self.sees_broken(&failed);
@@ -774,6 +809,25 @@ impl Desk {
         if self.known().devices.iter().all(|d| d.copied.is_empty()) {
             self.hide();
         }
+    }
+
+    /// They began just now.
+    fn is_new(&self) -> bool {
+        self.loads.is_some_and(|since| since.elapsed() < SHOWS)
+    }
+
+    /// Files are on their way, or not any more.
+    fn loading(&mut self) {
+        let is_loading = answers::transfer(&self.all).is_some();
+        if is_loading && self.loads.is_none() {
+            // A little later, or it could be too early by a hair. What is over by then need not ask.
+            later(SHOWS + Duration::from_millis(10), |desk| {
+                if desk.loads.is_some() {
+                    desk.ask_calm();
+                }
+            });
+        }
+        self.loads = is_loading.then(|| self.loads.unwrap_or_else(Instant::now));
     }
 
     /// The picture that the open device has copied last. Nobody sees it on another page, or while the app is minimized.
@@ -1938,6 +1992,21 @@ mod tests {
         app.window().set_minimized(true);
         assert_eq!((asks(&mut desk), width(&desk)), (0, 0));
         assert!(desk.picture.is_none());
+    }
+
+    #[test]
+    fn a_covered_app_draws_no_step() {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().expect("a window");
+        let part = |part| {
+            loads::go(&app, Some(part), true);
+            app.global::<deskweave_ui::Now>().get_part()
+        };
+        assert_eq!(part(0.5), 0.5);
+        heard(&app.as_weak(), &WindowEvent::Occluded(true));
+        assert_eq!(part(0.25), 0.5);
+        heard(&app.as_weak(), &WindowEvent::Occluded(false));
+        assert_eq!(part(0.25), 0.25);
     }
 
     #[test]

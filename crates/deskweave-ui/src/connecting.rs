@@ -465,6 +465,24 @@ impl Desk {
         }
     }
 
+    /// Whether the system wants that nothing moves.
+    pub(super) fn ask_calm(&mut self) {
+        #[cfg(test)]
+        {
+            self.calm_asked += 1;
+        }
+        if self.app.upgrade().is_none() {
+            return;
+        }
+        chooser::is_calm(|calm| {
+            in_window(move |desk| {
+                if let Some(app) = desk.app.upgrade() {
+                    app.global::<deskweave_ui::Loom>().set_calm(calm);
+                }
+            });
+        });
+    }
+
     /// Something else was opened.
     pub(super) fn entered(&mut self, was: &Open) {
         self.hide();
@@ -476,24 +494,18 @@ impl Desk {
             self.undo = None;
         }
         let is_new = matches!(self.open, Open::Pair(_)) && !matches!(was, Open::Pair(_));
-        if is_new && self.app.upgrade().is_some() {
-            chooser::is_calm(|calm| {
-                in_window(move |desk| {
-                    if let Some(app) = desk.app.upgrade() {
-                        app.global::<deskweave_ui::Loom>().set_calm(calm);
-                    }
-                });
-            });
+        if is_new {
+            self.ask_calm();
         }
         match self.open {
             Open::Pair(Step::Open) => {
                 if self.away.is_none() {
                     self.press(vec![("refresh", json!({}))], |_, _| {});
                 }
-                later(FINDS, |_| {});
+                draw_after(FINDS);
             }
-            Open::Pair(Step::Go) => later(GOES_OVER, |_| {}),
-            Open::Pair(Step::Allow | Step::Desktop | Step::Stands) => later(FINDS, |_| {}),
+            Open::Pair(Step::Go) => draw_after(GOES_OVER),
+            Open::Pair(Step::Allow | Step::Desktop | Step::Stands) => draw_after(FINDS),
             Open::Pair(_) => {}
             _ => {
                 self.going = Going {

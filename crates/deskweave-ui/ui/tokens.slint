@@ -219,6 +219,8 @@ export global Do {
     // An address that was typed.
     in-out property <string> address;
     public function go(what: Act, of: string) {
+        // The second click of a double click must not stop the next files, too.
+        if (what == Act.stop) { moved = animation-tick(); }
         act(what, what == Act.walk && of == "call" ? "call " + address : of);
     }
     // One sign of a text.

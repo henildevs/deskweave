@@ -18,8 +18,8 @@ use rustix::net::{
 use zbus::Message;
 
 use crate::bus::{
-    BUS_NAME, Incoming, LONGEST, LONGEST_LINE, LOST, NO_BUS, Problem, TIMEOUT, reply_to, serial,
-    this_user, to_bus,
+    Address, BUS_NAME, Incoming, LONGEST, LONGEST_LINE, LOST, NO_BUS, Problem, TIMEOUT, reply_to,
+    serial, this_user, to_bus,
 };
 
 /// For each question that needs no answer of a person. The bus itself gives a program 25 s to start.
@@ -36,38 +36,38 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn open(path: &Path) -> Result<Self, Problem> {
-        Self::with(path, LONGEST)
+    pub fn open(address: &Address) -> Result<Self, Problem> {
+        Self::with(address, LONGEST)
     }
 
     /// `longest`: messages above this are thrown away.
-    pub fn with(path: &Path, longest: usize) -> Result<Self, Problem> {
+    pub fn with(address: &Address, longest: usize) -> Result<Self, Problem> {
         let end = Instant::now() + TIMEOUT;
-        let socket = open(path).map_err(|_| NO_BUS)?;
+        let socket = open(address.path()).map_err(|_| NO_BUS)?;
         let mut bus = Self {
             socket,
             name: String::new(),
             incoming: Incoming::new(longest),
         };
-        bus.introduce(end).map_err(|_| NO_BUS)?;
+        bus.introduce(address.greeting(), end).map_err(|_| NO_BUS)?;
         let hello = to_bus("Hello", &()).map_err(|_| NO_BUS)?;
         let name = bus.ask(&hello, end).map_err(|_| NO_BUS)?;
         bus.name = name.body().deserialize().map_err(|_| NO_BUS)?;
         Ok(bus)
     }
 
-    fn introduce(&mut self, end: Instant) -> io::Result<()> {
+    fn introduce(&mut self, greeting: &[u8], end: Instant) -> io::Result<()> {
         // The number of the user as text, and that in hexadecimal digits.
         let user = this_user()?.to_string();
         let user: String = user.bytes().map(|b| format!("{b:x}")).collect();
-        self.say(&format!("\0AUTH EXTERNAL {user}\r\n"), "OK ", end)?;
+        self.say(&format!("\0AUTH EXTERNAL {user}\r\n"), greeting, end)?;
         // It may refuse that. Then only a file cannot be shown in its folder.
-        self.say("NEGOTIATE_UNIX_FD\r\n", "", end)?;
+        self.say("NEGOTIATE_UNIX_FD\r\n", b"", end)?;
         self.socket.write_all(b"BEGIN\r\n")
     }
 
     /// One line to the bus, and its answer, before the messages begin.
-    fn say(&mut self, line: &str, wanted: &str, end: Instant) -> io::Result<()> {
+    fn say(&mut self, line: &str, wanted: &[u8], end: Instant) -> io::Result<()> {
         self.socket.write_all(line.as_bytes())?;
         let mut answer = Vec::new();
         // It says nothing more until we answer.
@@ -80,7 +80,7 @@ impl Connection {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
-        match answer.starts_with(wanted.as_bytes()) {
+        match answer.starts_with(wanted) {
             true => Ok(()),
             false => Err(io::ErrorKind::PermissionDenied.into()),
         }
@@ -195,6 +195,7 @@ fn open(path: &Path) -> io::Result<UnixStream> {
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
     use std::thread::{sleep, spawn};
 
     use super::*;
@@ -213,7 +214,7 @@ mod tests {
             then(bus);
         });
         let start = Instant::now();
-        let end = Connection::open(&path).map(drop);
+        let end = Connection::open(&path.into()).map(drop);
         assert!(start.elapsed() < TIMEOUT + Duration::from_secs(2));
         bus.join().expect("the bus");
         end.expect_err("it greeted us")
@@ -235,7 +236,35 @@ mod tests {
             assert_eq!(bus(lines, drop), NO_BUS, "{lines:?}");
         }
         for path in ["/nobody/is/here", "\0nobody is here either"] {
-            assert_eq!(Connection::open(path.as_ref()).map(drop), Err(NO_BUS));
+            assert_eq!(
+                Connection::open(&PathBuf::from(path).into()).map(drop),
+                Err(NO_BUS)
+            );
+        }
+    }
+
+    #[test]
+    fn the_number_of_the_bus_is_the_one_in_its_address() {
+        for (number, is_it) in crate::bus::tests::NUMBERS {
+            let folder = tempfile::tempdir().expect("folder");
+            let path = folder
+                .path()
+                .join("bus")
+                .into_os_string()
+                .into_encoded_bytes();
+            let address = Address::new(path, number);
+            let listener = UnixListener::bind(address.path()).expect("bind");
+            let bus = spawn(move || {
+                let (mut bus, _) = listener.accept().expect("accept");
+                bus.write_all(b"OK 12ab\r\n").expect("write");
+                bus.shutdown(std::net::Shutdown::Write).expect("no more");
+                let mut heard = String::new();
+                bus.read_to_string(&mut heard).expect("read");
+                heard
+            });
+            let _ = Connection::open(&address);
+            let heard = bus.join().expect("the bus");
+            assert_eq!(heard.contains("NEGOTIATE"), is_it, "{number:?}");
         }
     }
 

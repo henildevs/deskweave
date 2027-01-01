@@ -345,6 +345,10 @@ pub const NAMES: &[&str] = &[
     "away",
     "may-come",
     "not-got",
+    "map-sending",
+    "map-sending-folder",
+    "map-coming",
+    "map-to-phone",
     "map-files-wait",
     "map-not-finished",
     "map-stopped",
@@ -744,6 +748,23 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             let lines = [w::NOT_FINISHED, &w::so_far(1, 3, true)];
             known.early = vec![early("mac", lines, "disk_full", 0, "")];
             mac()
+        }
+        "map-sending" | "map-coming" | "map-to-phone" => {
+            let to = if name == "map-to-phone" {
+                "phone"
+            } else {
+                "mac"
+            };
+            known.sending = Some(Sending {
+                to: to.into(),
+                incoming: name == "map-coming",
+                ..sending(0.4)
+            });
+            Open::Map
+        }
+        "map-sending-folder" => {
+            known.sending = Some(sending_a_folder(None, w::IS_COUNTING));
+            Open::Map
         }
         "map-files-wait" => {
             gone(&mut known, 0);

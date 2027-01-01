@@ -66,7 +66,7 @@ impl Desk {
         let is_away = |app: App| !app.window().is_visible() || app.window().is_minimized();
         if self.minimized || self.app.upgrade().is_some_and(is_away) {
             // It is on its way to the front, and not every desktop says when it is there.
-            return later(SEEN, |_| {});
+            return draw_after(SEEN);
         }
         self.question = Some((number, id.clone(), None));
         let shown = json!({ "do": "shown", "id": id, "number": number });

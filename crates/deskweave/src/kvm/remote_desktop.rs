@@ -258,7 +258,7 @@ impl RemoteDesktop {
     /// Waits as long as the user takes to answer.
     /// `again`: not without a permission, which may go while this begins.
     pub async fn open(
-        bus: &Path,
+        bus: &dbus::Address,
         token: &Token,
         is_gnome: bool,
         again: bool,
@@ -999,8 +999,9 @@ pub(super) mod tests {
             change(&mut world);
             Desk::talk(stream, Rc::new(RefCell::new(world))).await
         };
+        let bus = path.into();
         let both =
-            async { tokio::join!(accept, RemoteDesktop::open(&path, token, is_gnome, false)) };
+            async { tokio::join!(accept, RemoteDesktop::open(&bus, token, is_gnome, false)) };
         soon(both).await
     }
 
