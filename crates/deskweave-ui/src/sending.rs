@@ -272,8 +272,10 @@ mod tests {
         assert!(!is_shown(), "it can be over in a moment");
         // Nothing more is heard of it, and still it is drawn.
         let before = ask(|desk| desk.draws);
+        assert_eq!(ask(|desk| desk.calm_asked), 0, "not yet");
         i_slint_backend_testing::mock_elapsed_time(SHOWS * 2);
         assert_eq!(ask(|desk| desk.draws), before + 1);
+        assert_eq!(ask(|desk| desk.calm_asked), 1, "whether it may move");
         with(|desk| desk.loads = desk.loads.map(|since| since - SHOWS));
         assert!(is_shown());
         hear(2, "running");
@@ -281,6 +283,9 @@ mod tests {
         hear(2, "done");
         hear(3, "running");
         assert!(!is_shown(), "a new one");
+        hear(3, "done");
+        i_slint_backend_testing::mock_elapsed_time(SHOWS * 2);
+        assert_eq!(ask(|desk| desk.calm_asked), 1, "nothing was shown");
     }
 
     #[test]

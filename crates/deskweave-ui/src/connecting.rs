@@ -466,7 +466,11 @@ impl Desk {
     }
 
     /// Whether the system wants that nothing moves.
-    pub(super) fn ask_calm(&self) {
+    pub(super) fn ask_calm(&mut self) {
+        #[cfg(test)]
+        {
+            self.calm_asked += 1;
+        }
         if self.app.upgrade().is_none() {
             return;
         }

@@ -883,23 +883,22 @@ fn stop(sending: &Sending) -> Press {
 fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let here = known.is_here(device);
     let place = known.place(device);
-    let sending = known.sending.as_ref().filter(|s| s.to == device.id && here);
+    let way = known.on_the_way().filter(|way| way.0.to == device.id);
     // That it controls this computer is said below this one, where the pointer is.
     let told = here && known.driven != device.id;
     let theirs = device.problem.as_ref().filter(|p| !p.ours);
     let needs_you = told && (device.emergency || theirs.is_some_and(asks));
     let note = note(device).filter(|_| told);
     // What somebody has to do comes first.
-    let news = !device.came.is_empty() && !needs_you && sending.is_none();
+    let news = !device.came.is_empty() && !needs_you && way.is_none();
     let early = known
         .early_of(device)
-        .filter(|_| !needs_you && !news && sending.is_none());
+        .filter(|_| !needs_you && !news && way.is_none());
     let [first, second] = early.map_or([""; 2], |early| [&*early.lines[0], &*early.lines[1]]);
     let is_on_map = place != Place::Nowhere;
-    let way = known.on_the_way().filter(|way| way.0.to == device.id);
     let shown = way.filter(|way| !way.1).map(|way| way.0);
     let line = match note {
-        _ if sending.is_some() && is_on_map => "",
+        _ if way.is_some() && is_on_map => "",
         // Where its progress was.
         _ if news => &device.came,
         // In the row below there is room for one: what has ended says that, the others how much it is.
@@ -1895,6 +1894,12 @@ mod tests {
             |known: &Known| shown(known, "phone", &Open::Map).map(|it| it.starts_with(' '));
         known.sending.as_mut().expect("above").is_new = true;
         assert_eq!(nothing(&known), [true; 2], "it can be over in a moment");
+        known.devices[2].came = "3 files arrived".into();
+        let is = shown(&known, "phone", &Open::Map);
+        assert!(
+            is[1].ends_with("3 files arrived"),
+            "what has come stays: {is:?}"
+        );
         known.sending = Some(sends("phone", false));
         known.devices[2].here = false;
         assert_eq!(nothing(&known), [true; 2], "it is away");

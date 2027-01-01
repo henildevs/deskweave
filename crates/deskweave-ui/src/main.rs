@@ -180,6 +180,9 @@ struct Desk {
     /// How often it was drawn.
     #[cfg(test)]
     draws: usize,
+    /// How often the system was asked whether something may move.
+    #[cfg(test)]
+    calm_asked: usize,
     /// Who got what was dropped, and how many files.
     #[cfg(test)]
     gave: Vec<(String, usize)>,
@@ -259,6 +262,45 @@ fn release_later() {
     });
 }
 
+/// What the desktop says of the app.
+fn heard(app: &slint::Weak<App>, event: &WindowEvent) {
+    // Whoever looks at another window does not look at the text.
+    match event {
+        WindowEvent::Focused(false) => in_window(|desk| {
+            desk.hide();
+            #[cfg(not(target_os = "macos"))]
+            daemon::front(false);
+            #[cfg(target_os = "linux")]
+            if let Some(listener) = &desk.listener {
+                listener.focus_lost();
+            }
+        }),
+        // Draws again: "2 minutes ago" may be an hour ago by now.
+        WindowEvent::Focused(true) => in_window(|desk| {
+            #[cfg(not(target_os = "macos"))]
+            daemon::front(true);
+            desk.is_back();
+            desk.updated = daemon::was_replaced();
+            // The disk with the folder may be there again.
+            if desk.all["files"]["why"] == "folder_missing" {
+                desk.look_at("files");
+            }
+            if desk.waits_for_system() {
+                desk.look_at("kvm");
+            }
+            desk.look_for_line_again();
+        }),
+        WindowEvent::Occluded(is_covered) => {
+            if let Some(app) = app.upgrade() {
+                loads::cover(&app, *is_covered);
+            }
+        }
+        #[cfg(windows)]
+        WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(app.clone()),
+        _ => {}
+    }
+}
+
 /// The window stays hidden until it is clear that there is no other one.
 fn open() -> Result<App, slint::PlatformError> {
     deskweave_core::starts();
@@ -276,8 +318,6 @@ fn open() -> Result<App, slint::PlatformError> {
     app.on_resized(|| drop(slint::invoke_from_event_loop(see)));
     #[cfg(target_os = "linux")]
     let is_first = std::cell::Cell::new(true);
-    #[cfg(windows)]
-    let scaled = app.as_weak();
     let seen = app.as_weak();
     app.window().on_winit_window_event(move |_, event| {
         // From now on it has a connection to the desktop.
@@ -291,41 +331,7 @@ fn open() -> Result<App, slint::PlatformError> {
         // A pointer over a button draws, too.
         #[cfg(target_os = "macos")]
         release_later();
-        // Whoever looks at another window does not look at the text.
-        match event {
-            WindowEvent::Focused(false) => in_window(|desk| {
-                desk.hide();
-                #[cfg(not(target_os = "macos"))]
-                daemon::front(false);
-                #[cfg(target_os = "linux")]
-                if let Some(listener) = &desk.listener {
-                    listener.focus_lost();
-                }
-            }),
-            // Draws again: "2 minutes ago" may be an hour ago by now.
-            WindowEvent::Focused(true) => in_window(|desk| {
-                #[cfg(not(target_os = "macos"))]
-                daemon::front(true);
-                desk.is_back();
-                desk.updated = daemon::was_replaced();
-                // The disk with the folder may be there again.
-                if desk.all["files"]["why"] == "folder_missing" {
-                    desk.look_at("files");
-                }
-                if desk.waits_for_system() {
-                    desk.look_at("kvm");
-                }
-                desk.look_for_line_again();
-            }),
-            WindowEvent::Occluded(is_covered) => {
-                if let Some(app) = seen.upgrade() {
-                    loads::cover(&app, *is_covered);
-                }
-            }
-            #[cfg(windows)]
-            WindowEvent::ScaleFactorChanged { .. } => windows_shell::place_again(scaled.clone()),
-            _ => {}
-        }
+        heard(&seen, event);
         EventResult::Propagate
     });
     let weak = app.as_weak();
@@ -527,6 +533,8 @@ impl Desk {
             held: Vec::new(),
             #[cfg(test)]
             draws: 0,
+            #[cfg(test)]
+            calm_asked: 0,
             #[cfg(test)]
             gave: Vec::new(),
             #[cfg(test)]
@@ -782,13 +790,21 @@ impl Desk {
         }
     }
 
+    /// They began just now.
+    fn is_new(&self) -> bool {
+        self.loads.is_some_and(|since| since.elapsed() < SHOWS)
+    }
+
     /// Files are on their way, or not any more.
     fn loading(&mut self) {
         let is_loading = answers::transfer(&self.all).is_some();
         if is_loading && self.loads.is_none() {
-            // A little later, or it could be too early by a hair.
-            draw_after(SHOWS + Duration::from_millis(10));
-            self.ask_calm();
+            // A little later, or it could be too early by a hair. What is over by then need not ask.
+            later(SHOWS + Duration::from_millis(10), |desk| {
+                if desk.loads.is_some() {
+                    desk.ask_calm();
+                }
+            });
         }
         self.loads = is_loading.then(|| self.loads.unwrap_or_else(Instant::now));
     }
@@ -1931,6 +1947,21 @@ mod tests {
         app.window().set_minimized(true);
         assert_eq!((asks(&mut desk), width(&desk)), (0, 0));
         assert!(desk.picture.is_none());
+    }
+
+    #[test]
+    fn a_covered_app_draws_no_step() {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = App::new().expect("a window");
+        let part = |part| {
+            loads::go(&app, Some(part), true);
+            app.global::<deskweave_ui::Now>().get_part()
+        };
+        assert_eq!(part(0.5), 0.5);
+        heard(&app.as_weak(), &WindowEvent::Occluded(true));
+        assert_eq!(part(0.25), 0.5);
+        heard(&app.as_weak(), &WindowEvent::Occluded(false));
+        assert_eq!(part(0.25), 0.25);
     }
 
     #[test]

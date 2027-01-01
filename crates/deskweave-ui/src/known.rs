@@ -91,8 +91,8 @@ impl Desk {
                 };
             }
         }
-        if let (Some(sending), Some(since)) = (&mut known.sending, self.loads) {
-            sending.is_new = since.elapsed() < SHOWS;
+        if let Some(sending) = &mut known.sending {
+            sending.is_new = self.is_new();
         }
         if let (Some(sending), Some((_, since, before))) = (&mut known.sending, self.speed) {
             let transfer = answers::transfer(&self.all).unwrap_or(&Value::Null);

@@ -151,12 +151,12 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/apt-cache-window
-          key: ubuntu-24.04-apt-v1-window-xvfb-xdotool-fontconfig-xkbcommon-xcursor-xi-xrandr-dbus
+          key: ubuntu-24.04-apt-v2-window-xvfb-xdotool-x11utils-fontconfig-xkbcommon-xcursor-xi-xrandr-dbus
       - name: Install what the window is built and measured with
         if: runner.os == 'Linux'
         run: >-
           scripts/apt-cached.sh /tmp/apt-cache-window "${{ steps.apt-cache.outputs.cache-hit }}"
-          xvfb xdotool libfontconfig-dev libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 dbus-daemon
+          xvfb xdotool x11-utils libfontconfig-dev libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 dbus-daemon
       - run: cargo fmt -p deskweave-ui -p deskweave-cloth --check
       - run: cargo clippy -p deskweave-ui -p deskweave-cloth --all-targets --locked -- -D warnings
         if: runner.os == 'Linux'

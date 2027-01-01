@@ -8,10 +8,10 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::Cell;
 use std::time::Duration;
 
-/// At most ten steps a second. A Mac draws the whole app for each, so there it is half of that.
-const PACE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 200 } else { 100 });
+/// At most five steps a second. Each one wakes the app three times on Linux, and a Mac draws the whole app for it.
+const PACE: Duration = Duration::from_millis(200);
 /// Of what is missing, this part comes with each step.
-const FOLLOWS: f32 = 0.33;
+const FOLLOWS: f32 = 0.5;
 /// So many steps are there in all: about one for each pixel of a screen on the map.
 const STEPS: f32 = 160.0;
 /// The same where the system says that nothing should move.
@@ -37,6 +37,8 @@ pub fn go(app: &App, part: Option<f32>, alone: bool) {
         return TIMER.with(Timer::stop);
     };
     if IS_COVERED.get() || is_minimized(app) {
+        // Nothing of it is drawn, so the next one is drawn at once.
+        AT.set(Some((part, f32::MAX)));
         return TIMER.with(Timer::stop);
     }
     let is_calm = app.global::<Loom>().get_calm();
@@ -50,8 +52,8 @@ pub fn go(app: &App, part: Option<f32>, alone: bool) {
     TIMER.with(|timer| {
         if !timer.running() && is_behind() {
             timer.start(TimerMode::Repeated, PACE, move || {
-                let app = app.upgrade().filter(|app| !is_minimized(app));
-                if !app.is_some_and(|app| step(&app)) {
+                // Not whether it is minimized: that is asked four times a second with what the service says.
+                if !app.upgrade().is_some_and(|app| step(&app)) {
                     TIMER.with(Timer::stop);
                 }
             });

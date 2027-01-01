@@ -133,10 +133,11 @@ impl Desk {
         let mut all = Vec::new();
         for device in devices.iter().filter(|_| self.away.is_none()) {
             let mut it = Early::default();
-            // Nothing old is said while files go there.
+            // Nothing old is said while files go there. What has arrived stays until they are shown.
             let is_told = self.waits_for(device, &mut it)
-                || !answers::goes_to(&self.all, &device.id)
-                    && (self.not_sent(device, &mut it) || self.not_got(device, &mut it));
+                || (self.not_sent(device, &mut it) || self.not_got(device, &mut it))
+                    && (!answers::goes_to(&self.all, &device.id)
+                        || it.done.is_some() && self.is_new());
             if is_told {
                 it.of.clone_from(&device.id);
                 all.push(it);
@@ -302,6 +303,7 @@ impl Desk {
     /// Of transfers that something else has begun, too, the end is told. Not before the answer to a press is here: it
     /// has the number of the one that this app has begun.
     pub(super) fn sees_all(&mut self) {
+        let is_new = self.is_new();
         let all = &self.all;
         let is_old = |sent: &Sent| {
             let ended = sent.ended.map_or(0, |at| at.elapsed().as_millis() as u64);
@@ -309,7 +311,7 @@ impl Desk {
             files(all, "out", &sent.to).any(|t| t["at"].as_u64() > Some(ended))
         };
         self.sent
-            .retain(|sent| sent.number.is_some() || !is_old(sent));
+            .retain(|sent| sent.number.is_some() || is_new && sent.is_done() || !is_old(sent));
         self.sees_rests();
         let jobs = self.all["files"]["transfers"].as_array();
         for t in jobs.into_iter().flatten() {
@@ -469,6 +471,33 @@ mod tests {
             number: Some(json!(id)),
             ..Sent::new(to.into(), files.collect())
         });
+    }
+
+    #[test]
+    fn what_has_arrived_stays_until_the_next_files_are_shown() {
+        let mut desk = two();
+        ours(&mut desk, 6, "b", &["x", "y", "z"]);
+        hear(&mut desk, &[&job(6, "out", "b", "running", [0, 3])]);
+        let old = job(6, "out", "b", "done", [3, 3]);
+        hear(&mut desk, &[&old]);
+        let arrived = says(&desk, "b");
+        assert_eq!(arrived[0], "3 files arrived");
+        sleep(Duration::from_millis(3));
+        let at = now();
+        let next = |state: &str, done| {
+            let mut next = job(7, "out", "b", state, [done, 1]);
+            next["at"] = json!(at);
+            next
+        };
+        let transfers = json!({ "transfers": [next("running", 0), old] });
+        desk.hears("files", transfers);
+        desk.follow();
+        assert_eq!(says(&desk, "b"), arrived, "they can be over in a moment");
+        desk.loads = desk.loads.map(|since| since - SHOWS);
+        assert_eq!(says(&desk, "b")[1..3], ["", "moves"]);
+        sleep(Duration::from_millis(3));
+        hear(&mut desk, &[&next("done", 1), &old]);
+        assert_eq!(says(&desk, "b")[0], "1 file arrived", "only the new one");
     }
 
     #[test]
