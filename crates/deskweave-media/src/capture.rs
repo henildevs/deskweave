@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The picture of the main display, for each system in its own way. For who uses it they all look the same.
+//! The picture of one display, for each system in its own way. For who uses it they all look the same.
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -258,7 +258,7 @@ impl AsFd for Screen {
     }
 }
 
-/// The main display of Windows.
+/// One display of Windows, first the main one.
 #[cfg(windows)]
 pub use windows::Windows as Screen;
 
