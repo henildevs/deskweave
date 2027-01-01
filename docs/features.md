@@ -611,9 +611,9 @@ asks and answers, and shows the picture if the program `deskweave-media` lies be
   screen has fewer dots than this one. At first it is about as large as it is for a person over there. The magnifying glass in the bar
   shows it dot for dot, and back; it is there whenever the two differ.
 - With several screens the one who looks can go from one to the next, with the small screens in the bar above the picture. So far this
-  works with X11, sway, Hyprland and labwc. On those three a turned screen is not among them. The question is the same, and one yes counts
-  for all of them; "MacBook sees all 3 screens" stands here while somebody looks. GNOME and KDE show the one that you pick in the question
-  of the desktop.
+  works on Windows and with X11, sway, Hyprland and labwc. On those last three a turned screen is not among them. The question is the
+  same, and one yes counts for all of them; "MacBook sees all 3 screens" stands here while somebody looks. GNOME and KDE show the one that
+  you pick in the question of the desktop.
 
 ## Leaving features out of the program
 

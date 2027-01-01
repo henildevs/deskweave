@@ -41,6 +41,7 @@ pub struct Signal {
     is_new_layout: AtomicBool,
     is_dark: AtomicBool,
     was_dark: AtomicBool,
+    was_rung: AtomicBool,
 }
 
 impl Signal {
@@ -58,6 +59,7 @@ impl Signal {
             is_new_layout: AtomicBool::new(false),
             is_dark: AtomicBool::new(false),
             was_dark: AtomicBool::new(false),
+            was_rung: AtomicBool::new(false),
         })
     }
 
@@ -114,6 +116,15 @@ impl Signal {
     /// Now, or at some time since the last question.
     pub fn was_dark(&self) -> bool {
         self.was_dark.swap(self.is_dark(), SeqCst)
+    }
+
+    /// Somebody wants something from the thread that takes the pictures.
+    pub fn ring(&self) {
+        self.set(&self.was_rung);
+    }
+
+    pub fn was_rung(&self) -> bool {
+        self.was_rung.swap(false, SeqCst)
     }
 
     pub(super) fn dark(&self, is_dark: bool) {
@@ -326,6 +337,17 @@ mod tests {
             assert_eq!(signal.was_lost(), message == WM_DWMCOMPOSITIONCHANGED);
         }
     }
+
+    #[test]
+    fn a_ring_wakes_it_and_is_told_once() {
+        let signal = Signal::new(Box::new(|| {})).expect("an event");
+        signal.ring();
+        let begin = std::time::Instant::now();
+        signal.wait(Some(Duration::from_secs(20)));
+        assert!(begin.elapsed() < Duration::from_secs(10), "nobody woke");
+        assert_eq!((signal.was_rung(), signal.was_rung()), (true, false));
+    }
+
     #[test]
     fn it_knows_whether_the_display_is_dark() {
         let signal = Arc::new(Signal::new(Box::new(|| {})).expect("an event"));
