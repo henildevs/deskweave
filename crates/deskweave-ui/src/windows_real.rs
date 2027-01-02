@@ -18,16 +18,16 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    mouse_event,
+    EnableWindow, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, mouse_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetClientRect, GetForegroundWindow, GetShellWindow, GetWindowRect,
     GetWindowTextW, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDOK, IsIconic, IsZoomed, MINMAXINFO,
     PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SPI_GETWORKAREA, SPIF_UPDATEINIFILE,
-    SW_RESTORE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos, SetDlgItemTextW,
-    SetForegroundWindow, ShowWindowAsync, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
-    WM_GETMINMAXINFO, WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
+    SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos,
+    SetDlgItemTextW, SetForegroundWindow, ShowWindowAsync, SystemParametersInfoW, WM_CLOSE,
+    WM_COMMAND, WM_GETMINMAXINFO, WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
 };
 use windows::core::{HSTRING, w as wide};
 
@@ -272,6 +272,15 @@ fn the_buttons_of_the_app() {
         look(rests).then_some(())
     });
     becomes("it is back", &is_away, false);
+    at_last("it is in front, as after a click on the taskbar", || {
+        // SAFETY: It is only asked to come.
+        let _ = unsafe { SetForegroundWindow(HWND(handle() as _)) };
+        let has_it = |d: &Desk| {
+            let app = d.app.upgrade().expect("a window");
+            app.window().with_winit_window(Window::has_focus)
+        };
+        (look(has_it) == Some(true)).then_some(())
+    });
     // Let go somewhere else.
     point(close, 15.0);
     finger(MOUSEEVENTF_LEFTDOWN);
@@ -661,6 +670,18 @@ fn scaled() {
             sleep(Duration::from_millis(500)); // a second start takes a moment longer
         }
 
+        // A dialog of the app is open, and then everything is put away.
+        // SAFETY: The window lives.
+        unsafe {
+            let _ = EnableWindow(window, false);
+            let _ = ShowWindowAsync(window, SW_MINIMIZE);
+        }
+        at_last("put away with a dialog", is_away);
+        starts();
+        at_last("back with a dialog", || is_away().is_none().then_some(()));
+        // SAFETY: See above.
+        let _ = unsafe { EnableWindow(window, true) };
+
         for (way, comes_back) in ways {
             for step in [1, 0] {
                 put_away();
@@ -735,10 +756,8 @@ fn is_whole(way: &str, step: i32, size: [i32; 2]) {
             let app = d.app.upgrade().expect("a window");
             let window = app.window();
             let (now, scale) = (window.size(), window.scale_factor());
-            let near = |is: u32, wanted: i32| (is as i32 - wanted).abs() <= 2;
             scale == (4 + step) as f32 / 4.0
-                && near(now.width, size[0])
-                && near(now.height, size[1])
+                && [now.width, now.height].map(|n| n as i32) == size
                 && is_filled(d)
         })
     };

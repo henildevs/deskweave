@@ -229,11 +229,10 @@ pub fn comes_back(app: &App, forward: fn()) -> bool {
         let is_away = |app: App| app.window().with_winit_window(Window::is_minimized)?;
         let is_back = app.upgrade().and_then(is_away) == Some(false);
         left -= 1;
+        // Not before: to come forward asks for it once more. At the end it does: while a dialog is open, Windows lets
+        // nobody bring the app back with such a message.
         if is_back || left == 0 {
             BACK.with(Timer::stop);
-        }
-        // Not before: to come forward asks for it once more.
-        if is_back {
             forward();
         }
     };
