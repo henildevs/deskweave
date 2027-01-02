@@ -38,8 +38,8 @@ MAX_CLI_BYTES=458752
 MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
   # Linux links the libraries for the desktop's portals and for Wayland input, macOS does not.
-  # 4390912 until the messages to the desktop were built in one place: 4344496 measured then, and room for 20 KB.
-  MAX_DAEMON_BYTES=4366336
+  # 4366336 until functions with the same code were there once: 4309360 measured then. Room for the lock screen of Hyprland.
+  MAX_DAEMON_BYTES=4337664
   # Total RSS is mostly the program file itself, which the system can drop at any time, and swings by
   # several 100 KiB from run to run (at most 6668 in 47 runs of CI): a backstop. What the
   # daemon allocates itself (RssAnon) is the strict, repeatable limit.
@@ -49,13 +49,14 @@ if [[ "$OS" == "Linux" ]]; then
   SEARCH_RSS_KIB=32
   SEARCH_ANON_KIB=8
   if [[ -n "$KIND" ]]; then
-    # 2117632 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve.
-    MAX_DAEMON_BYTES=2150400
+    # 2150400 until functions with the same code were there once: 2129272 measured then.
+    MAX_DAEMON_BYTES=2142208
     MAX_RSS_KIB=4608
     MAX_ANON_KIB=384
   fi
 elif [[ "$OS" == "Darwin" ]]; then
-  # 2617344 until plan 23a, 2650112 until plan 23b, for the same reasons.
+  # 2617344 until plan 23a: the number is checked with a PAKE, which needs the arithmetic of a curve. 2650112 until plan 23b: one
+  # computer chooses for both.
   MAX_DAEMON_BYTES=2658304
   MAX_RSS_KIB=6144
   SEARCH_RSS_KIB=72
