@@ -97,7 +97,7 @@ export component App inherits Window {
     preferred-height: 672px; // the settings down to "Turn off for now", and "Done"
     min-width: 380px;
     min-height: Math.min(480px, room);
-    no-frame: Frame.wide > 0px;
+    no-frame: Frame.shape.wide > 0px;
     // Else the outermost pixels of a button in the corner would not press it.
     property <bool> fills: !root.no-frame || (root.maximized && Frame.shape.maximizes);
     changed fills => { Frame.maximized = root.fills; }
@@ -111,9 +111,13 @@ export component App inherits Window {
 
     // A double click or a held key must not answer the next question too.
     public function turned() {
+        root.shifted();
+        keys.focus();
+    }
+    // The buttons of the app itself have changed places. Whoever types goes on.
+    public function shifted() {
         Do.turned = animation-tick();
         Do.turns += 1;
-        keys.focus();
     }
     // The same for the buttons alone. The keyboard stays where it is.
     public function waits() { Do.moved = animation-tick(); }
@@ -132,6 +136,8 @@ export component App inherits Window {
     // For the buttons of the app itself.
     property <bool> connects: root.page == Page.pair;
     property <length> beside: connects ? 9px : root.m - 9px;
+    // At the left end of the line, if the page of a device stands beside the map.
+    property <Ink> signs-left: root.page == Page.side && !root.narrow ? Look.plain : root.signs;
     property <Ink> signs: connects ? Dark.ink : root.page == Page.side ? Look.ink(root.right.tone) : Look.plain;
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
@@ -181,6 +187,7 @@ export component App inherits Window {
             ground: Dark.ground;
             edge: root.beside;
             ink: root.signs;
+            ink-left: root.signs-left;
         }
 
         // What is said stands before the page here, so that the Tab key comes to it first.
@@ -214,8 +221,8 @@ export component App inherits Window {
         if root.side-width < root.width && root.page != Page.pair: Rectangle {
             x: 0;
             width: root.width - root.side-width;
-            // Right of the round buttons of a Mac. In full screen it has none.
-            Words { x: root.no-frame || root.full-screen ? root.m : 96px; y: (Frame.shape.line - 20px) / 2; text: Say.desk; font-weight: 600; }
+            // In full screen a Mac has no buttons.
+            Words { x: !root.no-frame && root.full-screen ? root.m : Frame.start(root.m); y: (Frame.shape.line - 20px) / 2; text: Say.desk; font-weight: 600; }
             HorizontalLayout {
                 x: parent.width - self.width - (root.page == Page.side ? root.m - 9px : Frame.room(root.m - 9px));
                 y: (Frame.shape.line - 32px) / 2;
@@ -279,6 +286,7 @@ export component App inherits Window {
             ground: Dark.ground;
             edge: root.beside;
             ink: root.signs;
+            ink-left: root.signs-left;
         }
 
         // Without a frame of the system it draws its own edge.
