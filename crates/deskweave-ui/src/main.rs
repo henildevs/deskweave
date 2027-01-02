@@ -300,6 +300,13 @@ fn heard(app: &slint::Weak<App>, event: &WindowEvent) {
     {
         app.window().request_redraw();
     }
+    // A narrow app has another page under its buttons.
+    #[cfg(target_os = "macos")]
+    if let WindowEvent::Resized(_) = event
+        && let Some(app) = app.upgrade()
+    {
+        mac_bar::look(&app);
+    }
     // Whoever looks at another window does not look at the text.
     match event {
         WindowEvent::Focused(false) => in_window(|desk| {
@@ -470,12 +477,12 @@ fn change_and_draw(change: &mut dyn FnMut(&mut Desk)) {
         Some((app, known.theme, view))
     });
     if let Some((app, theme, view)) = drawn {
-        #[cfg(target_os = "macos")]
-        mac_bar::look(&app, theme);
         app.global::<Look>().set_theme(theme);
         show(&app, view);
         #[cfg(windows)]
         windows_shell::tint(&app);
+        #[cfg(target_os = "macos")]
+        mac_bar::look(&app);
         see();
         DESK.with_borrow_mut(|desk| desk.as_mut().map(Desk::show_question));
         #[cfg(target_os = "macos")]

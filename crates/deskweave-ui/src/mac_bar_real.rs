@@ -5,7 +5,7 @@ use crate::by_hand::*;
 use crate::one_real::at_last;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
+use objc2::{available, class, msg_send};
 use objc2_app_kit::{NSView, NSWindow, NSWindowButton};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::ffi::c_void;
@@ -38,22 +38,21 @@ const YELLOW: usize = 1;
 const GREEN: usize = 2;
 const FREE: (f64, f64) = (300.0, 26.0);
 
+fn of_macos(app: &App) -> Retained<NSWindow> {
+    let window = app.window().with_winit_window(|window| {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::AppKit(handle) = window.window_handle().expect("one").as_raw() else {
+            panic!("not a Mac");
+        };
+        // SAFETY: winit gives its view, and this is the main thread.
+        let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+        view.window().expect("it is in one")
+    });
+    window.expect("a window")
+}
+
 fn mac<T: Send + 'static>(does: impl FnOnce(&NSWindow) -> T + Send + 'static) -> T {
-    look(|d| {
-        let app = d.app.upgrade().expect("a window");
-        let window = app.window().with_winit_window(|window| {
-            use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let RawWindowHandle::AppKit(handle) = window.window_handle().expect("one").as_raw()
-            else {
-                panic!("not a Mac");
-            };
-            // SAFETY: winit gives its view, and this is the main thread.
-            let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-            view.window().expect("it is in one")
-        });
-        let window: Retained<NSWindow> = window.expect("a window");
-        does(&window)
-    })
+    look(|d| does(&of_macos(&d.app.upgrade().expect("a window"))))
 }
 
 /// Each round button, from the top left corner of the app.
@@ -64,6 +63,22 @@ fn lights(window: &NSWindow) -> [NSRect; 3] {
         let mut at = it.convertRect_toView(it.bounds(), None);
         at.origin.y = window.frame().size.height - at.origin.y - at.size.height;
         at
+    })
+}
+
+/// Which of its two greys macOS takes for them.
+fn are_on_dark() -> bool {
+    mac(|window| {
+        let red = window
+            .standardWindowButton(NSWindowButton(RED))
+            .expect("a button");
+        // SAFETY: This is the main thread, and each view has a look with a name.
+        let look = unsafe {
+            let look: Retained<AnyObject> = msg_send![&*red, effectiveAppearance];
+            let name: Retained<NSString> = msg_send![&*look, name];
+            name.to_string()
+        };
+        look.contains("Dark")
     })
 }
 
@@ -222,19 +237,33 @@ pub fn the_line() {
     for (chosen, is_dark) in [("dark", true), ("system", false)] {
         in_window(move |d| d.all["settings"]["look"] = chosen.into());
         sleep(Duration::from_millis(300));
-        let look = mac(|window| {
-            let red = window
-                .standardWindowButton(NSWindowButton(RED))
-                .expect("a button");
-            // SAFETY: This is the main thread, and each view has a look with a name.
-            unsafe {
-                let look: Retained<AnyObject> = msg_send![&*red, effectiveAppearance];
-                let name: Retained<NSString> = msg_send![&*look, name];
-                name.to_string()
-            }
-        });
-        assert_eq!(look.contains("Dark"), is_dark, "{chosen}: {look}");
+        assert_eq!(are_on_dark(), is_dark, "{chosen}");
         stands("with a look of its own");
+    }
+    // Slate is dark in the light look, too, but it reaches them only in a narrow app.
+    for (what, open, width, is_dark) in [
+        ("slate", Open::Settings, 900.0, false),
+        ("slate, narrow", Open::Settings, 700.0, true),
+        ("slate, wide again", Open::Settings, 900.0, false),
+        ("connecting", Open::Pair(Step::First), 900.0, true),
+        ("the map, narrow", Open::Map, 700.0, false),
+        ("the map", Open::Map, 900.0, false),
+    ] {
+        in_window(move |d| {
+            d.all["settings"]["colour"] = "slate".into();
+            d.open = open;
+        });
+        // Past `in_window`, which would draw the page again: the new width has to be enough.
+        let _ = slint::invoke_from_event_loop(move || {
+            let app = DESK.with_borrow(|desk| desk.as_ref()?.app.upgrade());
+            let window = of_macos(&app.expect("a window"));
+            let mut frame = window.frame();
+            frame.size.width = width;
+            window.setFrame_display(frame, true);
+        });
+        sleep(Duration::from_millis(500));
+        let is_dark = is_dark && available!(macos = 26.0);
+        assert_eq!(are_on_dark(), is_dark, "the ground of {what}");
     }
 
     // At the edge of the screen macOS holds it back a little.
