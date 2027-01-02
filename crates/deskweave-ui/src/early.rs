@@ -1516,6 +1516,46 @@ mod tests {
         }
     }
 
+    /// In both directions, and also if they only wait. A link is no file.
+    #[test]
+    fn the_settings_say_that_files_would_stop() {
+        let mut desk = two();
+        desk.open = Open::Settings;
+        let mut link = job(7, "out", "b", "running", [0, 1]);
+        link["kind"] = json!("link");
+        for (jobs, stops) in [
+            (vec![], false),
+            (vec![job(7, "out", "b", "running", [0, 3])], true),
+            (vec![job(7, "in", "b", "running", [0, 3])], true),
+            (vec![job(7, "out", "b", "waiting", [0, 3])], true),
+            (vec![job(7, "out", "b", "done", [3, 3])], false),
+            (vec![job(7, "in", "b", "failed", [1, 3])], false),
+            (vec![link], false),
+        ] {
+            hear(&mut desk, &jobs.iter().collect::<Vec<_>>());
+            let lines = seen(&desk).lines;
+            let says = |act| {
+                let line = lines.iter().find(|line| line.press.act == act);
+                line.expect("there").text.replace('\n', " ")
+            };
+            let [off, quits] = match stops {
+                true => [
+                    "Files are still on their way. They stop then.",
+                    "Files are still on their way. If you quit now, they stop.",
+                ],
+                false => [
+                    "Until you turn it on again. Files on their way stop then.",
+                    "No device can reach you then. Files on their way stop.",
+                ],
+            };
+            assert_eq!(
+                [says(Act::Pause), says(Act::Quit)],
+                [off, quits],
+                "{jobs:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_failed_one_from_before_is_not_new() {
         for why in ["broken_off", "no_answer"] {

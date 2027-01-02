@@ -215,7 +215,7 @@ app: the three programs in `Contents/MacOS`, the icon in the menu bar in `Conten
 
 - **"Quit Weave"** in the settings of the window, on both systems. A Mac had no icon in its menu bar then (18b), and GNOME often shows none, so nobody
   could end the daemon there without a terminal. It sends `shutdown`, the daemon lets go of all keys that are held and stops what it sends and
-  receives, and the window closes when the daemon has ended. A transfer is not asked about, but the line says "This computer cannot be reached then, and files on their way stop". What
+  receives, and the window closes when the daemon has ended. A transfer is not asked about, but the line says "No device can reach you then. Files on their way stop.", and while there are some "Files are still on their way. If you quit now, they stop.". What
   was forgotten just before is forgotten first. If the daemon hangs, the window stays and says so. For this line the window is 672 high at first, not
   640, and "Turn off for now" says it shorter.
 - **Not from the disk image.** If the window lies on a disk in `/Volumes/` that cannot be written, or where macOS puts an app that was not moved (`AppTranslocation`), it starts no
