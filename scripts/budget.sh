@@ -38,8 +38,8 @@ MAX_CLI_BYTES=458752
 MAX_CPU_MS=20
 if [[ "$OS" == "Linux" ]]; then
   # Linux links the libraries for the desktop's portals and for Wayland input, macOS does not.
-  # 4354048 until plan 23b: one computer chooses for both. With room for 23e.
-  MAX_DAEMON_BYTES=4390912
+  # 4390912 until the messages to the desktop were built in one place: 4344496 measured then, and room for 20 KB.
+  MAX_DAEMON_BYTES=4366336
   # Total RSS is mostly the program file itself, which the system can drop at any time, and swings by
   # several 100 KiB from run to run (at most 6668 in 47 runs of CI): a backstop. What the
   # daemon allocates itself (RssAnon) is the strict, repeatable limit.

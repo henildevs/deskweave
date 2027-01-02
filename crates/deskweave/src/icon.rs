@@ -6,7 +6,7 @@
 //! about files that are dragged over the edge, and when a computer goes or is back. None says that somebody wants to
 //! connect: that begins in the app of both, or with the command.
 
-use deskweave_core::name;
+use deskweave_core::{bus, name};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -705,12 +705,12 @@ impl Icon {
         let fields = match (of, header.member()?.as_str(), fields) {
             (PROPERTIES, "GetAll", [Value::Str(interface)]) => {
                 let all = Body::All(self.properties(interface, path)?);
-                return Some(reply.and_then(|r| r.build(&all)));
+                return Some(bus::build(reply, &all));
             }
             (PROPERTIES, "Get", [Value::Str(interface), Value::Str(name)]) => {
                 let mut all = self.properties(interface, path)?.into_iter();
                 let (_, property) = all.find(|p| p.0 == name.as_str())?;
-                return Some(reply.and_then(|r| r.build(&Body::One(property))));
+                return Some(bus::build(reply, &Body::One(property)));
             }
             (ITEM, "Activate", _) => {
                 self.wishes.extend(self.view.window.then_some(Press::Open));
@@ -843,16 +843,16 @@ fn call<'a>(
     interface: &'a str,
     member: &'a str,
 ) -> zbus::Result<Builder<'a>> {
-    let call = Message::method_call(path, member)?.with_flags(Flags::NoReplyExpected)?;
-    call.destination(to)?.interface(interface)
+    bus::start(to, path, interface, member)?.with_flags(Flags::NoReplyExpected)
 }
 
 /// All messages have the same type of body: each other type is a kilobyte of code or more.
 fn build(message: zbus::Result<Builder>, fields: Vec<Value<'static>>) -> zbus::Result<Message> {
-    message?.build(&match structure(fields) {
+    let body = match structure(fields) {
         Value::Structure(body) => Body::Fields(body),
         _ => Body::Empty,
-    })
+    };
+    bus::build(message, &body)
 }
 
 fn variant(value: Value) -> Value {
@@ -966,6 +966,41 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    /// Serial apart: each message has its own.
+    #[test]
+    fn a_message_is_the_one_of_the_builder() {
+        let new = || bus::start(WATCHER, "/a", ITEM, "Do");
+        let bytes = |message: zbus::Result<Message>| {
+            let mut bytes = message.expect("a message").data().to_vec();
+            bytes[8..12].fill(0);
+            bytes
+        };
+        let pictures = || Property::Pixels(pictures(State::Nobody));
+        let Value::Structure(fields) = structure(vec![1_i32.into(), variant("x".into())]) else {
+            panic!("fields");
+        };
+        let all = vec![
+            ("Id", Property::Value("weave".into())),
+            ("IconPixmap", pictures()),
+        ];
+        for body in [
+            Body::Empty,
+            Body::Fields(fields),
+            Body::One(pictures()),
+            Body::All(all),
+            Body::All(Vec::new()),
+        ] {
+            let theirs = new().and_then(|message| message.build(&body));
+            let ours = bus::build(new(), &body);
+            assert_eq!(
+                bytes(ours),
+                bytes(theirs),
+                "{}",
+                zvariant::DynamicType::signature(&body)
+            );
+        }
+    }
 
     #[test]
     fn a_panel_gets_two_sizes() {

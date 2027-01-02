@@ -14,19 +14,20 @@ use std::time::Duration;
 
 use log::warn;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
     RIDEV_INPUTSINK, RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH,
     EVENT_SYSTEM_FOREGROUND, GetMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PeekMessageW,
-    PostMessageW, RegisterClassW, SetCursor, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_INPUT,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSW,
+    PostMessageW, SetCursor, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_INPUT, WM_SETCURSOR,
+    WM_TIMER,
 };
 use windows_sys::core::{PCWSTR, w};
+
+use crate::windows_library::hidden_window;
 
 /// So long the thread rests when it has read all input, because Windows reports the moves of the other computer to it, too.
 /// At 500 moves a second the daemon takes 5.2 % of a processor core with it, 8.0 % without, and 5.0 % if nobody listens (x64).
@@ -124,29 +125,7 @@ fn run(shared: &Shared, kinds: &[u16], ear: Rc<dyn Ear>) {
     // SAFETY: the name ends with a zero. Window and hooks belong to this thread and are gone at the end of it, and the
     // functions that Windows calls have the types that it asks for.
     unsafe {
-        let program = GetModuleHandleW(null());
-        // The second time it is there already, and Windows refuses it.
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(on_message),
-            hInstance: program,
-            lpszClassName: CLASS,
-            ..WNDCLASSW::default()
-        });
-        let (parent, no_menu) = (HWND_MESSAGE, null_mut());
-        let window = CreateWindowExW(
-            0,
-            CLASS,
-            null(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            parent,
-            no_menu,
-            program,
-            null(),
-        );
+        let window = hidden_window(CLASS, null(), HWND_MESSAGE, Some(on_message));
         HERE.set(Some((window, Rc::clone(&ear))));
         let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_DESKTOPSWITCH].map(|event| {
             let how = WINEVENT_OUTOFCONTEXT;

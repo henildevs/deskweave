@@ -3,13 +3,13 @@
 //! Tells a watcher which parts of the state have changed. Never what: it asks for that.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, watch};
 
+use crate::few::FewMap;
 use crate::json::json;
 
 pub const TOPICS: [&str; 6 + cfg!(feature = "screen") as usize] = [
@@ -37,7 +37,7 @@ const PAUSE: Duration = Duration::from_millis(250);
 /// Devices without a link that should get something now, by [`crate::devices::Registry::want`].
 #[derive(Debug, Default)]
 pub struct Wanted {
-    pub devices: RefCell<HashSet<String>>,
+    pub devices: RefCell<FewMap<String, ()>>,
     pub news: Notify,
 }
 

@@ -548,7 +548,7 @@ mod tests {
                 cert_der: cert.to_vec(),
                 addr: SocketAddr::new(ip, 1716),
                 ours: SocketAddr::new(ip, 1716),
-                incoming_capabilities: [TYPE_SHARE.to_owned()].into(),
+                incoming_capabilities: vec![TYPE_SHARE],
                 ..LinkMeta::example(&id, Features::default().capabilities(None))
             };
             let accepted = registry.borrow_mut().add_link(meta, tx.clone());

@@ -354,7 +354,7 @@ impl Registry {
     pub fn told(&self, asks: bool) -> Value {
         let moves = self.next_move(asks, Instant::now()).ok();
         let knows =
-            |d: &DeviceEntry| d.is_connected() && d.incoming_capabilities.contains(TYPE_KVM_PLACE);
+            |d: &DeviceEntry| d.is_connected() && d.incoming_capabilities.contains(&TYPE_KVM_PLACE);
         // One by one: `collect` would bring a sort of its own into the program, 7 KB.
         let mut all = Map::new();
         for (id, entry) in self.devices.iter().filter(|(_, entry)| knows(entry)) {

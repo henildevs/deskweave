@@ -4,7 +4,6 @@
 //! declared here and nowhere else.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::io;
 
 use deskweave_core::ipc::ErrorCode;
@@ -441,12 +440,29 @@ pub fn renamed(ids: Vec<String>) -> Vec<String> {
     all
 }
 
+/// In both lists of every device.
+const ALWAYS: [&str; 3] = [packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY];
+
+/// The types in this list of a device that Weave knows. Nothing asks for another one.
+pub fn known_types(listed: &[String]) -> Vec<&'static str> {
+    let all = FEATURES
+        .iter()
+        .flat_map(|f| f.incoming.iter().chain(f.outgoing));
+    let mut types = Vec::new();
+    for new in ALWAYS.iter().chain(all) {
+        if !types.contains(new) && listed.iter().any(|name| name == *new) {
+            types.push(*new);
+        }
+    }
+    types
+}
+
 /// The features whose other half a device allows, by the two lists that it sent. One type is enough:
 /// a phone does not know all of ours.
-pub fn allowed_there(incoming: &HashSet<String>, outgoing: &HashSet<String>) -> Vec<&'static str> {
+pub fn allowed_there(incoming: &[&str], outgoing: &[&str]) -> Vec<&'static str> {
     let lists = |f: &&Feature| {
-        f.outgoing.iter().any(|t| incoming.contains(*t))
-            || f.incoming.iter().any(|t| outgoing.contains(*t))
+        f.outgoing.iter().any(|t| incoming.contains(t))
+            || f.incoming.iter().any(|t| outgoing.contains(t))
     };
     FEATURES.iter().filter(lists).map(|f| f.id).collect()
 }
@@ -632,7 +648,7 @@ impl Features {
         let is_allowed = |f: &&Feature| device.is_some_and(|device| self.allows(device, f.id));
         let types = |list: fn(&Feature) -> &'static [&'static str]| {
             let allowed = FEATURES.iter().filter(is_allowed);
-            let mut types = vec![packet::TYPE_PING, packet::TYPE_COLOUR, number::CAPABILITY];
+            let mut types = ALWAYS.to_vec();
             for new in allowed.flat_map(list) {
                 // Two features may send the same.
                 if !types.contains(new) {
@@ -766,6 +782,30 @@ mod tests {
         let all = list["features"].as_array().expect("list");
         let entry = all.iter().find(|e| e["id"] == id).expect("entry");
         entry["state"].as_str().expect("state").to_owned()
+    }
+
+    #[test]
+    fn of_a_list_only_what_weave_knows_is_kept_and_once() {
+        let listed = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|name| (*name).to_owned()).collect();
+            known_types(&names)
+        };
+        let strange = [
+            "kdeconnect.mpris",
+            "",
+            "deskweave.kvm",
+            "deskweave.kvm.moves",
+        ];
+        assert_eq!(listed(&strange), [""; 0]);
+        let (ping, share) = (packet::TYPE_PING, packet::TYPE_SHARE);
+        assert_eq!(listed(&[share, strange[0], ping, share]), [ping, share]);
+        // All that we list or ask for.
+        let all = FEATURES
+            .iter()
+            .flat_map(|f| [f.incoming, f.outgoing].concat());
+        for name in all.chain(ALWAYS) {
+            assert_eq!(listed(&[strange[1], name]), [name]);
+        }
     }
 
     #[test]

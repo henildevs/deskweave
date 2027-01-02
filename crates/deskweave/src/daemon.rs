@@ -9,19 +9,21 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deskweave_core::paths;
 use log::{debug, error, info, warn};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, UdpSocket};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 #[cfg(unix)]
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 #[cfg(windows)]
 use tokio::signal::windows::{CtrlBreak, CtrlC, CtrlClose, ctrl_break, ctrl_c, ctrl_close};
 use tokio::sync::Notify;
-use tokio::task::LocalSet;
+use tokio::task::{JoinHandle, LocalSet};
+use tokio_rustls::rustls::{ClientConfig, ServerConfig};
 
 use crate::app::{
     AppState, call_missing, current_targets, follow_changes, is_near, take_over_switches,
@@ -281,6 +283,117 @@ async fn look_at_links(app: Rc<AppState>, has_moved: bool, asks: bool) {
     }
 }
 
+/// The last three are what [`netwatch::watch`] says.
+async fn network_changed(
+    app: Rc<AppState>,
+    last_look: Rc<RefCell<Option<JoinHandle<()>>>>,
+    adapters: Option<Vec<netif::Adapter>>,
+    slept: bool,
+    is_ours: bool,
+) {
+    if slept {
+        (app.link_ctx.registry.borrow_mut()).end_links(|_| true);
+    }
+    let has_moved = adapters.as_ref().is_some_and(|now| {
+        let before = app.adapters.borrow();
+        now.iter().any(|a| !before.iter().any(|b| b.ip == a.ip))
+    });
+    // It starts when this waits for the first time: then the adapters are the new ones.
+    // An address of the user's own can lie behind a VPN.
+    let asks = is_ours || !app.extra_targets.is_empty();
+    let look = look_at_links(Rc::clone(&app), has_moved, asks);
+    // Only the newest look goes on: an address may have been back since the last one.
+    let is_looking = (last_look.borrow().as_ref()).is_some_and(|look| !look.is_finished());
+    if (asks || !is_looking)
+        && let Some(last) = last_look.replace(Some(crate::task::spawn(look)))
+    {
+        last.abort();
+    }
+    // Also with the same list: a program that asked while an address was away asks again.
+    (app.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
+    let Some(adapters) = adapters else {
+        return;
+    };
+    *app.adapters.borrow_mut() = adapters;
+    app.missing.borrow_mut().go_on(Instant::now());
+    app.missing_again.notify_one();
+    let targets = current_targets(&app);
+    if !targets.is_empty() {
+        let _ = discovery::announce(&app.udp_socket, &app.link_ctx, app.tcp_port, &targets).await;
+    }
+    #[cfg(feature = "mdns")]
+    {
+        let mdns = app.mdns.borrow().clone();
+        if let Some(mdns) = mdns {
+            mdns.announce().await;
+        }
+    }
+}
+
+/// Where the service is heard, and what ends it.
+struct Open {
+    server_cfg: Arc<ServerConfig>,
+    client_cfg: Arc<ClientConfig>,
+    tcp_listener: TcpListener,
+    tcp_port: u16,
+    /// Whether this socket also hears the search of others.
+    udp_listen: bool,
+    udp_socket: Rc<UdpSocket>,
+    listener: UnixListener,
+    ends: Ends,
+}
+
+/// The error is a text for the log.
+fn open(
+    sock_path: &Path,
+    cfg: &DaemonConfig,
+    identity: &identity::Identity,
+) -> Result<Open, String> {
+    let ours = || (identity.cert_der.clone(), identity.key_der.clone_key());
+    let (cert, key) = ours();
+    let server_cfg = tls::build_server_config(cert, key)
+        .map_err(|e| format!("failed to build TLS server config: {e}"))?;
+    let (cert, key) = ours();
+    let client_cfg = tls::build_client_config(cert, key)
+        .map_err(|e| format!("failed to build TLS client config: {e}"))?;
+
+    let (tcp_listener, tcp_port) =
+        bind_tcp_listener(cfg.tcp_port).map_err(|e| format!("failed to bind TCP listener: {e}"))?;
+    let listening = match cfg.udp_port {
+        0 => None,
+        port => discovery::bind_listen_socket(port)
+            .inspect_err(|e| warn!("cannot hear the search of others on UDP port {port}: {e}"))
+            .ok(),
+    };
+    let udp_listen = listening.is_some();
+    let udp_socket = listening
+        .map_or_else(discovery::bind_send_only_socket, Ok)
+        .map_err(|e| format!("failed to bind send-only UDP socket: {e}"))?;
+
+    let listener = UnixListener::bind(sock_path)
+        .map_err(|e| format!("failed to bind socket {}: {e}", sock_path.display()))?;
+    #[cfg(unix)]
+    let ends = fs::set_permissions(sock_path, Permissions::from_mode(0o600))
+        .map_err(|e| {
+            let path = sock_path.display();
+            format!("failed to set permissions on {path}: {e}")
+        })
+        .and_then(|()| ends())
+        .inspect_err(|_| _ = fs::remove_file(sock_path))?;
+    #[cfg(windows)]
+    let ends = ends()?;
+    Ok(Open {
+        server_cfg,
+        client_cfg,
+        tcp_listener,
+        tcp_port,
+        udp_listen,
+        udp_socket: Rc::new(udp_socket),
+        listener,
+        ends,
+    })
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "a straight list of what starts and stops; the order matters"
@@ -297,89 +410,25 @@ async fn serve(
         return code;
     }
 
-    let server_cfg =
-        match tls::build_server_config(identity.cert_der.clone(), identity.key_der.clone_key()) {
-            Ok(c) => c,
-            Err(e) => {
-                error!("failed to build TLS server config: {e}");
-                return 1;
-            }
-        };
-    let client_cfg =
-        match tls::build_client_config(identity.cert_der.clone(), identity.key_der.clone_key()) {
-            Ok(c) => c,
-            Err(e) => {
-                error!("failed to build TLS client config: {e}");
-                return 1;
-            }
-        };
-
-    let (tcp_listener, tcp_port) = match bind_tcp_listener(cfg.tcp_port) {
-        Ok(v) => v,
+    let open = match open(sock_path, &cfg, &identity) {
+        Ok(open) => open,
         Err(e) => {
-            error!("failed to bind TCP listener: {e}");
+            error!("{e}");
             return 1;
         }
     };
-
-    let listening = match cfg.udp_port {
-        0 => None,
-        port => discovery::bind_listen_socket(port)
-            .inspect_err(|e| warn!("cannot hear the search of others on UDP port {port}: {e}"))
-            .ok(),
-    };
-    let udp_listen = listening.is_some();
-    let udp_socket = match listening.map_or_else(discovery::bind_send_only_socket, Ok) {
-        Ok(s) => Rc::new(s),
-        Err(e) => {
-            error!("failed to bind send-only UDP socket: {e}");
-            return 1;
-        }
-    };
-
-    let listener = match UnixListener::bind(sock_path) {
-        Ok(l) => l,
-        Err(e) => {
-            error!("failed to bind socket {}: {e}", sock_path.display());
-            return 1;
-        }
-    };
-
-    #[cfg(unix)]
-    if let Err(e) = fs::set_permissions(sock_path, Permissions::from_mode(0o600)) {
-        error!("failed to set permissions on {}: {e}", sock_path.display());
-        let _ = fs::remove_file(sock_path);
-        return 1;
-    }
-
+    let Open {
+        server_cfg,
+        client_cfg,
+        tcp_listener,
+        tcp_port,
+        udp_listen,
+        udp_socket,
+        listener,
+        ends: (mut sigterm, mut sigint),
+    } = open;
     #[cfg(windows)]
     let mut listener = listener;
-    #[cfg(windows)]
-    let (mut sigterm, mut sigint) = match windows_signals() {
-        Ok(both) => both,
-        Err(e) => {
-            error!("cannot hear Ctrl+C: {e}");
-            return 1;
-        }
-    };
-    #[cfg(unix)]
-    let mut sigterm = match signal(SignalKind::terminate()) {
-        Ok(s) => s,
-        Err(e) => {
-            error!("failed to register SIGTERM handler: {e}");
-            let _ = fs::remove_file(sock_path);
-            return 1;
-        }
-    };
-    #[cfg(unix)]
-    let mut sigint = match signal(SignalKind::interrupt()) {
-        Ok(s) => s,
-        Err(e) => {
-            error!("failed to register SIGINT handler: {e}");
-            let _ = fs::remove_file(sock_path);
-            return 1;
-        }
-    };
 
     let device_id = identity.device_id.clone();
     take_over_switches(&config_dir, &features, &mut trust);
@@ -512,58 +561,12 @@ async fn serve(
     // The network of a computer that runs the tests changes at any time.
     let is_deaf = link_ctx.is_test() && test_env::var("DESKWEAVE_TEST_NETWORK").is_none();
     if !is_deaf {
-        let app_watch = Rc::clone(&app);
-        let looks = Rc::new(RefCell::new(None::<tokio::task::JoinHandle<()>>));
+        let (app, looks) = (Rc::clone(&app), Rc::new(RefCell::new(None)));
         crate::task::spawn(netwatch::watch(
             initial_key_set,
             move |adapters, slept, is_ours| {
-                let (app_inner, last_look) = (Rc::clone(&app_watch), Rc::clone(&looks));
-                async move {
-                    if slept {
-                        (app_inner.link_ctx.registry.borrow_mut()).end_links(|_| true);
-                    }
-                    let has_moved = adapters.as_ref().is_some_and(|now| {
-                        let before = app_inner.adapters.borrow();
-                        now.iter().any(|a| !before.iter().any(|b| b.ip == a.ip))
-                    });
-                    // It starts when this waits for the first time: then the adapters are the new ones.
-                    // An address of the user's own can lie behind a VPN.
-                    let asks = is_ours || !app_inner.extra_targets.is_empty();
-                    let look = look_at_links(Rc::clone(&app_inner), has_moved, asks);
-                    // Only the newest look goes on: an address may have been back since the last one.
-                    let is_looking =
-                        (last_look.borrow().as_ref()).is_some_and(|look| !look.is_finished());
-                    if (asks || !is_looking)
-                        && let Some(last) = last_look.replace(Some(crate::task::spawn(look)))
-                    {
-                        last.abort();
-                    }
-                    // Also with the same list: a program that asked while an address was away asks again.
-                    (app_inner.link_ctx.registry.borrow().changes).mark(changes::SETTINGS);
-                    let Some(adapters) = adapters else {
-                        return;
-                    };
-                    *app_inner.adapters.borrow_mut() = adapters;
-                    app_inner.missing.borrow_mut().go_on(Instant::now());
-                    app_inner.missing_again.notify_one();
-                    let targets = current_targets(&app_inner);
-                    if !targets.is_empty() {
-                        let _ = discovery::announce(
-                            &app_inner.udp_socket,
-                            &app_inner.link_ctx,
-                            app_inner.tcp_port,
-                            &targets,
-                        )
-                        .await;
-                    }
-                    #[cfg(feature = "mdns")]
-                    {
-                        let mdns = app_inner.mdns.borrow().clone();
-                        if let Some(mdns) = mdns {
-                            mdns.announce().await;
-                        }
-                    }
-                }
+                let (app, last_look) = (Rc::clone(&app), Rc::clone(&looks));
+                network_changed(app, last_look, adapters, slept, is_ours)
             },
         ));
     }
@@ -703,8 +706,22 @@ impl Terminate {
 }
 
 #[cfg(windows)]
-fn windows_signals() -> std::io::Result<(Terminate, CtrlC)> {
-    Ok((Terminate(ctrl_break()?, ctrl_close()?), ctrl_c()?))
+type Ends = (Terminate, CtrlC);
+#[cfg(unix)]
+type Ends = (Signal, Signal);
+
+#[cfg(windows)]
+fn ends() -> Result<Ends, String> {
+    let ends = || Ok((Terminate(ctrl_break()?, ctrl_close()?), ctrl_c()?));
+    ends().map_err(|e: std::io::Error| format!("cannot hear Ctrl+C: {e}"))
+}
+
+#[cfg(unix)]
+fn ends() -> Result<Ends, String> {
+    let hear =
+        |kind, name| signal(kind).map_err(|e| format!("failed to register {name} handler: {e}"));
+    let sigterm = hear(SignalKind::terminate(), "SIGTERM")?;
+    Ok((sigterm, hear(SignalKind::interrupt(), "SIGINT")?))
 }
 
 /// The loop of the daemon.
@@ -895,7 +912,7 @@ mod drag_tests {
         let mut registry = Registry::new(trust, &ours, Rc::default());
         let takes = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
         let meta = LinkMeta {
-            incoming_capabilities: takes.map(str::to_owned).into(),
+            incoming_capabilities: takes.into(),
             ..LinkMeta::example(PEER, registry.capabilities_for(&[]))
         };
         let (tx, link) = tokio::sync::mpsc::unbounded_channel();

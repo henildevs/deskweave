@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Derived from TwinDesk (GPL-3.0-only) @ 1004343: linux/x11clip.js
 
-use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -22,6 +21,7 @@ use x11rb::protocol::xproto::{
 };
 
 use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, is_kde_password_hint_value};
+use crate::few::FewMap;
 use crate::x_display::{self, Display};
 
 const INCR_CHUNK_MAX: usize = 64 * 1024;
@@ -198,7 +198,7 @@ pub struct X11Backend {
     /// Questions to the owners of the clipboard, for each reader, and when the last one was asked.
     unanswered: [u32; READERS],
     asked: Instant,
-    outgoing_incr: HashMap<(Window, Atom), OutgoingIncr>,
+    outgoing_incr: FewMap<(Window, Atom), OutgoingIncr>,
     pub closed: bool,
     /// The next one, after the display stood still.
     opening: Option<Opening>,
@@ -312,7 +312,7 @@ impl X11Backend {
             reader: 0,
             unanswered: [0; READERS],
             asked: Instant::now(),
-            outgoing_incr: HashMap::new(),
+            outgoing_incr: FewMap::default(),
             closed: false,
             opening: None,
         })

@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Instant;
 
+use deskweave_core::bus::{build, start};
 use log::debug;
 use tokio::sync::Notify;
 use zbus::Message;
@@ -378,10 +379,9 @@ impl Bus {
         let Some(service) = &self.service else {
             return Ok(());
         };
-        let message = Message::method_call(PATH, "CloseNotification")
-            .and_then(|m| m.with_flags(Flags::NoReplyExpected))
-            .and_then(|m| m.destination(&*service.name)?.interface(NAME)?.build(&id))
-            .map_err(|_| REFUSED)?;
+        let message = start(&service.name, PATH, NAME, "CloseNotification");
+        let message = message.and_then(|m| m.with_flags(Flags::NoReplyExpected));
+        let message = build(message, &id).map_err(|_| REFUSED)?;
         self.send(&message).await
     }
 }
@@ -390,8 +390,7 @@ type Call = zbus::Result<Message>;
 
 /// To its unique name, so that no other service gets what belongs to this one.
 fn to_service(name: &str, method: &str, body: &(impl Serialize + DynamicType)) -> Call {
-    let message = Message::method_call(PATH, method)?;
-    message.destination(name)?.interface(NAME)?.build(body)
+    build(start(name, PATH, NAME, method), body)
 }
 
 fn urgency(pop_up: &PopUp) -> u8 {

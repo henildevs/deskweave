@@ -4,7 +4,7 @@
 //! Input capture on X11: pointer barriers at the edges, and all input while driving. It has its
 //! own connection, which is silent while nothing is at an edge.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::x11::{self, monitors, whole_screen};
 use crate::features::Reason;
+use crate::few::FewMap;
 use crate::x_display::{self, Display};
 
 const GRAB_RETRIES: u32 = 5;
@@ -94,7 +95,7 @@ pub struct X11Capture {
     /// What is asked for, and the number of the question.
     asked: VecDeque<(Question, SequenceNumber)>,
     raw: bool,
-    devices: HashMap<u16, Device>,
+    devices: FewMap<u16, Device>,
     queue: VecDeque<Captured>,
 }
 
@@ -186,7 +187,7 @@ impl X11Capture {
             locks: None,
             asked: VecDeque::new(),
             raw: false,
-            devices: HashMap::new(),
+            devices: FewMap::default(),
             queue: VecDeque::new(),
         };
         capture.select_events().map_err(text)?;
@@ -808,11 +809,11 @@ impl X11Capture {
     }
 
     fn device(&mut self, id: u16) -> Result<Device, String> {
-        if !self.devices.contains_key(&id) {
+        if !self.devices.has(&id) {
             self.ask_devices(id)?;
         }
         // Not there: it was unplugged a moment ago.
-        Ok(*self.devices.entry(id).or_default())
+        Ok(*self.devices.get_or_insert_with(id, Device::default))
     }
 
     fn ask_devices(&mut self, id: u16) -> Result<(), String> {
