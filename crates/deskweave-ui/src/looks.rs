@@ -3,6 +3,8 @@
 //! on GNOME. The portal says it, and says at once when it changes. Slint hears it from here, as it would bring the connection
 //! of `zbus` along.
 use std::convert::Infallible;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use deskweave_core::bus::{
     Address, BUS_NAME, PATH, PORTAL, bus_address, call, is_from, new_owner, reply_to, serial,
@@ -13,7 +15,10 @@ use zbus::Message;
 use zbus::message::Type;
 use zbus::zvariant::Value;
 
-use crate::{frame, in_window};
+use deskweave_ui::{Frame, Shape, state::Act};
+use slint::ComponentHandle;
+
+use crate::{Desk, frame, in_window, later};
 
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
 const SETTINGS: [(&str, &str); 9] = [
@@ -41,12 +46,10 @@ pub fn follow() {
             let hear = |heard| match heard {
                 Heard::Setting(setting) => hears.tell(setting),
                 Heard::Buttons(_) | Heard::Twice(_) if !is_gnome => {}
-                Heard::Buttons(layout) => in_window(move |desk| {
-                    if let Some(app) = desk.app.upgrade() {
-                        frame::put(&app, frame::gnome(&layout));
-                    }
-                }),
-                Heard::Twice(action) => in_window(move |desk| desk.twice = frame::twice(&action)),
+                Heard::Buttons(layout) => {
+                    tell_line(|line| line.shape = Some(frame::gnome(&layout)))
+                }
+                Heard::Twice(action) => tell_line(|line| line.twice = Some(frame::twice(&action))),
                 Heard::All => hears.is_known(),
             };
             if let Ok(path) = bus_address() {
@@ -60,6 +63,45 @@ pub fn follow() {
             desktop.is_known();
         }
     });
+}
+
+/// What was told of the line on top, and is not there yet.
+pub(super) struct Line {
+    pub shape: Option<Shape>,
+    twice: Option<Act>,
+    /// The app is going to look here.
+    comes: bool,
+}
+static LINE: Mutex<Line> = Mutex::new(Line {
+    shape: None,
+    twice: None,
+    comes: false,
+});
+
+/// A desktop can change them without a pause. If each change drew the page, the app would hear nothing else, and end.
+pub(super) fn tell_line(tell: impl FnOnce(&mut Line)) {
+    let mut line = LINE.lock().unwrap_or_else(PoisonError::into_inner);
+    tell(&mut line);
+    if !std::mem::replace(&mut line.comes, true) {
+        in_window(see_line);
+    }
+}
+
+fn see_line(desk: &mut Desk) {
+    let mut line = LINE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (shape, twice) = (line.shape.take(), line.twice.take());
+    line.comes = shape.is_some() || twice.is_some();
+    if line.comes {
+        later(Duration::from_millis(200), see_line);
+    }
+    desk.twice = twice.unwrap_or(desk.twice);
+    if let Some((app, shape)) = desk.app.upgrade().zip(shape)
+        && app.global::<Frame>().get_shape() != shape
+    {
+        frame::put(&app, shape);
+        // Another button may lie under the pointer now.
+        app.invoke_shifted();
+    }
 }
 
 #[derive(Debug, PartialEq)]

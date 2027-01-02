@@ -1370,6 +1370,21 @@ fn a_round_button_stands_on_its_ground() {
     }
 }
 
+/// The desktop has just put other buttons there. Who types is not disturbed by that.
+#[test]
+fn buttons_that_have_changed_places_rest_for_a_moment() {
+    let c = open("bar-gnome-left", Theme::Light, (1060, 640));
+    let at = captions(&c)[0].middle();
+    c.down(at);
+    frame::put(&c.app, frame::gnome("minimize,close:"));
+    c.app.invoke_shifted();
+    c.up(at);
+    assert_eq!(c.heard.take(), [""; 0], "it was pressed before");
+    assert_eq!(c.press(at), [""; 0]);
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!(c.press(at), ["Minimize "]);
+}
+
 /// Another computer may ask while one is being connected.
 #[test]
 fn a_question_over_a_page_of_connecting_shows_them_once() {

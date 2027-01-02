@@ -314,8 +314,9 @@ Rust code sets it before the app is shown (`src/frame.rs`). Without that there i
   they are grey, in the look that was chosen in the app.
 - On GNOME the settings portal says `button-layout` and `action-double-click-titlebar` (`src/looks.rs`), at the start and at each change, also while
   the app is open. What is left of the colon stands at the left. Words that we do not know count for nothing, and closing is always there, at the
-  right if the setting does not name it. If nobody answers, it is only closing. The portal says the same on some other desktops, but there it is
-  not used. "Your desk" and "Back" begin right of buttons at the left.
+  right if the setting does not name it. If nobody answers, it is only closing. The app follows at most five times a second, and buttons wait half a
+  second after they have changed places. The portal says the same on some other desktops, but there it is not used. "Your desk" and "Back" begin right
+  of buttons at the left.
 - A double click on the free part of the line maximizes, or leads back, where the desktop can do that. On GNOME it does what its setting says:
   maximize, minimize, or nothing. What else can be set there, such as a menu, does nothing. Both clicks have to meet the line: one for a button
   that has gone since does not count.

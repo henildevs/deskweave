@@ -9,7 +9,7 @@
 use super::*;
 use crate::by_hand::*;
 use crate::dropping::LOOK;
-use deskweave_ui::Drag;
+use deskweave_ui::{Drag, Frame};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -1096,6 +1096,20 @@ fn one_again() {
         xdotool(&["windowfocus", &screen]);
         until("the text is hidden", |d| d.copied.is_none());
         puts_it_away(&window, &screen);
+
+        // The desktop changes the buttons of the app again and again. The last one counts, and they rest then.
+        let shape = |d: &Desk| d.app.upgrade().map(|app| app.global::<Frame>().get_shape());
+        let (before, draws) = look(move |d| (shape(d), d.draws));
+        for layout in [":close", "close:"].repeat(500) {
+            looks::tell_line(|line| line.shape = Some(frame::gnome(layout)));
+        }
+        until("the last one counts, and it rests", move |d| {
+            let app = d.app.upgrade().expect("a window");
+            shape(d) == Some(frame::gnome("close:")) && app.global::<Do>().invoke_waits(true)
+        });
+        let more = look(|d| d.draws) - draws;
+        assert!(more < 100, "it drew {more} times");
+        looks::tell_line(|line| line.shape = before);
 
         // A second start ends by itself.
         let again = |role| {

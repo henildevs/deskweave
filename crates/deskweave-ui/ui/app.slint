@@ -111,9 +111,13 @@ export component App inherits Window {
 
     // A double click or a held key must not answer the next question too.
     public function turned() {
+        root.shifted();
+        keys.focus();
+    }
+    // The buttons of the app itself have changed places. Whoever types goes on.
+    public function shifted() {
         Do.turned = animation-tick();
         Do.turns += 1;
-        keys.focus();
     }
     // The same for the buttons alone. The keyboard stays where it is.
     public function waits() { Do.moved = animation-tick(); }
