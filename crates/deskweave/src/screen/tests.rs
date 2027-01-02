@@ -1539,6 +1539,25 @@ on_the_clock! {
 }
 
 on_the_clock! {
+    async fn who_looks_can_close_it_before_there_is_a_picture(t) {
+        t.screen.ask(LAPTOP, view()).expect("asks");
+        t.shows(json!({ "do": "asking", "number": 1, "version": 1 })).await;
+        t.shows(json!({ "do": "yes", "number": 1, "port": 1741, "key": KEY })).await;
+        let mut program = t.program();
+        program.hears().await;
+        program.names_its_key().await;
+        program.says(r#"{"say":"connected"}"#).await;
+        t.sent();
+        // The desktop over there may ask for a long time.
+        sleep(s(50)).await;
+        assert_eq!(t.stage(), "starts");
+        t.screen.close(LAPTOP, 1);
+        sleep(s(5)).await;
+        assert_eq!((t.sent(), t.stage().as_str()), (vec![r#"end "closed""#.to_owned()], "none"));
+    }
+}
+
+on_the_clock! {
     async fn it_says_why_it_cannot_look(t) {
         t.screen.ask(LAPTOP, view()).expect("asks");
         sleep(s(6)).await;
