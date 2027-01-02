@@ -10,8 +10,9 @@
 set -euo pipefail
 unset CDPATH
 
-MAX_BYTES=4020000 # of the image, for each kind of processor. Raised only in a plan, like those of budget.sh
-MAX_SCREEN=800000 # more, with deskweave-media in it (docs/plan/11-screen.md)
+MAX_BYTES=3960000 # of the image, for one kind of processor. Raised only in a plan, like those of budget.sh
+MAX_BOTH=7060000  # of the one for both kinds
+MAX_SCREEN=800000 # more for each kind, with deskweave-media in it (docs/plan/11-screen.md)
 
 no() { echo "error: $*" >&2; exit 1; }
 to="" folders=()
@@ -157,16 +158,19 @@ if [ -n "$to" ]; then
   cp packaging/mac-image/DS_Store "$tmp/image/.DS_Store"
   tiffutil -cathidpicheck packaging/mac-image/background.png packaging/mac-image/background@2x.png \
     -out "$tmp/image/.background.tiff" 2> /dev/null || no "tiffutil makes no picture"
+  # In two steps: packed while it is made, the image is at times 1 MB larger, with the same files.
   # On GitHub it is refused at times ("Resource busy"), because the system still looks at the new files.
   for try in 1 2 3 4 5; do
-    if hdiutil create -quiet -ov -volname "$name" -fs HFS+ -format ULMO -srcfolder "$tmp/image" "$tmp/new.dmg"; then break; fi
+    if hdiutil create -quiet -ov -volname "$name" -fs HFS+ -format UDRO -srcfolder "$tmp/image" "$tmp/plain.dmg" &&
+      hdiutil convert -quiet -ov "$tmp/plain.dmg" -format ULMO -o "$tmp/new.dmg"; then break; fi
     [ "$try" != 5 ] || no "hdiutil makes no image"
     sleep 3
   done
   bytes=$(stat -f %z "$tmp/new.dmg")
   screen="without the screen"
-  if with_screen "${folders[@]}"; then MAX_BYTES=$((MAX_BYTES + MAX_SCREEN)) screen="with the screen"; fi
-  max=$((MAX_BYTES * $(wc -w <<< "$kinds")))
+  max=$MAX_BYTES count=$(wc -w <<< "$kinds")
+  [ "$count" -eq 1 ] || max=$MAX_BOTH
+  if with_screen "${folders[@]}"; then max=$((max + MAX_SCREEN * count)) screen="with the screen"; fi
   [ "$bytes" -le "$max" ] || no "the image is over its limit: $bytes bytes, limit $max"
   echo "$name $version for $kinds, $screen: $bytes bytes, limit $max"
   file=deskweave-mac-universal.dmg

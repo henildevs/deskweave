@@ -23,6 +23,7 @@ the desktop: DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY WAYLAND_SOCKET XDG_ACTIVAT
   XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_DATA_HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE XCURSOR_PATH XCURSOR_SIZE XCURSOR_THEME
   DESKTOP_STARTUP_ID I3SOCK SWAYSOCK
 the desktops that start only what their own settings say: HYPRLAND_CONFIG HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET
+macOS, which gives it to every program: __CF_USER_TEXT_ENCODING
 the language: LC_ALL LC_CTYPE LC_MESSAGES
 Rust: RUST_BACKTRACE RUST_LIB_BACKTRACE RUST_MIN_STACK
 tokio: TOKIO_WORKER_THREADS TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE
@@ -136,7 +137,7 @@ def self_test():
     test = '#[cfg(test)]\nmod a_test;\nA\n#[cfg(test)]\n#[path = "x.rs"]\nmod tests {\n    fn b() {\n    }\n}\nB\n#[test]\nfn c() {\n    d;\n}\nC'
     assert without_tests(test).split() == ["A", "B", "C"]
     folders = ["/home/somebody"]
-    good = b"\0DESKWEAVE_LOGXDG_DATA_HOME\0DESKWEAVE_CLIP_HINT /home/else--no-waitTLS13_AES_128_CCM_8_SHA256LC_ALLx"
+    good = b"\0__CF_USER_TEXT_ENCODING\0DESKWEAVE_LOGXDG_DATA_HOME\0DESKWEAVE_CLIP_HINT /home/else--no-waitTLS13_AES_128_CCM_8_SHA256LC_ALLx"
     good += b"\0RUST_BACH\0\0NUMBER_7 A_WORD--------"  # half of a name inside of the code, and what is none
     good += b"\0"
     assert wrong(good, folders) == []
