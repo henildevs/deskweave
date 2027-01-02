@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::{Rc, Weak};
@@ -195,8 +194,8 @@ pub struct DeviceEntry {
     pub pings_received: u64,
     pub cert_der: Vec<u8>,
     pub last_connected: Option<Instant>,
-    pub incoming_capabilities: HashSet<String>,
-    pub outgoing_capabilities: HashSet<String>,
+    pub incoming_capabilities: Vec<&'static str>,
+    pub outgoing_capabilities: Vec<&'static str>,
     /// When the pairing that waits for a yes runs out, there or here. A new link changes nothing
     /// in it, or a device could make its request last for ever.
     request_ends: Option<Instant>,
@@ -247,8 +246,8 @@ impl DeviceEntry {
             pings_received: 0,
             cert_der: cert_der.to_vec(),
             last_connected: None,
-            incoming_capabilities: HashSet::new(),
-            outgoing_capabilities: HashSet::new(),
+            incoming_capabilities: Vec::new(),
+            outgoing_capabilities: Vec::new(),
             request_ends: None,
             no_pairing: None,
             colours: None,
@@ -267,7 +266,7 @@ impl DeviceEntry {
     /// It pairs only by the number.
     pub fn names_number(&self) -> bool {
         let cap = number::CAPABILITY;
-        self.incoming_capabilities.contains(cap) || self.outgoing_capabilities.contains(cap)
+        self.incoming_capabilities.contains(&cap) || self.outgoing_capabilities.contains(&cap)
     }
 
     /// What a person is told, in the app and by the icon.
@@ -284,8 +283,8 @@ pub struct LinkMeta {
     pub cert_der: Vec<u8>,
     pub addr: SocketAddr,
     pub ours: SocketAddr,
-    pub incoming_capabilities: HashSet<String>,
-    pub outgoing_capabilities: HashSet<String>,
+    pub incoming_capabilities: Vec<&'static str>,
+    pub outgoing_capabilities: Vec<&'static str>,
     /// The lists that we sent.
     pub listed: Capabilities,
     pub lane_keys: Option<RawLaneKeys>,
@@ -304,8 +303,8 @@ impl LinkMeta {
             cert_der: Vec::new(),
             addr: here,
             ours: here,
-            incoming_capabilities: HashSet::new(),
-            outgoing_capabilities: HashSet::new(),
+            incoming_capabilities: Vec::new(),
+            outgoing_capabilities: Vec::new(),
             listed,
             lane_keys: None,
         }
@@ -469,7 +468,9 @@ impl Registry {
         let is_missing = |device: &&TrustedDevice| !self.has_link(&device.device_id) && who(device);
         let missing = self.trust.iter().filter(is_missing);
         let mut devices = self.changes.wanted.devices.borrow_mut();
-        devices.extend(missing.map(|device| device.device_id.clone()));
+        for device in missing {
+            devices.insert(device.device_id.clone(), ());
+        }
         if !devices.is_empty() {
             self.changes.wanted.news.notify_one();
         }
@@ -531,7 +532,7 @@ impl Registry {
         };
         let takes = |id: &&str| {
             let mut types = features::find(id).into_iter().flat_map(|f| f.outgoing);
-            types.any(|t| device.incoming_capabilities.contains(*t))
+            types.any(|t| device.incoming_capabilities.contains(t))
         };
         // What only comes from there needs nothing of it.
         let sends = |id: &&str| features::find(id).is_ok_and(|f| !f.outgoing.is_empty());
@@ -626,7 +627,7 @@ impl Registry {
     /// The link of a device that may get this packet type and takes it.
     pub fn link_for(&self, device_id: &str, pkt_type: &str) -> Option<&ActiveLink> {
         let entry = self.devices.get(device_id)?;
-        let takes = entry.incoming_capabilities.contains(pkt_type);
+        let takes = entry.incoming_capabilities.contains(&pkt_type);
         let link = entry.link.as_ref().filter(|_| takes)?;
         self.may_send(device_id, pkt_type).then_some(link)
     }
@@ -640,7 +641,7 @@ impl Registry {
         let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
         let gives = |entry: &DeviceEntry, t| {
             entry.link.is_some()
-                && entry.outgoing_capabilities.contains(t)
+                && entry.outgoing_capabilities.contains(&t)
                 && self.may_receive(&entry.id, t)
         };
         let shares = |entry: &DeviceEntry| {
@@ -755,14 +756,14 @@ impl Registry {
                 self.renamed();
             }
         }
-        if !meta.incoming_capabilities.contains(packet::TYPE_COLOUR) {
+        if !meta.incoming_capabilities.contains(&packet::TYPE_COLOUR) {
             // It went back to an older version, so what it told once holds no more.
             self.set_own_colour(&meta.id, None, None);
         }
 
         let names_number = [&meta.incoming_capabilities, &meta.outgoing_capabilities]
             .iter()
-            .any(|list| list.contains(number::CAPABILITY));
+            .any(|list| list.contains(&number::CAPABILITY));
         let entry = self.devices.get_or_insert_with(meta.id.clone(), || {
             DeviceEntry::new(&meta.id, &meta.cert_der, is_paired)
         });
@@ -849,7 +850,7 @@ impl Registry {
                 let enter = packet::TYPE_KVM_ENTER;
                 let sends = |what: &str| {
                     let device = self.devices.get(&meta.id);
-                    device.is_some_and(|d| d.outgoing_capabilities.contains(what))
+                    device.is_some_and(|d| d.outgoing_capabilities.contains(&what))
                 };
                 let _ = tx.send(KvmEvent::PeerReady {
                     ways: Ways {
@@ -1319,7 +1320,7 @@ impl Registry {
                 if let (Some(tx), Some(peer_ip)) = (&self.files_tx, peer_ip) {
                     let device = self.devices.get(device_id);
                     let lists =
-                        |name| device.is_some_and(|d| d.outgoing_capabilities.contains(name));
+                        |name| device.is_some_and(|d| d.outgoing_capabilities.contains(&name));
                     let _ = tx.send(FilesEvent::Packet {
                         device_id: device_id.to_owned(),
                         peer_ip,
@@ -1571,7 +1572,7 @@ impl Registry {
             let there = features::allowed_there(&d.incoming_capabilities, &d.outgoing_capabilities);
             entry["theyAllow"] = json!(there);
             // A phone and KDE Connect cannot. The window says so before somebody chooses one.
-            entry["takesFolders"] = json!(d.incoming_capabilities.contains(packet::TYPE_FOLDER));
+            entry["takesFolders"] = json!(d.incoming_capabilities.contains(&packet::TYPE_FOLDER));
         }
         let waits = d.pairing.pending_code().and(d.request_ends);
         if let Some(ends) = waits {
@@ -1648,9 +1649,9 @@ mod tests {
         }
         let registry = Registry::new(trust, &ours.expect("identity"), Rc::default());
         registry.want_for_copy();
-        assert_eq!(registry.changes.wanted.devices.take(), [may].into());
+        assert!(registry.changes.wanted.devices.take().keys().eq([&may]));
         registry.want(|device| device.device_id == phone);
-        assert_eq!(registry.changes.wanted.devices.take(), [phone].into());
+        assert!(registry.changes.wanted.devices.take().keys().eq([&phone]));
     }
 
     /// A linked device that lists every type, and all that hears of its packets.
@@ -1667,10 +1668,10 @@ mod tests {
 
     impl Probe {
         fn new(allow: &[&str]) -> Self {
-            Self::that_sends(HashSet::new(), allow)
+            Self::that_sends(Vec::new(), allow)
         }
 
-        fn that_sends(outgoing_capabilities: HashSet<String>, allow: &[&str]) -> Self {
+        fn that_sends(outgoing_capabilities: Vec<&'static str>, allow: &[&str]) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let ours = identity::load_or_create(&tmp.path().join("a"), &tmp.path().join("b"));
             let ours = ours.expect("identity");
@@ -1698,7 +1699,7 @@ mod tests {
             let (tx, link) = unbounded_channel();
             let types = FEATURES.iter().flat_map(|f| f.outgoing);
             let meta = LinkMeta {
-                incoming_capabilities: types.map(|t| (*t).to_owned()).collect(),
+                incoming_capabilities: types.copied().collect(),
                 outgoing_capabilities,
                 ..LinkMeta::example(ID, registry.capabilities_for(&[]))
             };
@@ -1849,7 +1850,7 @@ mod tests {
                 true => &mut entry.incoming_capabilities,
                 false => &mut entry.outgoing_capabilities,
             };
-            list.insert(number::CAPABILITY.to_owned());
+            list.push(number::CAPABILITY);
             assert!(entry.names_number(), "{incoming}");
         }
     }
@@ -2037,12 +2038,10 @@ mod tests {
         for packet_type in &types {
             assert!(goes(&mut probe, packet_type), "{packet_type}");
             let entry = probe.registry.devices.get_mut(ID).expect("listed");
-            entry.incoming_capabilities.remove(*packet_type);
+            entry.incoming_capabilities.retain(|t| t != packet_type);
             assert!(!goes(&mut probe, packet_type), "{packet_type} not listed");
             let entry = probe.registry.devices.get_mut(ID).expect("listed");
-            entry
-                .incoming_capabilities
-                .insert((*packet_type).to_owned());
+            entry.incoming_capabilities.push(packet_type);
         }
         probe.registry.trust.remove(ID).wait().expect("removed");
         for packet_type in types {
@@ -2076,7 +2075,7 @@ mod tests {
             // A phone.
             (&["kvm-receive"], false, false),
         ] {
-            let sends = speaks_it.then(|| packet::TYPE_KVM_ENTER.to_owned());
+            let sends = speaks_it.then_some(packet::TYPE_KVM_ENTER);
             let mut probe = Probe::that_sends(sends.into_iter().collect(), allow);
             let Ok(KvmEvent::PeerReady { ways, .. }) = probe.kvm.try_recv() else {
                 panic!("not ready")
@@ -2094,7 +2093,7 @@ mod tests {
                 (packet::TYPE_KVM_SCALED, true),
                 (packet::TYPE_KVM_ENTER, false),
             ] {
-                let mut probe = Probe::that_sends([name.to_owned()].into(), &[allow]);
+                let mut probe = Probe::that_sends(vec![name], &[allow]);
                 let Ok(KvmEvent::PeerReady { ways, .. }) = probe.kvm.try_recv() else {
                     panic!("not ready")
                 };
@@ -2109,7 +2108,7 @@ mod tests {
     fn an_announcement_says_itself_what_its_sender_can_do() {
         let (saved, rest) = (packet::TYPE_SAVED, packet::TYPE_REST);
         for lists in [vec![], vec![saved], vec![saved, rest]] {
-            let sends = lists.iter().map(|&name| name.to_owned()).collect();
+            let sends = lists.to_vec();
             let mut probe = Probe::that_sends(sends, &[features::FILES_RECEIVE]);
             let link = probe.registry.devices[ID].link.as_ref().expect("a link").id;
             let packet = Packet::new(packet::TYPE_SHARE, serde_json::Map::new());
@@ -2237,28 +2236,10 @@ mod tests {
         let mut trust = TrustStore::load(tmp.path()).expect("load");
         // Named as in the example: a new name is saved, too, and the address with it.
         let device = TrustedDevice {
-            device_id: id.clone(),
-            device_name: "Laptop".to_owned(),
-            device_type: "laptop".to_owned(),
-            protocol_version: 8,
             cert_der: cert_der.clone(),
             cert_pem,
-            paired_at: 0,
-            last_address: None,
             allow: None,
-            label: None,
-            colour: None,
-            own_colour: None,
-            is_mac: None,
-            own_keys: true,
-            last_seen: None,
-            follows: false,
-            always_sees: None,
-            last_look: None,
-            #[cfg(feature = "screen")]
-            last_look_for: None,
-            #[cfg(feature = "screen")]
-            last_look_name: None,
+            ..device(&id, &[])
         };
         trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());

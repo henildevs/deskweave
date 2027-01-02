@@ -71,7 +71,9 @@ group drag-pop-up-x11 env DESKWEAVE_TEST_KVM=x11 \
 group kvm-capture-x11 env DESKWEAVE_TEST_KVM=x11 \
   "${desktop_test[@]}" --test kvm_capture -- --nocapture --test-threads=4
 capture=$!
-group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 cargo test -p deskweave-media --lib --locked -- --nocapture
+# All others of these tests are in the job `minimal`.
+group screen-x11 env DESKWEAVE_TEST_SCREEN=x11 \
+  cargo test -p deskweave-media --lib --locked capture::x11 -- --nocapture
 group screen-sway env DESKWEAVE_TEST_SCREEN=wayland \
   cargo test -p deskweave-media --lib --locked capture::wayland -- --nocapture --test-threads=3
 group screen-labwc env PATH="${OUT}/labwc:$PATH" DESKWEAVE_TEST_SCREEN=wayland \

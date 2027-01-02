@@ -26,7 +26,6 @@ use windows_sys::Win32::System::DataExchange::{
     OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HeapLock, HeapUnlock,
     HeapWalk, PROCESS_HEAP_ENTRY,
@@ -34,15 +33,14 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::SystemServices::PROCESS_HEAP_ENTRY_BUSY;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
-    KillTimer, MSG, PostMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer,
-    WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROYCLIPBOARD, WM_NULL, WM_RENDERALLFORMATS,
-    WM_RENDERFORMAT, WM_TIMER, WNDCLASSW,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG,
+    PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer, WM_APP, WM_CLIPBOARDUPDATE,
+    WM_CLOSE, WM_DESTROYCLIPBOARD, WM_NULL, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_TIMER,
 };
 use windows_sys::core::w;
 
 use super::{Change, MAX_TEXT_BYTES, SharedImageConfig, dib};
-use crate::windows_library::has_all;
+use crate::windows_library::{has_all, hidden_window};
 
 /// From the daemon: something lies in the slot, or it is the end.
 const LOOK: u32 = WM_APP;
@@ -244,31 +242,9 @@ fn run(shared: Arc<Shared>, tell: UnboundedSender<Change>) {
     let class = w!("deskweaved clipboard");
     // SAFETY: The name ends with a zero. The window belongs to this thread and lives until `DestroyWindow`.
     unsafe {
-        let program = GetModuleHandleW(null());
-        // The second time it is there already, and Windows refuses it.
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(on_message),
-            hInstance: program,
-            lpszClassName: class,
-            ..WNDCLASSW::default()
-        });
         // What is there now is not read: it may be an old password.
         let number = Cell::new(GetClipboardSequenceNumber());
-        let parent = HWND_MESSAGE;
-        let window = CreateWindowExW(
-            0,
-            class,
-            null(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            parent,
-            null_mut(),
-            program,
-            null(),
-        );
+        let window = hidden_window(class, null(), HWND_MESSAGE, Some(on_message));
         let here = Rc::new(Here {
             window,
             shared,
@@ -719,6 +695,7 @@ mod tests {
     use windows_sys::Win32::System::Memory::{
         HeapAlloc, HeapCreate, PAGE_NOACCESS, VirtualProtect,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW;
 
     use super::*;
 

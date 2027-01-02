@@ -111,7 +111,7 @@ struct Table {
     _folder: tempfile::TempDir,
 }
 
-fn meta(registry: &Registry, id: &str, types: &[&str]) -> LinkMeta {
+fn meta(registry: &Registry, id: &str, types: &[&'static str]) -> LinkMeta {
     LinkMeta {
         id: id.to_owned(),
         name: "Laptop".to_owned(),
@@ -120,8 +120,8 @@ fn meta(registry: &Registry, id: &str, types: &[&str]) -> LinkMeta {
         cert_der: Vec::new(),
         addr: "127.0.0.1:1716".parse().expect("address"),
         ours: "127.0.0.1:1717".parse().expect("address"),
-        incoming_capabilities: types.iter().map(|t| (*t).to_owned()).collect(),
-        outgoing_capabilities: [].into(),
+        incoming_capabilities: types.to_vec(),
+        outgoing_capabilities: Vec::new(),
         listed: registry.capabilities_for(&[]),
         lane_keys: None,
     }
@@ -195,7 +195,7 @@ impl Table {
     }
 
     /// `id` has a new link, and takes these types.
-    fn comes(&mut self, id: &str, types: &[&str]) {
+    fn comes(&mut self, id: &str, types: &[&'static str]) {
         let (tx, link) = unbounded_channel();
         let meta = meta(&self.registry.borrow(), id, types);
         self.registry

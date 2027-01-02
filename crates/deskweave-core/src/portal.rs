@@ -10,8 +10,8 @@ use zbus::export::serde::Serialize;
 use zbus::message::Flags;
 use zbus::zvariant::{DynamicType, OwnedObjectPath, Value};
 
-use crate::bus::reply_to;
 pub use crate::bus::{Options, PATH, PORTAL, Results, call, is_from, response, serial};
+use crate::bus::{build, reply_to, start};
 use crate::dbus::{self, BUS_NAME};
 
 /// For each question that needs no answer of the user. The first one may have to start the portal.
@@ -199,11 +199,9 @@ fn question(
     method: &str,
     body: &(impl Serialize + DynamicType),
 ) -> Result<Message, String> {
-    let question = Message::method_call(path, method).and_then(|m| {
-        let question = m.destination(to)?.interface(interface)?;
-        question.with_flags(Flags::NoAutoStart)?.build(body)
-    });
-    question.map_err(text)
+    let question = start(to, path, interface, method);
+    let question = question.and_then(|q| q.with_flags(Flags::NoAutoStart));
+    build(question, body).map_err(text)
 }
 
 /// Whether it is locked, in the words of the desktop.

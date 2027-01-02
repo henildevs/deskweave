@@ -848,7 +848,7 @@ mod tests {
             let (tx, link) = mpsc::unbounded_channel();
             let types = [packet::TYPE_CLIPBOARD, packet::TYPE_CLIPBOARD_FILE];
             let meta = crate::devices::LinkMeta {
-                incoming_capabilities: types.map(str::to_owned).into(),
+                incoming_capabilities: types.into(),
                 ..crate::devices::LinkMeta::example(&id, registry.capabilities_for(&[]))
             };
             registry.add_link(meta, tx).expect("accepted");
