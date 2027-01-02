@@ -458,10 +458,13 @@ pub const EMERGENCY_WHY: &str = if cfg!(target_os = "macos") {
 pub const IS_OFF: &str = concat!(name!(), " is off. Nothing is shared.");
 pub const ON_AGAIN: &str = "Turn on again";
 pub const OFF_FOR_NOW: &str = "Turn off for now";
-pub const UNTIL_ON_AGAIN: &str = "Until you turn it on again";
+/// Two lines each, as those while files are on their way: the buttons must not move under the hand.
+pub const UNTIL_ON_AGAIN: &str = "Until you turn it on again.\nFiles on their way stop then.";
+pub const OFF_STOPS_NOW: &str = "Files are still on their way.\nThey stop then.";
 pub const TURN_OFF: &str = "Turn off";
 pub const QUIT_ALL: &str = concat!("Quit ", name!());
-pub const QUIT_STOPS: &str = "This computer cannot be reached then, and files on their way stop";
+pub const QUIT_STOPS: &str = "No device can reach you then.\nFiles on their way stop.";
+pub const QUIT_STOPS_NOW: &str = "Files are still on their way.\nIf you quit now, they stop.";
 pub const QUIT: &str = "Quit";
 
 pub const OK: &str = "OK";

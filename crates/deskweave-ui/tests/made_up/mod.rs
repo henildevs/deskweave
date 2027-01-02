@@ -381,6 +381,7 @@ pub const NAMES: &[&str] = &[
     "paused",
     "paused-device",
     "settings",
+    "settings-files",
     "login-line",
     "login-line-copied",
     "login-step",
@@ -987,6 +988,10 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             if name == "paused" { Open::Map } else { mac() }
         }
         "settings" => Open::Settings,
+        "settings-files" => {
+            known.files_move = true;
+            Open::Settings
+        }
         "login-line" | "login-line-copied" => {
             known.login_line = Some(LoginLine {
                 desktop: "Hyprland",
