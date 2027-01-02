@@ -100,7 +100,8 @@ pub struct ScreenNow {
     pub device: String,
     /// It sees this screen, or wants to. Else this computer looks at that one.
     pub shows: bool,
-    /// "asked", "waits", "question", "starts", "on" or "ends".
+    /// "asked", "waits", "question", "starts", "on" or "ends". "on" only with a picture, or when that
+    /// screen is off. `seen` is true before that.
     pub stage: String,
     /// The sign stands: it was allowed here.
     pub seen: bool,

@@ -58,6 +58,8 @@
 - On macOS 26 the three round buttons can also be seen on a dark page while another program is in front.
 - On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
   starts again, the app follows as soon as the portal is back.
+- On Linux the app is another 860 KB smaller. On GNOME with Wayland it starts no small programs of the desktop any more when it opens, and it is there
+  sooner: in our trial its first picture came after 38 ms instead of 71.
 - On Linux with X11 the app is drawn again at once when it comes back from minimized. Before, it could show its old picture.
 - You can change the scale of a display while the app is open: on Linux with X11 and on Windows it keeps its size for the eye, also
   when it is minimized or as large as the screen.
@@ -115,6 +117,8 @@
 **Seeing the screen of another computer** (not in the finished programs yet, only in a build with `--features screen`)
 
 - While a computer is asked whether you may see its screen, the map shows an eye and "Waits for an answer" on it.
+- "You are looking at ..." stands in the app once there is a picture. Before, it could come for a moment although the other
+  computer then had nothing to show.
 - In full screen the picture fills the screen, also when the other computer has fewer dots, as with a Mac with a fine screen that
   looks at one with 1920 x 1080. Before, it stood in the middle and was half as wide. In a view that you make larger it grows with it.
 - Looking at another computer from a Mac takes far less of the processor, most of all while only the mouse moves.

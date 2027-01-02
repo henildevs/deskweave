@@ -1142,12 +1142,6 @@ impl i_slint_core::platform::Platform for Backend {
     fn cursor_flash_cycle(&self) -> core::time::Duration {
         self.shared_data.desktop_settings.cursor_flash_cycle()
     }
-
-    fn open_url(&self, url: &str) -> Result<(), i_slint_core::platform::PlatformError> {
-        webbrowser::open(url).map_err(|e| {
-            i_slint_core::platform::PlatformError::Other(format!("Failed to open URL: {e}"))
-        })
-    }
 }
 
 mod private {
