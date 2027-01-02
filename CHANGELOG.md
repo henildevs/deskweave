@@ -55,6 +55,8 @@
   Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
 - On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
   starts again, the app follows as soon as the portal is back.
+- You can change the scale of a display while the app is open: on Linux with X11 and on Windows it keeps its size for the eye, also
+  when it is minimized or as large as the screen.
 
 **On a Mac**
 
@@ -92,6 +94,7 @@
 - While files are on their way, the picture of the screen where they arrive comes back from the left. An arrow is on both screens.
   Below it stands how many are not there yet, and the time: "3 files, 2 min left".
   If they come from another computer, only the time stands there. From 60 seconds on it is told in minutes.
+- While files are on their way or wait, the settings say below "Turn off for now" and "Quit" that they stop then.
 - What has just come is told below your own computer, where it is now: "3 files in Downloads", with "Show" on its screen.
   It still stands below the computer it came from if yours has something else to say.
 - What you sent is told there for ten seconds: "3 files arrived" with a tick, or "3 files sent" if the other device does not
@@ -106,6 +109,7 @@
 
 **Seeing the screen of another computer** (not in the finished programs yet, only in a build with `--features screen`)
 
+- While a computer is asked whether you may see its screen, the map shows an eye and "Waits for an answer" on it.
 - In full screen the picture fills the screen, also when the other computer has fewer dots, as with a Mac with a fine screen that
   looks at one with 1920 x 1080. Before, it stood in the middle and was half as wide. In a view that you make larger it grows with it.
 - Looking at another computer from a Mac takes far less of the processor, most of all while only the mouse moves.
@@ -114,6 +118,7 @@
   another graphics card than the main one.
 - When a screen is unplugged on Windows just as you go to another one, you see one that is still there.
   Before, the picture could end.
+- If the scale of the display changes on Windows, the view keeps its size, also when it is minimized or as large as the screen.
 
 **Smaller**
 

@@ -99,7 +99,7 @@ Any other end is one more break, and the sender asks again. That is safe, as the
 | Stopped here | "Stopped", "2 of 5 arrived" for ten seconds, and nothing to press | as today |
 | Stopped here after the last byte of a file | "Stopped", "One more may be there" | "1 file is in Downloads": a whole file is never thrown away |
 | 24 hours, or the eleventh break | "Not finished". "It did not come back." or "The connection breaks off again and again." With "Send the rest" | - |
-| Quit Weave while something waits | The question that is asked for running files counts it, too | - |
+| Quit Weave while something waits | No question. Below "Quit" stands "Files are still on their way. If you quit now, they stop.", also for what waits. "Turn off for now" says it, too | the same |
 
 - The receiver says that the rest may come only if the sender lists `deskweave.files.rest` and nobody stopped it. From others it says what it says today. `files` tells programs so with `restMayCome`.
 - `deskweave files` shows `arrived`, `sent` and `waits for the device`. The answer of `files` gets `confirmed`; a job that waits for the device has the state `waiting`, as

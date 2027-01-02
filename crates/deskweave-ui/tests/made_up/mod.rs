@@ -179,7 +179,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
     match name {
         "screen" | "screen-always" | "screen-last" | "screen-last-asks" | "screen-last-away"
         | "screen-last-old" => {}
-        "screen-asks" => known.sight = sight(false, Stage::Asks),
+        "screen-asks" | "screen-asks-map" => known.sight = sight(false, Stage::Asks),
         "screen-looks" => known.sight = sight(false, Stage::On),
         "screen-question" => known.sight = sight(true, Stage::Asks),
         "screen-no" => known.ended = ended("no"),
@@ -188,7 +188,9 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
         _ => known.sight = sight(true, Stage::On),
     }
     match name {
-        "screen-seen-map" | "screen-seen-three" | "screen-question" => Open::Map,
+        "screen-seen-map" | "screen-seen-three" | "screen-question" | "screen-asks-map" => {
+            Open::Map
+        }
         "screen-seen-settings" => Open::Settings,
         "screen-seen-pair" => Open::Pair(Step::Open),
         _ => Open::Device("mac".into()),
@@ -381,6 +383,7 @@ pub const NAMES: &[&str] = &[
     "paused",
     "paused-device",
     "settings",
+    "settings-files",
     "login-line",
     "login-line-copied",
     "login-step",
@@ -394,6 +397,7 @@ pub const NAMES: &[&str] = &[
     "forgot-us-last",
     "screen",
     "screen-asks",
+    "screen-asks-map",
     "screen-question",
     "screen-seen",
     "screen-seen-map",
@@ -951,6 +955,12 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             ];
             if name == "arrived" {
                 known.devices[0].arrived = vec![known.devices[0].received.remove(0)];
+                known.devices[0].came = w::arrived(1, 0, true);
+                known.devices[0].landed = Some(Landed {
+                    line: w::landed(1, 0, "Downloads"),
+                    press: known.devices[0].arrived[0].press.clone(),
+                    ..Landed::default()
+                });
             }
             mac()
         }
@@ -987,6 +997,10 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             if name == "paused" { Open::Map } else { mac() }
         }
         "settings" => Open::Settings,
+        "settings-files" => {
+            known.files_move = true;
+            Open::Settings
+        }
         "login-line" | "login-line-copied" => {
             known.login_line = Some(LoginLine {
                 desktop: "Hyprland",

@@ -269,7 +269,7 @@ fn points(app: &mut App, other: &mut Other, newest: &Arc<Newest>, now: Instant, 
     }
 }
 
-fn app() -> (App, tokio::sync::mpsc::Receiver<Say>) {
+pub fn app() -> (App, tokio::sync::mpsc::Receiver<Say>) {
     let (says, said) = crate::look::mailbox();
     let mouth = Mouth::to(tempfile::tempfile().expect("a file"));
     (App::new(face(), says, Box::leak(Box::new(mouth))), said)

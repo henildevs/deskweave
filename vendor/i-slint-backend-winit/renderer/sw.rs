@@ -237,7 +237,13 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         &self.renderer
     }
 
-    fn occluded(&self, _: bool) {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+    fn occluded(&self, is_hidden: bool) {
+        // Weave: while it is put away it needs no memory for its picture. The next one is drawn whole.
+        #[cfg(target_os = "windows")]
+        if is_hidden && let Some(surface) = self.surface.borrow_mut().as_mut() {
+            surface.resize(NonZeroU32::MIN, NonZeroU32::MIN).ok();
+        }
         // On X11 and Windows, the buffer is completely cleared when the window is hidden
         // and the buffer age doesn't respect that, so clean the partial rendering cache
         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);

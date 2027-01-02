@@ -196,7 +196,8 @@ arrow to the right (the pointer is on another computer), an arrow to the left (a
 one), or a box on a line (something is on its way). Two bars without a W: turned off for now. The menu
 says the same in words. There you can bring the pointer back, stop what is being sent or received, turn
 everything off for now and on again, open the app, and quit. After you quit, no device can reach
-this computer until Weave starts again.
+this computer until Weave starts again. The menu does both at once, also while files are on their way: they stop, and have to be sent again. In the
+settings of the app "Turn off for now" and "Quit" say so while there are such files, or files that wait. If you only close the app, they go on.
 
 Nobody can bring a question onto your screen from outside. In the app, "+" can become "Connect <name>" while a computer
 near you is looking for another one, and nothing happens until you press it. Two computers connect with the number that
@@ -609,7 +610,8 @@ asks and answers, and shows the picture if the program `deskweave-media` lies be
   also gone when you take away `screen-look`, unpair the computer or turn everything off for now, and when an administrator locks `screen-look`.
 - While the question is open, no other computer uses the mouse or keyboard here.
 - While somebody sees the screen, the icon says who and since when, and ends it. Without the icon the app says so, and has to stay open.
-- In the app: "See its screen" on the page of the other computer asks there. The answer counts only half a second after the question is
+- In the app: "See its screen" on the page of the other computer asks there. Until it answers, the map shows an eye and "Waits for an answer"
+  on the screen of that computer, and "Cancel" stands above it. The answer counts only half a second after the question is
   drawn, so that nobody says yes to something that has just come up. While somebody sees this screen, every page says who, with "Stop",
   and on the map a small picture of this screen stands in the other one. If the app is the only sign, closing it asks once.
 - "Stop" means "not now": "Always" is over for that computer, too, and it is asked about again the next time. When the other side

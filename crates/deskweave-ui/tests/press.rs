@@ -507,6 +507,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("screen-seen-map", &[STOP]),
+    ("screen-asks-map", &[("Cancel", "Sight close 7 mac")]),
     ("screen-seen-three", &[STOP]),
     (
         "screen-seen-settings",
@@ -818,6 +819,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("paused-device", &[ALL, ("Turn on again", "Resume ")]),
     ("settings", SETTINGS),
+    ("settings-files", SETTINGS),
     ("login-line", WITH_A_LINE),
     ("login-line-copied", WITH_COPIED),
     ("login-step", &[("OK", "None ")]),
@@ -974,6 +976,7 @@ fn every_switch_and_icon_says_what_it_does() {
         let switches = match c.name {
             _ if c.asks() => vec![],
             "settings"
+            | "settings-files"
             | "screen-seen-settings"
             | "ready-about"
             | "ready-nobody"
@@ -3099,6 +3102,22 @@ fn a_double_click_on_stop_stops_only_one() {
         assert_eq!(c.press(stop), [""; 0], "{page}");
         mock_elapsed_time(Duration::from_millis(600));
         assert_eq!(c.press(stop), ["Stop 8"], "{page}");
+    }
+}
+
+/// Files begin and end at any moment, also just before a press on "Quit".
+#[test]
+fn the_buttons_stay_when_files_begin() {
+    // Only the width breaks a line, and what lies below a low app is not found.
+    for w in (380..1100).step_by(20) {
+        let h = HIGH.1;
+        let [quiet, moves] = ["settings", "settings-files"].map(|name| {
+            let c = open(name, Theme::Light, (w, h));
+            let all = c.buttons().into_iter();
+            all.map(|(text, r)| (text, r.x, r.y)).collect::<Vec<_>>()
+        });
+        assert!(quiet.iter().any(|b| b.0 == "Quit"), "{w}x{h}");
+        assert_eq!(quiet, moves, "{w}x{h}");
     }
 }
 

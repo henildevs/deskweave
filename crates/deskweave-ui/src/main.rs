@@ -267,6 +267,23 @@ fn release_later() {
 
 /// What the desktop says of the app.
 fn heard(app: &slint::Weak<App>, event: &WindowEvent) {
+    // Put away or covered, by whatever button, and now it is to be seen again.
+    thread_local!(static IS_GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let is_gone = match event {
+        WindowEvent::Occluded(is_covered) => Some(*is_covered),
+        // There this is all that Windows says of it.
+        #[cfg(windows)]
+        WindowEvent::Resized(_) => app
+            .upgrade()
+            .and_then(|app| app.window().with_winit_window(Window::is_minimized)?),
+        _ => None,
+    };
+    if let Some(is_gone) = is_gone
+        && IS_GONE.replace(is_gone)
+        && !is_gone
+    {
+        in_window(|desk| desk.rest());
+    }
     // Whoever looks at another window does not look at the text.
     match event {
         WindowEvent::Focused(false) => in_window(|desk| {
@@ -567,6 +584,21 @@ impl Desk {
         }
     }
 
+    fn come_forward(&mut self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        // A desktop can ignore what the button asked for. Then it is there all the time.
+        self.minimized = false;
+        app.window().set_minimized(false);
+        app.window().with_winit_window(|window| {
+            window.focus_window();
+            // Wayland lets no program do that itself.
+            window.request_user_attention(Some(UserAttentionType::Informational));
+        });
+        self.rest();
+    }
+
     fn hear(&mut self, news: News) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -589,17 +621,9 @@ impl Desk {
                 });
                 return;
             }
-            News::Front => {
-                // A desktop can ignore what the button asked for. Then it is there all the time.
-                self.minimized = false;
-                app.window().set_minimized(false);
-                app.window().with_winit_window(|window| {
-                    window.focus_window();
-                    // Wayland lets no program do that itself.
-                    window.request_user_attention(Some(UserAttentionType::Informational));
-                });
-                self.rest();
-            }
+            #[cfg(windows)]
+            News::Front if windows_shell::comes_back(&app, || with(Desk::come_forward)) => {}
+            News::Front => self.come_forward(),
             News::Away(Away::Stopped) if self.away == Some(Away::Ending) => return quit(),
             // Its last changes. They must not look as if it went on.
             News::Answers(_) if self.away == Some(Away::Ending) => {}
