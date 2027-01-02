@@ -745,6 +745,8 @@ fn device(kind: &str, allow: &[&str]) -> TrustedDevice {
         last_look_for: None,
         #[cfg(feature = "screen")]
         last_look_name: None,
+        #[cfg(feature = "screen")]
+        looks: Vec::new(),
     }
 }
 

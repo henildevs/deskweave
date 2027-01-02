@@ -1072,6 +1072,8 @@ impl Registry {
                             last_look_for: None,
                             #[cfg(feature = "screen")]
                             last_look_name: None,
+                            #[cfg(feature = "screen")]
+                            looks: Vec::new(),
                         };
                         let number = self.next_link_id; // each is used once
                         self.next_link_id += 1;
@@ -1599,6 +1601,7 @@ impl Registry {
             #[cfg(feature = "screen")]
             if let Some(at) = device.last_look {
                 entry["lastLook"] = json!(at);
+                entry["looks"] = json!(device.looks);
                 if let Some(seconds) = device.last_look_for {
                     entry["lastLookFor"] = json!(seconds);
                 }

@@ -71,6 +71,9 @@ pub struct TrustedDevice {
     /// The name that stood in the sign of that look.
     #[cfg(feature = "screen")]
     pub last_look_name: Option<String>,
+    /// All looks that are known, the last one too.
+    #[cfg(feature = "screen")]
+    pub looks: Looks,
 }
 
 impl TrustedDevice {
@@ -124,6 +127,52 @@ struct TrustRecord<'a> {
     #[cfg(feature = "screen")]
     #[serde(rename = "lastLookName", skip_serializing_if = "Option::is_none")]
     last_look_name: Option<&'a str>,
+    #[cfg(feature = "screen")]
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    looks: &'a [(i64, u32)],
+}
+
+/// For each day on which it looked: when the first look began, in seconds, and how many there were. The day that was counted
+/// last is the last one. The days are those of UTC: the service needs no calendar for them.
+#[cfg(feature = "screen")]
+pub type Looks = Vec<(i64, u32)>;
+
+/// So many days are kept. Only a look on one more day takes the oldest away, however many looks there are on a day.
+#[cfg(feature = "screen")]
+const DAYS: usize = 31;
+
+#[cfg(feature = "screen")]
+fn place_of(looks: &Looks, at: i64) -> Option<usize> {
+    let day = |at: i64| at.div_euclid(86_400);
+    looks.iter().position(|(first, _)| day(*first) == day(at))
+}
+
+#[cfg(feature = "screen")]
+fn count(looks: &mut Looks, at: i64, many: u32) {
+    let (mut first, mut all) = (at, many);
+    // A clock that was set to and fro comes back to a day that is not the last one.
+    if let Some(place) = place_of(looks, at) {
+        let before = looks.remove(place);
+        (first, all) = (at.min(before.0), many.saturating_add(before.1));
+    } else if looks.len() == DAYS {
+        looks.remove(0);
+    }
+    looks.push((first, all));
+}
+
+/// `last`: when the last look began. An older version has written only that one.
+#[cfg(feature = "screen")]
+fn read_looks(value: &Value, last: Option<i64>) -> Looks {
+    let mut looks = Looks::new();
+    for it in value.as_array().into_iter().flatten() {
+        if let (Some(at), Some(many @ 1..)) = (seconds(&it[0]), seconds(&it[1])) {
+            count(&mut looks, at.into(), many);
+        }
+    }
+    if let Some(last) = last.filter(|last| place_of(&looks, *last).is_none()) {
+        count(&mut looks, last, 1);
+    }
+    looks
 }
 
 /// How the name of such a note ends. The other files here are the pairs.
@@ -137,6 +186,7 @@ struct Gone {
     name: String,
     at: i64,
     seconds: Option<u32>,
+    looks: Looks,
 }
 
 #[cfg(feature = "screen")]
@@ -145,10 +195,12 @@ impl Gone {
     fn read(path: &Path) -> Option<(String, Self)> {
         let id = path.file_stem()?.to_str()?;
         let note: Value = serde_json::from_slice(fs::read_to_string(path).ok()?.as_bytes()).ok()?;
+        let at = i64::try_from(note["lastLook"].as_u64()?).ok()?;
         let gone = Self {
             name: note["name"].as_str()?.to_owned(),
-            at: i64::try_from(note["lastLook"].as_u64()?).ok()?,
+            at,
             seconds: seconds(&note["lastLookFor"]),
+            looks: read_looks(&note["looks"], Some(at)),
         };
         packet::is_valid_device_id(id).then(|| (id.to_owned(), gone))
     }
@@ -158,7 +210,7 @@ impl Gone {
     }
 
     fn json(&self, id: &str) -> Value {
-        json!({ "id": id, "name": self.name, "lastLook": self.at, "lastLookFor": self.seconds })
+        json!({ "id": id, "name": self.name, "lastLook": self.at, "lastLookFor": self.seconds, "looks": self.looks })
     }
 }
 
@@ -284,6 +336,10 @@ impl TrustStore {
                 let ids = ids.as_array().into_iter().flatten();
                 ids.filter_map(Value::as_str).map(str::to_owned).collect()
             };
+            // What cannot be a time is none.
+            let last_look = (rec["lastLook"].as_u64())
+                .and_then(|at| u32::try_from(at).ok())
+                .map(i64::from);
             let device = TrustedDevice {
                 device_name: packet::sanitize_name(&device_name),
                 device_type,
@@ -304,14 +360,13 @@ impl TrustStore {
                 last_seen: rec["lastSeen"].as_i64(),
                 follows: rec["placeFollows"] == true,
                 always_sees: (rec["alwaysSees"].as_str()).map(|token| Token(token.to_owned())),
-                // What cannot be a time is none.
-                last_look: (rec["lastLook"].as_u64())
-                    .and_then(|at| u32::try_from(at).ok())
-                    .map(i64::from),
+                last_look,
                 #[cfg(feature = "screen")]
                 last_look_for: seconds(&rec["lastLookFor"]),
                 #[cfg(feature = "screen")]
                 last_look_name: rec["lastLookName"].as_str().map(str::to_owned),
+                #[cfg(feature = "screen")]
+                looks: read_looks(&rec["looks"], last_look),
                 device_id: device_id.clone(),
             };
             devices.insert(device_id, device);
@@ -456,7 +511,14 @@ impl TrustStore {
         let Some(device) = self.devices.get_mut(device_id) else {
             if seconds.is_none() && self.ended.take_if(|id| id == device_id).is_some() {
                 let name = name.unwrap_or(device_id).to_owned();
-                self.leave_note(device_id, Gone { name, at, seconds });
+                let looks = vec![(at, 1)];
+                let gone = Gone {
+                    name,
+                    at,
+                    seconds,
+                    looks,
+                };
+                self.leave_note(device_id, gone);
             }
             return;
         };
@@ -467,6 +529,7 @@ impl TrustStore {
                 // One under another name in the same second: the one before was over within it.
                 (device.last_look, device.last_look_for) = (Some(at), None);
                 device.last_look_name = name.map(str::to_owned);
+                count(&mut device.looks, at, 1);
             }
             _ => return,
         }
@@ -549,6 +612,8 @@ impl TrustStore {
             last_look_for: dev.last_look_for,
             #[cfg(feature = "screen")]
             last_look_name: dev.last_look_name.as_deref(),
+            #[cfg(feature = "screen")]
+            looks: &dev.looks,
         };
         serde_json::to_vec_pretty(&rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
@@ -577,12 +642,21 @@ impl TrustStore {
                 .clone(),
             at,
             seconds: device.last_look_for,
+            looks: device.looks.clone(),
         };
         self.leave_note(device_id, gone);
     }
 
+    /// The looks of a note that nobody has read yet count in the new one, too.
     #[cfg(feature = "screen")]
-    fn leave_note(&mut self, device_id: &str, gone: Gone) {
+    fn leave_note(&mut self, device_id: &str, mut gone: Gone) {
+        if let Some(before) = self.gone.remove(device_id) {
+            let looks = std::mem::replace(&mut gone.looks, before.looks);
+            // With the same last look it is the same pair: the service ended after the note, and before the pair was gone.
+            for (at, many) in looks.into_iter().filter(|_| before.at != gone.at) {
+                count(&mut gone.looks, at, many);
+            }
+        }
         let (path, bytes) = (self.gone_path(device_id), gone.bytes(device_id));
         self.gone.insert(device_id.to_owned(), gone);
         drop(saving::save(&path.clone(), Turn::First, move || {
@@ -659,6 +733,8 @@ pub(crate) mod tests {
             last_look_for: None,
             #[cfg(feature = "screen")]
             last_look_name: None,
+            #[cfg(feature = "screen")]
+            looks: Looks::new(),
         }
     }
 
@@ -722,6 +798,8 @@ pub(crate) mod tests {
                 last_look_for: Some(840),
                 #[cfg(feature = "screen")]
                 last_look_name: Some("Laptop".to_owned()),
+                #[cfg(feature = "screen")]
+                looks: vec![(1797866001, 2)],
             })
             .wait()
             .expect("save");
@@ -768,7 +846,10 @@ pub(crate) mod tests {
         // Also in a build that has no screen.
         assert_eq!(dev.last_look, Some(1797866001));
         #[cfg(feature = "screen")]
-        assert_eq!(dev.last_look_for, Some(840));
+        assert_eq!(
+            (dev.last_look_for, &*dev.looks),
+            (Some(840), &[(1797866001, 2)][..])
+        );
 
         let saved = fs::read_to_string(&file_path).expect("read");
         let again = reloaded.encoded(dev).expect("JSON");
@@ -1200,6 +1281,208 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "screen")]
+    const DAY: i64 = 86_400;
+
+    /// A store with one paired computer, and its ID.
+    #[cfg(feature = "screen")]
+    fn with_one(folder: &Path) -> (TrustStore, String) {
+        let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
+        let mut store = TrustStore::load(folder).expect("load");
+        let mut laptop = device(&id, &[]);
+        laptop.cert_pem = cert_pem;
+        store.keep(laptop).wait().expect("save");
+        (store, id)
+    }
+
+    /// Each look counts at its start, on its day, in memory and on the disk. A later one takes the place of none.
+    #[cfg(feature = "screen")]
+    #[test]
+    fn every_look_counts() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut store, id) = with_one(tmp.path());
+        // Noon of a day in 2026.
+        let noon = 20_600 * DAY + DAY / 2;
+        let midnight = noon + DAY / 2;
+        // When it began, or its end, and what is known then.
+        for (at, seconds, looks) in [
+            // A long one, and a short one after it.
+            (noon, None, vec![(noon, 1)]),
+            (noon, Some(7200), vec![(noon, 1)]),
+            (noon + 9000, None, vec![(noon, 2)]),
+            (noon + 9000, Some(2), vec![(noon, 2)]),
+            // The same one is heard of again.
+            (noon + 9000, None, vec![(noon, 2)]),
+            (midnight - 1, None, vec![(noon, 3)]),
+            (midnight, None, vec![(noon, 3), (midnight, 1)]),
+            // The clock is set to and fro: each day is there once, with its first look.
+            (noon - 5, None, vec![(midnight, 1), (noon - 5, 4)]),
+            (midnight + 9, None, vec![(noon - 5, 4), (midnight, 2)]),
+            (-5, None, vec![(noon - 5, 4), (midnight, 2), (-5, 1)]),
+            (5, None, vec![(noon - 5, 4), (midnight, 2), (-5, 1), (5, 1)]),
+        ] {
+            store.looked(&id, at, None, seconds);
+            assert_eq!(store.get(&id).expect("paired").looks, looks, "{at}");
+            saving::all_until(Turn::Later).wait().expect("all");
+            let read = TrustStore::load(tmp.path()).expect("load");
+            // A start before 1970 is no time in the file.
+            let looks: Vec<_> = looks.into_iter().filter(|(at, _)| *at >= 0).collect();
+            assert_eq!(read.get(&id).expect("paired").looks, looks, "{at}");
+        }
+
+        // A right that is taken away, or a new name, leaves them. Forgotten here, a new pair has none.
+        drop(store.deny(&id, &["a"]));
+        let looks = store.get(&id).expect("paired").looks.len();
+        assert_eq!(looks, 4);
+        let mut again = store.get(&id).expect("paired").clone();
+        drop(store.remove(&id));
+        assert!(store.gone_json().is_empty());
+        again.looks = Looks::new();
+        drop(store.keep(again));
+        store.looked(&id, noon, None, None);
+        assert_eq!(store.get(&id).expect("paired").looks, [(noon, 1)]);
+    }
+
+    #[cfg(feature = "screen")]
+    #[test]
+    fn many_looks_push_no_day_out() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut store, id) = with_one(tmp.path());
+        let first = 20_600 * DAY;
+        store.looked(&id, first, None, None);
+        for second in 0..5000 {
+            store.looked(&id, first + 20 * DAY + second, None, None);
+        }
+        let looks = |store: &TrustStore| store.get(&id).expect("paired").looks.clone();
+        assert_eq!(looks(&store), [(first, 1), (first + 20 * DAY, 5000)]);
+        // Only the days count, and not how long ago they are. Of too many the one goes that came first.
+        for day in 100..140 {
+            store.looked(&id, first + day * DAY, None, None);
+            store.looked(&id, first + day * DAY + 1, None, None);
+        }
+        let last: Vec<_> = (109..140).map(|day| (first + day * DAY, 2)).collect();
+        assert_eq!(looks(&store), last);
+        assert_eq!(last.len(), 31);
+        // The clock goes back to the oldest one. It is counted there, and nothing goes.
+        store.looked(&id, first + 109 * DAY + 5, None, None);
+        let (all, newest) = (looks(&store), (first + 109 * DAY, 3));
+        assert_eq!((all.len(), all.last()), (31, Some(&newest)));
+        saving::all_until(Turn::Later).wait().expect("all");
+        assert_eq!(looks(&TrustStore::load(tmp.path()).expect("load")), all);
+    }
+
+    /// Whatever stands there, the computer stays paired, and the last look counts.
+    #[cfg(feature = "screen")]
+    #[test]
+    fn looks_that_cannot_be_read_cost_only_themselves() {
+        // Ours has no list with parts of several kinds.
+        use serde_json::json;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut store, id) = with_one(tmp.path());
+        let last = 20_600 * DAY + 7;
+        store.looked(&id, last, None, None);
+        saving::all_until(Turn::Later).wait().expect("all");
+        let dir = tmp.path().join("trusted");
+        let [pair, note] = ["json", "gone"].map(|end| dir.join(format!("{id}.{end}")));
+        let text = fs::read_to_string(&pair).expect("read");
+        let many: Vec<_> = (0..1000).map(|day| (day * DAY, 1)).collect();
+        let mut of_many = many[970..].to_vec();
+        of_many.push((last, 1));
+        for (looks, read) in [
+            // Of an older version.
+            (Value::Null, vec![(last, 1)]),
+            (json!(5), vec![(last, 1)]),
+            (json!("many"), vec![(last, 1)]),
+            (json!([["x"], 5, null, [], [5], [5, "x"]]), vec![(last, 1)]),
+            (json!([[-5, 1], [5, -1], [5, 1.5]]), vec![(last, 1)]),
+            (json!([[1_u64 << 60, 1], [5, 1_u64 << 60]]), vec![(last, 1)]),
+            // None is no look, and the last one is one.
+            (json!([[5, 0], [last, 0]]), vec![(last, 1)]),
+            // The day of the last one is missing.
+            (json!([[5, 2]]), vec![(5, 2), (last, 1)]),
+            (json!([[5, 2], [last - 7, 3]]), vec![(5, 2), (last - 7, 3)]),
+            // One day twice, and more than there can be.
+            (
+                json!([[9, u32::MAX], [last, 1], [5, 2]]),
+                vec![(last, 1), (5, u32::MAX)],
+            ),
+            (json!(many), of_many),
+        ] {
+            let mut file: Value = serde_json::from_str(&text).expect("JSON");
+            file["looks"] = looks.clone();
+            fs::write(&pair, file.to_string()).expect("write");
+            let gone = json!({ "name": "a", "lastLook": last, "looks": looks });
+            fs::write(&note, gone.to_string()).expect("write");
+            let store = TrustStore::load(tmp.path()).expect("load");
+            let device = store.get(&id).expect("still paired");
+            assert_eq!((device.last_look, &device.looks), (Some(last), &read));
+            assert_eq!(store.gone_json()[0]["looks"], json!(read), "{looks}");
+        }
+        // It never looked.
+        let mut file: Value = serde_json::from_str(&text).expect("JSON");
+        file["lastLook"] = Value::Null;
+        file["looks"] = Value::Null;
+        fs::write(&pair, file.to_string()).expect("write");
+        let store = TrustStore::load(tmp.path()).expect("load");
+        assert!(store.get(&id).expect("still paired").looks.is_empty());
+    }
+
+    /// It ends the pair, comes back and ends it again, and nobody here has read the first note.
+    #[cfg(feature = "screen")]
+    #[test]
+    fn a_note_has_the_looks_of_the_one_before() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (mut store, id) = with_one(tmp.path());
+        let pair = store.get(&id).expect("paired").clone();
+        let day = |day: i64| (20_600 + day) * DAY;
+        let end = |store: &mut TrustStore| {
+            store.ended_there(&id);
+            drop(store.remove(&id));
+        };
+        let says = |store: &TrustStore, last: i64, looks: &[(i64, u32)]| {
+            saving::all_until(Turn::Later).wait().expect("all");
+            for store in [store, &TrustStore::load(tmp.path()).expect("load")] {
+                let note = &store.gone_json()[0];
+                let is = (&note["lastLook"], &note["looks"]);
+                assert_eq!(is, (&json!(last), &json!(looks)));
+            }
+        };
+        for at in [day(0), day(1), day(1) + 9] {
+            store.looked(&id, at, None, None);
+        }
+        // The service ends before the pair is gone, and hears the end once more.
+        store.ended_there(&id);
+        saving::all_until(Turn::Later).wait().expect("all");
+        store = TrustStore::load(tmp.path()).expect("load");
+        end(&mut store);
+        let first = [(day(0), 1), (day(1), 2)];
+        says(&store, day(1) + 9, &first);
+        // A new pair that has not looked leaves it as it is.
+        drop(store.keep(pair.clone()));
+        end(&mut store);
+        says(&store, day(1) + 9, &first);
+        // The first picture of the look that was running is heard of after that.
+        store.looked(&id, day(1) + 20, None, None);
+        says(&store, day(1) + 20, &[(day(0), 1), (day(1), 3)]);
+        drop(store.keep(pair.clone()));
+        for at in [day(1) + 30, day(2)] {
+            store.looked(&id, at, None, None);
+        }
+        end(&mut store);
+        says(&store, day(2), &[(day(0), 1), (day(1), 4), (day(2), 1)]);
+        // Who has read it has read all.
+        store
+            .has_read(&id, day(2))
+            .expect("a note")
+            .wait()
+            .expect("gone");
+        drop(store.keep(pair));
+        store.looked(&id, day(3), None, None);
+        end(&mut store);
+        says(&store, day(3), &[(day(3), 1)]);
+    }
+
+    #[cfg(feature = "screen")]
     #[test]
     fn a_note_names_the_computer_as_its_sign_did() {
         let (id, _, cert_pem, _) = identity::generate_self_signed().expect("gen");
@@ -1323,10 +1606,12 @@ pub(crate) mod tests {
         store.looked(&id, 5, None, None);
         store.looked(&id, 5, None, Some(0));
         end(&mut store);
-        let says = |seconds: Option<u32>, name: &str| {
-            vec![json!({ "id": id, "name": name, "lastLook": 5, "lastLookFor": seconds })]
+        let says = |seconds: Option<u32>, name: &str, many: u32| {
+            vec![
+                json!({ "id": id, "name": name, "lastLook": 5, "lastLookFor": seconds, "looks": [(5, many)] }),
+            ]
         };
-        assert_eq!(store.gone_json(), says(Some(0), &laptop.device_name));
+        assert_eq!(store.gone_json(), says(Some(0), &laptop.device_name, 1));
         store.looked(&id, 4, None, Some(90));
         store.looked(&id, 5, None, Some(60));
         store.looked(&id, 5, None, Some(59));
@@ -1344,7 +1629,7 @@ pub(crate) mod tests {
         drop(store.remove(&id));
         ends();
         for store in [&store, &load()] {
-            assert_eq!(store.gone_json(), says(Some(60), &laptop.device_name));
+            assert_eq!(store.gone_json(), says(Some(60), &laptop.device_name, 1));
             assert!(store.get(&id).is_none());
         }
 
@@ -1354,7 +1639,7 @@ pub(crate) mod tests {
         store.looked(&id, 5, None, None);
         end(&mut store);
         ends();
-        assert_eq!(load().gone_json(), says(None, "Mine"));
+        assert_eq!(load().gone_json(), says(None, "Mine", 1));
 
         // Somebody took the file away, or has read the note: then the end of the look does not bring it back.
         fs::remove_file(&note).expect("remove");
@@ -1381,7 +1666,7 @@ pub(crate) mod tests {
             assert!(load().gone_json().is_empty(), "{name} {text}");
         }
         fs::write(&note, good).expect("write");
-        assert_eq!(load().gone_json(), says(None, "a"));
+        assert_eq!(load().gone_json(), says(None, "a", 1));
         let mut store = load();
         store
             .has_read(&id, 5)

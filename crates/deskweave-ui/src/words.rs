@@ -1082,6 +1082,26 @@ fn day_with(
     until: Option<&Clock>,
     now: &Clock,
 ) -> String {
+    let day = |it: &Clock| name_of_day(it, now);
+    let time = |it: &Clock| time(it).replace(' ', "\u{a0}");
+    let (day_then, start) = (day(then), time(then));
+    let until = until.map(|it| (it.number, day(it), time(it)));
+    if let Some((number, day, end)) = &until
+        && *number != then.number
+    {
+        return format!("from {day_then} at {start} to\u{a0}{day} at {end}");
+    }
+    let back = now.number - then.number;
+    let on = if matches!(back, 0 | 1) { "" } else { "on " };
+    match until {
+        Some((.., end)) if end != start => format!("{on}{day_then} {}", from_to(&start, &end)),
+        _ if (0..=6).contains(&back) => format!("{on}{day_then} at {start}"),
+        _ => format!("{on}{day_then}"),
+    }
+}
+
+/// "today", "Monday" or "28 December".
+fn name_of_day(it: &Clock, now: &Clock) -> String {
     const DAYS: [&str; 7] = [
         "Sunday",
         "Monday",
@@ -1105,7 +1125,7 @@ fn day_with(
         "November",
         "December",
     ];
-    let day = |it: &Clock| match now.number - it.number {
+    match now.number - it.number {
         0 => "today".to_owned(),
         1 => "yesterday".to_owned(),
         2..=6 => DAYS[it.weekday()].to_owned(),
@@ -1116,22 +1136,26 @@ fn day_with(
                 false => format!("{date} {}", it.year),
             }
         }
+    }
+}
+
+/// Goes on with the time of the last look: how many others there were. `first`: when the first of them began, and now, if the
+/// calendar knows it.
+pub fn more_looks(others: u64, first: Option<(&Clock, &Clock)>) -> String {
+    let mut line = match others {
+        0 => return String::new(),
+        1 => ", and 1 more time".to_owned(),
+        _ => format!(", and {others} more times"),
     };
-    let time = |it: &Clock| time(it).replace(' ', "\u{a0}");
-    let (day_then, start) = (day(then), time(then));
-    let until = until.map(|it| (it.number, day(it), time(it)));
-    if let Some((number, day, end)) = &until
-        && *number != then.number
-    {
-        return format!("from {day_then} at {start} to\u{a0}{day} at {end}");
+    if let Some((first, now)) = first {
+        line += match (others, now.number - first.number) {
+            (_, 0) | (1, 1) => " ",
+            (1, _) => " on ",
+            _ => " since ",
+        };
+        line += &name_of_day(first, now);
     }
-    let back = now.number - then.number;
-    let on = if matches!(back, 0 | 1) { "" } else { "on " };
-    match until {
-        Some((.., end)) if end != start => format!("{on}{day_then} {}", from_to(&start, &end)),
-        _ if (0..=6).contains(&back) => format!("{on}{day_then} at {start}"),
-        _ => format!("{on}{day_then}"),
-    }
+    line
 }
 
 /// Two times of one day. "AM" or "PM" is said once if it is the same.
@@ -1647,6 +1671,48 @@ mod tests {
             last_looked("today", true),
             "Last looked at your screen today"
         );
+    }
+
+    #[test]
+    fn how_many_other_looks_there_were() {
+        let day = |number: i64, year, month, day| Clock {
+            year,
+            month,
+            day,
+            hour: 10,
+            minute: 38,
+            number,
+        };
+        // Friday, 1 January 2027.
+        let now = day(20_819, 2027, 1, 1);
+        for (back, first, one, more) in [
+            (0, (2027, 1, 1), "today", "today"),
+            (1, (2026, 12, 31), "yesterday", "since yesterday"),
+            (2, (2026, 12, 30), "on Wednesday", "since Wednesday"),
+            (6, (2026, 12, 26), "on Saturday", "since Saturday"),
+            (
+                7,
+                (2026, 12, 25),
+                "on 25\u{a0}December 2026",
+                "since 25\u{a0}December 2026",
+            ),
+            // A clock that was wrong.
+            (
+                -1,
+                (2027, 1, 2),
+                "on 2\u{a0}January",
+                "since 2\u{a0}January",
+            ),
+        ] {
+            let first = day(20_819 - back, first.0, first.1, first.2);
+            let says = |others| more_looks(others, Some((&first, &now)));
+            assert_eq!(says(0), "");
+            assert_eq!(says(1), format!(", and 1 more time {one}"));
+            assert_eq!(says(2), format!(", and 2 more times {more}"));
+            assert_eq!(says(4320), format!(", and 4320 more times {more}"));
+        }
+        let without = [0, 1, 2].map(|others| more_looks(others, None));
+        assert_eq!(without, ["", ", and 1 more time", ", and 2 more times"]);
     }
 
     /// One look can go over several screens, and nobody knows here how many. "This screen" would name only the one in front.

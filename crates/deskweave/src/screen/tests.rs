@@ -1028,6 +1028,9 @@ on_the_clock! {
         let list = t.registry.borrow().list_devices_json();
         let looks = |id| list.iter().find(|d| d["id"] == id).expect("listed").get("lastLook").cloned();
         assert_eq!((looks(LAPTOP), looks(OTHER)), (Some(json!(1_234_567_890)), None));
+        // It counts while it runs, and the one without a picture does not.
+        let many = |id| list.iter().find(|d| d["id"] == id).expect("listed").get("looks").cloned();
+        assert_eq!((many(LAPTOP), many(OTHER)), (Some(json!([[1_234_567_890, 1]])), None));
         t.looks(ends(2)).await;
         sleep(s(2)).await;
         let sent: Vec<_> = std::iter::from_fn(|| t.link.try_recv().ok()).collect();
@@ -1048,10 +1051,13 @@ on_the_clock! {
             assert_eq!(last(&t), Some(number as i64), "{is_here}");
         }
 
+        let many = |t: &Table| t.registry.borrow().trust.get(LAPTOP).map(|d| d.looks.clone());
+        let all = Some(vec![(1_234_567_890, 1), (3, 2)]);
+        assert_eq!(many(&t), all);
         // What takes "Always" away leaves it.
         drop(t.registry.borrow_mut().trust.deny(LAPTOP, &BOTH));
         drop(t.registry.borrow_mut().trust.forget_always());
-        assert_eq!(last(&t), Some(4));
+        assert_eq!((last(&t), many(&t)), (Some(4), all));
         // It goes with the pair, and does not come back with a new one.
         drop(t.registry.borrow_mut().trust.remove(LAPTOP));
         drop(t.registry.borrow_mut().trust.keep(device(LAPTOP, &BOTH)));
