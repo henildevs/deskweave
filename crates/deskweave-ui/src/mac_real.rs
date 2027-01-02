@@ -162,6 +162,8 @@ extern "C" fn on_main(_: c_int) {
         if ids.is_empty() && std::env::var_os("GITHUB_ACTIONS").is_some() {
             press(Act::Map, "");
             mac_bar_real::the_line();
+        } else if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            mac_bar_real::red_closes();
         }
     });
     std::process::exit(0);

@@ -307,10 +307,10 @@ Rust code sets it once before the app is shown (`src/frame.rs`). Without that th
   the page, the look and a question. If Windows refuses a part of that, the three of Windows 10 are there. Buttons as high as the line need the
   Windows App SDK, and we do not have it.
 - On a Mac the app has the frame of macOS, with a see-through title bar over our picture (`src/mac_bar.rs`). macOS puts its buttons back at each new
-  size, and tells us of it at once: then they go to the middle of our line again, before anybody sees it. "Your desk" and "Back" begin right of
-  them, and at the left edge in full screen. A double click on the line does what the System Settings say: zoom, minimize or nothing. An empty
-  toolbar would also give them this place, but on macOS 15 it swallows the clicks on our line. While another program is in front they are grey, in the
-  look that was chosen in the app.
+  size, and tells us of it at once: then they go to the middle of our line again, before anybody sees it. "Your desk" and "Back" begin right of them,
+  and at the left edge in full screen. A double click on the line does what the System Settings say: zoom, minimize or nothing. In full screen it does
+  nothing. An empty toolbar would also give them this place, but on macOS 15 it swallows the clicks on our line. While another program is in front
+  they are grey, in the look that was chosen in the app.
 - A double click on the free part of the line maximizes, or leads back, where that button is. Both clicks have to meet the line: one for a button
   that has gone since does not count.
 - The buttons work while a question waits, but only with the mouse: the Tab key stays in the question.

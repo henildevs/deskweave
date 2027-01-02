@@ -1032,6 +1032,12 @@ impl Desk {
         });
     }
 
+    #[cfg(target_os = "macos")]
+    fn is_full(&self) -> bool {
+        let app = self.app.upgrade();
+        app.is_some_and(|app| app.window().is_fullscreen())
+    }
+
     fn on_window(&self, does: impl FnOnce(&Window)) {
         if let Some(app) = self.app.upgrade() {
             app.window().with_winit_window(does);
@@ -1058,7 +1064,9 @@ impl Desk {
                 in_window(|desk| desk.minimized = true);
                 self.on_window(|window| window.set_minimized(true));
             }
-            // Only a double click says it there.
+            // Only a double click says it there. In full screen macOS 26 would do it later, after that.
+            #[cfg(target_os = "macos")]
+            Act::Maximize if self.is_full() => {}
             #[cfg(target_os = "macos")]
             Act::Maximize if mac_bar::minimizes() => self.act(Act::Minimize, ""),
             #[cfg(target_os = "macos")]

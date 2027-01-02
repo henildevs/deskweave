@@ -1237,6 +1237,20 @@ fn the_line_makes_room_for_the_round_buttons() {
     let begins = |c: &Case, first: &str| Rect::of(&c.any(first)[0]).x;
     let device = open("bar-mac-device", Theme::Light, (420, 680));
     assert!(begins(&device, "Back") > 80.0);
+    // macOS draws the edge, and hears who pulls at it.
+    let fills = |c: &Case| c.app.global::<Frame>().get_maximized();
+    assert!(fills(&device));
+    // Beside the map, and on other desktops, nothing is in its way.
+    let wide = open("bar-mac-device", Theme::Light, (1060, 680));
+    let other = open("device", Theme::Light, (420, 680));
+    for (c, side) in [(&wide, 380.0), (&other, other.w)] {
+        assert!(
+            near(begins(c, "Back"), c.w - side + c.m - 10.0),
+            "{}",
+            c.what
+        );
+    }
+    assert!(!fills(&other));
     let c = open("bar-mac", Theme::Light, (420, 680));
     assert!(near(begins(&c, "Words"), 96.0));
     // There it has none.

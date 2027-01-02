@@ -11,6 +11,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::ffi::c_void;
 use std::process::Command;
 use std::ptr::null;
+use std::sync::atomic::Ordering;
 use std::thread::sleep;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -300,10 +301,11 @@ pub fn the_line() {
         "it closed over a question"
     );
 
-    // On GitHub's computers with macOS 26 no program gets there, not even a plain one of its own kind.
+    // On GitHub's Intel computers with macOS 26 no program gets there, not even a plain one of its own kind.
     let version = Command::new("sw_vers").arg("-productVersion").output();
-    if version.expect("sw_vers").stdout.starts_with(b"26.") {
-        println!("FULL SCREEN NOT TRIED on macOS 26");
+    let version = version.expect("sw_vers").stdout;
+    if cfg!(target_arch = "x86_64") && version.starts_with(b"26.") {
+        println!("FULL SCREEN NOT TRIED on an Intel Mac with macOS 26");
         return;
     }
     click(light(GREEN), 1);
@@ -312,6 +314,10 @@ pub fn the_line() {
     let app_knows = |d: &Desk| d.app.upgrade().expect("a window").window().is_fullscreen();
     until("the app knows it", app_knows);
     sleep(Duration::from_secs(3));
+    // There it does nothing, and nothing later.
+    double_click_does("Maximize");
+    click(FREE, 2);
+    sleep(Duration::from_secs(1));
     // While macOS still goes in, it does not hear that it should go out.
     let is_back = (0..5).any(|_| {
         mac(|window| window.toggleFullScreen(None));
@@ -322,4 +328,18 @@ pub fn the_line() {
     until("the app knows that, too", move |d| !app_knows(d));
     stands("after full screen");
     assert_eq!(place(), small);
+}
+
+/// From any page, and the last thing: it ends the app.
+pub fn red_closes() {
+    // What macOS asked before may lie over it.
+    mac(|window| {
+        window.setFrameOrigin(NSPoint::new(60.0, 90.0));
+        window.orderFrontRegardless();
+    });
+    sleep(Duration::from_millis(500));
+    click((26.0, 26.0), 1);
+    at_last("red closes it", || {
+        CLOSED.load(Ordering::Relaxed).then_some(())
+    });
 }
