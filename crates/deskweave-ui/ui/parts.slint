@@ -235,64 +235,71 @@ export component IconButton inherits Pressable {
     in property <Act> act;
     // Windows warns with it.
     in property <bool> red;
+    // It always stands on a ground, which is a bit stronger than what lies `below` it.
+    in property <bool> disc;
+    in property <color> below;
     width: 32px;
     height: 32px;
     ring: ink.main;
     ring-gap: 0px;
-    background: !self.hover ? transparent : red ? #c42b1c : ink.hover;
+    background: disc ? below.mix(ink.text, self.hover ? 85% : 90%) : !self.hover ? transparent : red ? #c42b1c : ink.hover;
     clicked => { Do.act(root.act, ""); }
-    Icon { icon: root.icon; size: root.size; thick: root.thick; ink: !root.hover ? root.ink.second : root.red ? white : root.ink.text; }
+    Icon { icon: root.icon; size: root.size; thick: root.thick; ink: !root.hover && !root.disc ? root.ink.second : root.red ? white : root.ink.text; }
 }
 
 // The buttons of the app itself. It lies over the page and takes nothing from it.
 export component Captions inherits Rectangle {
+    // Of what lies below those at the right, and at the left.
     in property <Ink> ink;
+    in property <Ink> ink-left;
     // How far the last one is from the edge, if they do not stand in the corner.
     in property <length> edge;
     // They need a ground of their own, because anything may lie under them.
     in property <bool> on-picture;
     in property <color> ground;
     property <length> less: Frame.shape.corner ? 0px : 1px;
-    property <length> top: Frame.shape.corner ? 0px : on-picture ? 9px : 12px;
-    property <length> right: root.width - (Frame.shape.corner ? 0px : root.edge);
+    property <length> top: on-picture && !Frame.shape.corner && !Frame.shape.round ? 9px : Frame.top;
+    property <length> side: Frame.beside(root.edge);
     Rectangle {
-        x: root.right - Frame.wide + less;
+        x: root.width - root.side - Frame.wide + less;
         y: root.top + less;
         width: Frame.wide - 2 * less;
         height: 32px - 2 * less;
         border-radius: Frame.shape.corner ? 0px : 15px;
         border-bottom-left-radius: Frame.shape.corner ? 8px : 15px;
-        background: !root.on-picture || Frame.shape.drawn ? transparent : Frame.shape.corner ? root.ground.with-alpha(60%) : root.ground;
+        background: !root.on-picture || Frame.shape.drawn || Frame.shape.round ? transparent : Frame.shape.corner ? root.ground.with-alpha(60%) : root.ground;
     }
-    HorizontalLayout {
-        x: root.right - Frame.wide;
+    // Written once, because each copy of a button makes the program larger.
+    for act in Frame.shape.drawn ? [] : Frame.shape.minimize == 0 ? (Frame.shape.maximize == 0 ? [Act.close] : [Act.maximize, Act.close])
+        : Frame.shape.maximize == 0 ? [Act.minimize, Act.close] : [Act.minimize, Act.maximize, Act.close]: own := IconButton {
+        property <int> at: act == Act.close ? Frame.shape.close : act == Act.minimize ? Frame.shape.minimize : Frame.shape.maximize;
+        x: at > 0 ? root.width - root.side - at * Frame.step + Frame.shape.gap : root.side - (at + 1) * Frame.step;
         y: root.top;
-        width: Frame.wide;
-        height: root.on-picture ? 32px : Frame.shape.high;
-        spacing: Frame.shape.gap;
-        // Written once, because each copy of a button makes the program larger.
-        for act in Frame.shape.drawn ? [] : Frame.shape.minimizes ? [Act.minimize, Act.maximize, Act.close] : Frame.shape.maximizes ? [Act.maximize, Act.close] : [Act.close]: own := IconButton {
-            quick: true;
-            width: Frame.shape.wide;
-            height: parent.height;
-            size: Frame.shape.icon;
-            thick: Frame.shape.thick;
-            border-radius: Frame.shape.corner ? 0px : 9px;
-            ink: root.ink;
-            act: act;
-            red: act == Act.close && Frame.shape.corner;
-            icon: act == Act.close ? Icons.close : act == Act.minimize ? Icons.minimize : Frame.maximized ? Icons.restore : Icons.maximize;
-            hint: act == Act.close ? Say.close : act == Act.minimize ? Say.minimize : Frame.maximized ? Say.restore : Say.maximize;
-        }
+        quick: true;
+        width: Frame.shape.wide;
+        height: root.on-picture ? Math.min(32px, Frame.shape.high) : Frame.shape.high;
+        // The hand meets more than the eye sees.
+        larger: self.disc ? 5px : 0px;
+        size: Frame.shape.icon;
+        thick: Frame.shape.thick;
+        border-radius: Frame.shape.corner ? 0px : self.disc ? self.width / 2 : 9px;
+        ink: at > 0 ? root.ink : root.ink-left;
+        act: act;
+        red: act == Act.close && Frame.shape.corner;
+        disc: Frame.shape.round;
+        below: root.on-picture ? root.ground : self.ink.surface;
+        icon: act == Act.close ? Icons.close : act == Act.minimize ? Icons.minimize : Frame.maximized ? Icons.restore : Icons.maximize;
+        hint: act == Act.close ? Say.close : act == Act.minimize ? Say.minimize : Frame.maximized ? Say.restore : Say.maximize;
     }
 }
 
-// The free part of the line on top. It moves the app, and a double click makes it as large as the screen.
+// The free part of the line on top. It moves the app, and a double click makes it as large as the screen, or does
+// what the person has set for it.
 export component MoveLine inherits WindowMoveArea {
     y: 0;
     height: Frame.shape.line;
     // A click on a button beside it, or on one that has gone since, does not count: Slint begins again with each element.
-    TouchArea { enabled: Frame.shape.maximizes; double-clicked => { Do.act(Act.maximize, ""); } }
+    TouchArea { enabled: Frame.shape.maximizes; double-clicked => { Do.act(Act.maximize, "line"); } }
 }
 
 export component Button inherits Pressable {

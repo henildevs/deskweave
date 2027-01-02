@@ -9,7 +9,7 @@
 use super::*;
 use crate::by_hand::*;
 use crate::dropping::LOOK;
-use deskweave_ui::Drag;
+use deskweave_ui::{Drag, Frame};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -1061,6 +1061,11 @@ fn puts_it_away(window: &str, screen: &str) {
             app.global::<deskweave_ui::Frame>().get_maximized() == is
         });
     }
+    // The portal has said what GNOME wants. This is another desktop.
+    until("all three buttons, and a double click as ever", |d| {
+        assert_eq!(d.twice, Act::Maximize);
+        shape(d) == frame::THREE
+    });
     assert_eq!(press(0, "WM_CHANGE_STATE")[0], 3, "3 is an icon");
     until("it is remembered", |d| d.minimized);
     xdotool(&["windowfocus", window]);
@@ -1097,6 +1102,19 @@ fn one_again() {
         until("the text is hidden", |d| d.copied.is_none());
         puts_it_away(&window, &screen);
 
+        // The desktop changes the buttons of the app again and again. The last one counts, and they rest then.
+        let (before, draws) = look(|d| (shape(d), d.draws));
+        for layout in [":close", "close:"].repeat(500) {
+            looks::tell_line(|line| line.shape = Some(frame::gnome(layout)));
+        }
+        until("the last one counts, and it rests", |d| {
+            let app = d.app.upgrade().expect("a window");
+            shape(d) == frame::gnome("close:") && app.global::<Do>().invoke_waits(true)
+        });
+        let more = look(|d| d.draws) - draws;
+        assert!(more < 100, "it drew {more} times");
+        looks::tell_line(|line| line.shape = Some(before));
+
         // A second start ends by itself.
         let again = |role| {
             let me = std::env::current_exe().expect("a path");
@@ -1113,7 +1131,11 @@ fn one_again() {
         let pid = daemon_pid().to_string();
         let kill = |signal: &str| Command::new("kill").args([signal, &*pid]).status();
         assert!(kill("-STOP").expect("kill").success());
-        let mut silent = again("real::silent");
+        // On GNOME.
+        let mut silent = window_for(&std::env::current_exe().expect("a path"), "real::silent")
+            .env("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+            .spawn()
+            .expect("it starts");
         wait_for("it does not answer");
         assert!(kill("-CONT").expect("kill").success());
         assert!(silent.wait().expect("a child").success());
@@ -1374,8 +1396,61 @@ fn silent() {
             let shown = d.app.upgrade().is_some_and(|app| app.window().is_visible());
             shown && view(&d.known(), &d.open).bar.text.starts_with(w::SILENT)
         });
+        until("the buttons that GNOME has", |d| {
+            shape(d) == frame::gnome("close:maximize")
+        });
+        in_window(|d| d.act(Act::Maximize, "line"));
+        until("a double click puts it away there", |d| d.minimized);
+        is_drawn_when_it_is_back();
         tell("it does not answer", "");
     });
+}
+
+/// GNOME on X11 keeps an app that is put away where it is, and only says so. What changes meanwhile is to be seen when it
+/// is back.
+fn is_drawn_when_it_is_back() {
+    use x11rb::protocol::xproto::*;
+    use x11rb::wrapper::ConnectionExt as _;
+    let (x, _) = x11rb::connect(None).expect("the display");
+    let atom = |name: &str| {
+        let atom = x.intern_atom(false, name.as_bytes()).expect("asked");
+        atom.reply().expect("an answer").atom
+    };
+    let (window, screen) = (my_window(), xdotool(&["search", "--maxdepth", "0", ".*"]));
+    let me: u32 = window.parse().expect("a number");
+    let size = x.get_geometry(me).expect("asked").reply().expect("a size");
+    let (right, middle) = (size.width as i16 - 9, size.height as i16 / 2);
+    let dot = || {
+        let it = x.get_image(ImageFormat::Z_PIXMAP, me, right, middle, 1, 1, !0);
+        it.expect("asked").reply().expect("a picture").data
+    };
+    let says = |now: &[u32]| {
+        let state = atom("_NET_WM_STATE");
+        x.change_property32(PropMode::REPLACE, me, state, AtomEnum::ATOM, now)
+            .expect("asked");
+        x.sync().expect("done");
+    };
+    let map = dot();
+    xdotool(&["windowfocus", &screen]);
+    says(&[atom("_NET_WM_STATE_HIDDEN")]);
+    // The first one is still drawn: the page of the settings. The last one is the map.
+    for at in 0..100 {
+        let open = if at % 2 == 0 {
+            Open::Settings
+        } else {
+            Open::Map
+        };
+        in_window(|d| d.open = open);
+        sleep(Duration::from_millis(5));
+    }
+    sleep(Duration::from_millis(300));
+    says(&[]);
+    xdotool(&["windowfocus", &window]);
+    let end = Instant::now() + Duration::from_secs(10);
+    while dot() != map {
+        assert!(Instant::now() < end, "it is not drawn when it is back");
+        sleep(Duration::from_millis(50));
+    }
 }
 
 /// The desktop: its dialog chooses what stands in the file `choose`.
@@ -1425,11 +1500,19 @@ struct Dark;
 #[zbus::interface(name = "org.freedesktop.portal.Settings")]
 impl Dark {
     fn read_one(&self, _group: &str, key: &str) -> zbus::fdo::Result<zbus::zvariant::OwnedValue> {
+        let text = |it: &'static str| Ok(zbus::zvariant::Str::from_static(it).into());
         match key {
             "color-scheme" => Ok(1u32.into()),
+            "button-layout" => text("close:maximize"),
+            "action-double-click-titlebar" => text("minimize"),
             _ => Err(zbus::fdo::Error::Failed("no such setting".into())),
         }
     }
+}
+
+fn shape(d: &Desk) -> deskweave_ui::Shape {
+    let app = d.app.upgrade().expect("a window");
+    app.global::<Frame>().get_shape()
 }
 
 fn is_dark(d: &Desk) -> bool {
