@@ -523,7 +523,7 @@ on_the_clock! {
         for asks in [true, false] {
             program.says(&json!({ "say": "desktop", "asks": asks }).to_string()).await;
             sleep(s(14)).await;
-            assert_eq!(t.stage(), "on");
+            assert_eq!((t.stage().as_str(), t.screen.seen_by().is_some()), ("starts", true));
         }
         sleep(s(3)).await;
         assert_eq!(t.sent(), [r#"end "nothing_to_show""#]);
@@ -1521,8 +1521,10 @@ on_the_clock! {
         program.names_its_key().await;
         assert_eq!(t.sent(), [r#"key "S0VZ""#]);
         assert_eq!((&program.hears().await["port"], t.room.held.get()), (&json!(1741), false));
-        for line in [r#"{"say":"connected"}"#, r#"{"say":"drawing"}"#] {
-            program.says(line).await;
+        // The other one can still say that it has nothing to show, or its desktop asks.
+        for (line, stage) in [("connected", "starts"), ("drawing", "on")] {
+            program.says(&json!({ "say": line }).to_string()).await;
+            assert_eq!(t.stage(), stage);
         }
         assert!(t.screen.seen_by().is_none() && t.screen.status().sign.is_none());
         sleep(s(3600)).await;
@@ -1613,7 +1615,7 @@ on_the_clock! {
         let _program = t.is_seen(1).await;
         t.room.is_locked.send_replace(true);
         sleep(s(9)).await;
-        assert_eq!((t.stage().as_str(), t.room.minds.get()), ("on", 0));
+        assert_eq!((t.stage().as_str(), t.room.minds.get()), ("starts", 0));
         t.sent();
         t.looks(json!({ "do": "end", "number": 1, "why": "locked_home" })).await;
         assert_eq!((t.sent(), t.why().as_str()), (vec![], "locked_home"));
@@ -2108,7 +2110,7 @@ on_the_clock! {
         };
         let program = t.is_seen(1).await;
         says(&t, 1);
-        assert_eq!((screens(&t), t.stage().as_str()), (None, "on"), "the program of another one");
+        assert_eq!((screens(&t), t.stage().as_str()), (None, "starts"), "the program of another one");
         says(&t, 0);
         assert_eq!(screens(&t), Some(3));
         drop(program);
@@ -2132,7 +2134,6 @@ on_the_clock! {
         program.names_its_key().await;
         program.hears().await;
         program.says(r#"{"say":"connected"}"#).await;
-        assert_eq!(t.stage(), "on");
         program.says(r#"{"say":"screens","of":3}"#).await;
         assert_eq!(t.screen.status().now.and_then(|now| now.screens), None);
     }
