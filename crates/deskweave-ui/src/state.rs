@@ -601,7 +601,7 @@ fn page(known: &Known, open: &Open) -> View {
         (Open::Keys, _) => keys(known),
         (Open::Edit(_), Some(device)) => edit(device),
         (Open::Forget(_), Some(device)) => forget(device),
-        (Open::Message(message), Some(device)) => answer(message, device),
+        (Open::Message(message), Some(device)) => answer(known, message, device),
         (_, Some(device)) => {
             // Its name and colour are saved here, so it need not be here itself.
             view.can_edit = !known.away;
@@ -727,8 +727,8 @@ impl Known {
                     w::STOP,
                 )
             }
-            (false, Stage::Asks) => (w::is_asking(name), w::HAS_TO_ANSWER.into(), w::CANCEL),
-            (false, Stage::Begins) => (w::looks_at(name), w::A_MOMENT.into(), w::CANCEL),
+            (false, Stage::Asks) => (w::waits_for(name), w::MAY_HAVE_TO.into(), w::CANCEL),
+            (false, Stage::Begins) => (w::waits_for(name), w::A_MOMENT.into(), w::CANCEL),
             (false, Stage::On) => (w::looks_at(name), String::new(), w::CLOSE),
         };
         problem(
@@ -896,6 +896,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         .filter(|_| !needs_you && !news && way.is_none());
     let [first, second] = early.map_or([""; 2], |early| [&*early.lines[0], &*early.lines[1]]);
     let is_on_map = place != Place::Nowhere;
+    let gone = !device.here && !known.paused && !known.away;
     let shown = way.filter(|way| !way.1).map(|way| way.0);
     let line = match note {
         _ if way.is_some() && is_on_map => "",
@@ -905,9 +906,9 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         _ if early.is_some_and(|early| early.is_over || is_on_map) && !first.is_empty() => first,
         _ if early.is_some() => second,
         Some(note) => note,
-        // On the map the dot says it.
-        None if is_on_map => "",
-        None if !here => w::NOT_HERE,
+        None if gone => w::DISCONNECTED,
+        // On the map the dot says it. And one that is not gone may still be connected: the bar says what is wrong.
+        None if is_on_map || !here => "",
         None if device.kind == Kind::Phone || !known.controls => w::CONNECTED,
         None => w::NO_PLACE,
     };
@@ -924,7 +925,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
             _ => Course::Beside,
         },
         here,
-        gone: !device.here && !known.paused && !known.away,
+        gone,
         needs_you,
         idle: matches!(note, Some(w::ALL_IS_OFF | w::WAITS_THERE)),
         open,
@@ -962,7 +963,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
 }
 
 /// A press names the version too, so that it is never meant for another message.
-fn answer(message: &Message, device: &Device) -> Part {
+fn answer(known: &Known, message: &Message, device: &Device) -> Part {
     let on = |what: &str, press| on(&format!("{} {what}", message.version), press);
     let mut part = said(message.title.as_str(), message.text.as_str());
     part.said.from = w::from(&message.app, &device.name).into();
@@ -971,9 +972,10 @@ fn answer(message: &Message, device: &Device) -> Part {
     // any, most take no answer.
     let has_buttons = !message.version.is_empty() && !message.buttons.is_empty();
     let is_away = !device.here && !message.can_reply && has_buttons;
-    if is_away {
+    // While Weave does not answer, nobody knows it. The bar says so.
+    if is_away && !known.away {
         part.said.problem = Problem {
-            title: w::NOT_HERE.into(),
+            title: w::DISCONNECTED.into(),
             text: w::WHEN_BACK.into(),
             ..Problem::default()
         };
@@ -1086,10 +1088,14 @@ fn one(known: &Known, device: &Device) -> Part {
     if !device.here {
         let presses = vec![on(&device.id, press(w::FORGET_DEVICE, Act::Forget))];
         let is_phone = device.kind == Kind::Phone;
-        let mut text = w::not_here(&device.last, known.no_network, is_phone);
+        // While Weave does not answer, nobody knows it.
+        let mut text = match known.away {
+            true => String::new(),
+            false => w::not_here(&device.last, known.no_network, is_phone),
+        };
         // Whoever comes home and finds it off wants to know that. To stop it is above the page.
         if let Some(last) = last_look(known, device, true) {
-            text = format!("{text}\n{}", last.text);
+            text = format!("{text}\n{}", last.text).trim_start().to_owned();
         }
         let mut part = said(name, text);
         if let Some(it) = known.early_of(device) {
@@ -1637,13 +1643,17 @@ mod tests {
                     assert_eq!(mac.line, w::CONNECTED);
                 }
             }
-            // Not here, or all is off: the sign or the line on top says it.
+            // All is off, or Weave does not answer: the line on top says it. Who is away has no other word.
             known.devices[0].place = Place::Right;
             known.paused = true;
             let screen = |known: &Known| view(known, &Open::Map).devices.remove(1);
             assert!(screen(&known).line.is_empty() && !screen(&known).needs_you);
             (known.paused, known.devices[0].here) = (false, false);
-            assert!(screen(&known).line.is_empty() && !screen(&known).needs_you);
+            let mac = screen(&known);
+            assert_eq!((&*mac.line, mac.needs_you), (w::DISCONNECTED, false));
+            assert!(mac.gone, "the word and the crossed sign are one");
+            known.away = true;
+            assert!(screen(&known).line.is_empty() && !screen(&known).gone);
         }
     }
 
@@ -1681,7 +1691,7 @@ mod tests {
             let view = view(known, &Open::Map);
             for device in view.devices[1..].iter().chain(&view.shelf) {
                 assert!(!device.needs_you && !device.idle, "{}", device.id);
-                assert!(["", w::CONNECTED, w::NOT_HERE].contains(&&*device.line));
+                assert!(["", w::CONNECTED, w::DISCONNECTED].contains(&&*device.line));
             }
             let settings = super::view(known, &Open::Settings).right.said.problem;
             (
@@ -1801,6 +1811,27 @@ mod tests {
             assert_eq!((off, view.bar.press.act == Act::Resume), (!paused, paused));
             assert!(view.right.lines.iter().any(|l| l.press.act == Act::Quit));
         }
+    }
+
+    /// While all is off they stay connected, and a service that does not answer may still have its links.
+    #[test]
+    fn only_who_is_away_is_called_disconnected() {
+        let mut known = known();
+        let old = Open::Device("old".into());
+        let says = |known: &Known| {
+            let shelf = view(known, &Open::Map).shelf;
+            let it = shelf.iter().find(|d| d.id == "old").expect("it is shown");
+            let text = view(known, &old).right.said.text;
+            (
+                it.line == w::DISCONNECTED,
+                text.starts_with(w::DISCONNECTED),
+            )
+        };
+        assert_eq!(says(&known), (true, true));
+        known.paused = true;
+        assert_eq!(says(&known), (false, false));
+        (known.paused, known.away) = (false, true);
+        assert_eq!(says(&known), (false, false));
     }
 
     #[test]

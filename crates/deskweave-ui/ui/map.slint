@@ -320,7 +320,7 @@ export component Map inherits Rectangle {
     property <length> room: root.height - below.height - (note != "" && (is-full || is-under) ? asks.height + 24px : 0px) - (long-below ? 16px : 0px);
     property <length> wide: root.width - 2 * m;
     property <length> loose: narrow ? 14px : m < 28px ? 22px : 30px;
-    property <float> u: Math.max(0.3, Math.min(wide / (504px + 2 * loose), (room - 3 * words - lower - 9px) / 315px, narrow ? 9 : 1.4));
+    property <float> u: Math.max(0.29, Math.min(wide / (504px + 2 * loose), (room - 3 * words - lower - 9px) / 315px, narrow ? 9 : 1.4));
     property <length> screen: 168px * u;
     property <length> words: narrow ? 48px : 52px;
     property <length> lower: long-above ? 16px : 0px;

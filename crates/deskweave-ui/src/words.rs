@@ -34,7 +34,7 @@ pub const SPOTS: &[&str] = &["Left", "Right", "Above", "Below"];
 pub const LOOKS: &[&str] = &["Like the system", "Light", "Dark"];
 
 pub const CONNECTED: &str = "Connected";
-pub const NOT_HERE: &str = "Not here";
+pub const DISCONNECTED: &str = "Disconnected";
 pub const NO_PLACE: &str = "No place yet";
 // On the map something has room for about 20 letters: the narrowest window, with five computers.
 pub const ALL_IS_OFF: &str = "Nothing is on";
@@ -231,7 +231,7 @@ pub fn not_here(last: &str, no_network: bool, is_phone: bool) -> String {
     } else {
         concat!(" It connects by itself when ", name!(), " runs there.")
     };
-    format!("Not here.{when}{then}")
+    format!("{DISCONNECTED}.{when}{then}")
 }
 pub const IS_WAITING: &str = "Waiting";
 pub const GOES_ON: &str = "Goes on by itself if it is back within a day.";
@@ -269,7 +269,6 @@ pub fn one_of(name: &str, at: u64, files: u64) -> String {
 }
 
 // Below a device: files that wait, or did not all arrive. Each of the two lines has room for about 20 letters.
-pub const DISCONNECTED: &str = "Disconnected";
 pub const NOT_FINISHED: &str = "Not finished";
 pub const STOPPED: &str = "Stopped";
 /// `folders`: how many of them are folders. Only a single one is called by its name.
@@ -364,7 +363,10 @@ pub fn sent_to(it: &str, arrived: bool, skipped: u64) -> String {
 // Files were dropped, and nothing can be sent.
 pub const DROP_ON: &str = "Drop it on one of your devices on the map.";
 pub fn is_not_here(it: &str) -> String {
-    format!("{} is not here. Send it when it is back.", start(&the(it)))
+    format!(
+        "{} is disconnected. Send it when it is back.",
+        start(&the(it))
+    )
 }
 pub fn gets_none(it: &str) -> String {
     format!(
@@ -381,7 +383,7 @@ pub fn not_from_here(n: usize) -> String {
     }
 }
 /// They were dropped, and something else is still on its way.
-pub const IS_NEXT: &str = "This is sent next.";
+pub const IS_NEXT: &str = "It waits for its turn.";
 
 /// Name and line of a choice. `None`: this version does not know the word.
 pub fn choice(
@@ -415,7 +417,7 @@ pub fn choice(
         }
         "swap-control" => ("Command works as Ctrl", "Command+C copies here, too"),
         // Windows has no pop-ups for these yet (docs/plan/19-windows.md, part 10).
-        "notifications" if cfg!(windows) => ("Notifications", "See them in this window"),
+        "notifications" if cfg!(windows) => ("Notifications", "See them in this app"),
         "notifications" => ("Notifications", "See them on this computer"),
         _ => return None,
     };
@@ -441,8 +443,8 @@ pub const QUIT_STOPS: &str = "This computer cannot be reached then, and files on
 pub const QUIT: &str = "Quit";
 
 pub const OK: &str = "OK";
-pub const NOT_RUNNING: &str = concat!(name!(), " does not run. Nothing is shared.");
-pub const START: &str = "Start it";
+pub const NOT_RUNNING: &str = concat!(name!(), " is not running. Nothing is shared.");
+pub const START: &str = "Start";
 pub const SILENT: &str = concat!(name!(), " does not answer");
 pub const NOT_BESIDE: &str = if cfg!(windows) {
     concat!(
@@ -453,21 +455,24 @@ pub const NOT_BESIDE: &str = if cfg!(windows) {
         " again."
     )
 } else {
-    "The program deskweaved does not lie beside this one."
+    concat!(
+        "A part of ",
+        name!(),
+        " is missing. Install ",
+        name!(),
+        " again."
+    )
 };
 pub const MOVE_FIRST: &str = concat!("Move ", name!(), " to Applications, and open it there.");
 #[cfg(windows)]
 pub const NOT_RAISED: &str = concat!(
     name!(),
-    " was opened as administrator. Close this window and open it the usual way."
+    " was opened as administrator. Close it and open it the usual way."
 );
 pub const STARTING: &str = concat!(name!(), " is starting.");
 pub const ENDING: &str = concat!(name!(), " is ending.");
 pub const NOT_STARTED: &str = concat!(name!(), " could not be started.");
-pub const UPDATED: &str = concat!(
-    name!(),
-    " was updated. Close this window and open it again."
-);
+pub const UPDATED: &str = concat!(name!(), " was updated. Close it and open it again.");
 pub const OTHER_VERSION: &str = concat!("Another version of ", name!(), " still runs.");
 pub const START_AGAIN: &str = "Start again";
 pub const NEW_NAME: &str = concat!(
@@ -488,7 +493,7 @@ pub fn on_a_page(line: &str) -> Option<(&'static str, String)> {
         IS_OFF => (concat!(name!(), " is off"), "Nothing is shared."),
         UPDATED => (
             concat!(name!(), " was updated"),
-            "Close this window and open it again.",
+            "Close it and open it again.",
         ),
         _ => {
             let file = line.strip_prefix(SETTINGS_UNREAD)?.trim_start();
@@ -521,8 +526,9 @@ pub fn in_the_bar(line: &str) -> Option<String> {
 pub const FILES_FIRST: &str = "That can be done when the files have arrived.";
 pub const ASK_AGAIN: &str = "Ask again";
 pub const DID_NOT_WORK: &str = "That did not work";
-pub const LOCKED: &str = "The pointer stays here";
-pub const LOCKED_WHY: &str = "Scroll Lock is on. Press it again to go on.";
+pub const LOCKED: &str = "Scroll Lock is on";
+pub const LOCKED_WHY: &str =
+    "The pointer stays on the computer where it is. To free it, press Scroll Lock again.";
 /// The pointer was on another computer, which is not connected any more. From there nothing says why.
 pub const NO_ANSWER: &str = "It does not answer";
 pub const NO_ANSWER_WHY: &str =
@@ -555,6 +561,8 @@ pub fn forgot_us_after(it: &str, when: &str) -> String {
     let it = start(&the(it));
     format!("{it} removed this computer. It last looked at your screen {when}.")
 }
+/// Our own word for [`why`].
+pub const NOT_KEPT: &str = "not_kept";
 /// What the daemon says in one word (`why`): what, and what can be done.
 #[expect(
     clippy::too_many_lines,
@@ -590,16 +598,18 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             ),
         ),
         "password_field" => (
-            "A password is typed here",
-            "Until that is done, macOS keeps the keyboard for it. Then go over the edge again.",
+            // It says only that an app keeps the keyboard, and not what for. By now that may be over.
+            "macOS kept the keyboard",
+            "Often this is a password field. When that is done, go over the edge again.",
         ),
         "covered" => (
             "Another app covers the whole screen",
             "It may be a lock screen, so the pointer stays here. Close that app, then go over the edge again.",
         ),
         "no_keyboard" => (
-            "Another app keeps the keyboard",
-            "It may be an open menu. Close it, then go over the edge again.",
+            // Only that the desktop did not give it in time, and not why.
+            concat!(name!(), " got no keyboard"),
+            "An open menu may have kept it, or the desktop was slow. Close the menu, then go over the edge again.",
         ),
         "not_possible" => (
             "Not possible on this desktop",
@@ -735,7 +745,14 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "The rules of your administrator cannot be read.",
         ),
         "paused" => (concat!(name!(), " is off"), "Nothing is shared."),
-        "disk_full" => ("The disk is full", "Make room, then try again."),
+        // The service keeps some room free, so the disk is not full.
+        "disk_full" => (
+            "Not enough room here",
+            concat!(
+                name!(),
+                " leaves a part of the disk free. Make room, then try again."
+            ),
+        ),
         "folder_missing" => (
             "The folder for received files is gone",
             "Choose another one in the settings.",
@@ -777,7 +794,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "drag_no_file" => (
             "Only files can go over the edge",
-            "Save it as a file first, then drag that.",
+            "Save it as a file on this computer first, then drag that.",
         ),
         "drag_no_end" => (
             "The files stayed here",
@@ -857,15 +874,20 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         "not_saved" => (
             "This could not be saved",
+            "So it was not done. Is the disk full?",
+        ),
+        // Of `not_saved` as a warning: what was turned off or removed is so until a restart.
+        NOT_KEPT => (
+            "This could not be saved",
             "After a restart it is as before. Is the disk full?",
         ),
         "not_connected" => (
             "It is not connected right now",
             concat!("It connects by itself when ", name!(), " runs there."),
         ),
-        "gone" => (concat!(name!(), " does not run"), ""),
+        "gone" => (concat!(name!(), " is not running"), ""),
         "silent" => (SILENT, "Try again in a moment."),
-        "window_open" => ("The window is open already", ""),
+        "window_open" => (concat!(name!(), " is open already"), ""),
         "unknown_cmd" => (concat!(name!(), " cannot do this yet"), ""),
         _ => return None,
     })
@@ -879,7 +901,6 @@ pub fn short(title: &str) -> &str {
             .any(|word| why(word).is_some_and(|why| why.0 == title))
     };
     match title {
-        LOCKED => "Scroll Lock is on",
         BOTH_DIFFER => "Place differs there",
         EMERGENCY => "Mouse is off",
         NO_MOUSE => "No mouse there",
@@ -903,40 +924,38 @@ const SHORT: &[(&[&str], &str)] = &[
     (&["stopped_here", "control_stopped"], "Was stopped here"),
     (&["policy_locked"], "Not allowed here"),
     (&["image_failed"], "An image is missing"),
+    (&["disk_full"], "Not enough room"),
     (&["folder_missing"], "The folder is gone"),
     (&["cannot_write"], "Cannot save files"),
+    // These stay for a while, and the cause may be over after a second. So each says how it was.
+    (&["locked"], "Maybe it was locked"),
     (
-        &["password_field", "covered", "raised_home"],
-        "Pointer stayed here",
+        &["remote", "remote_here", "remote_home"],
+        "Was used remotely",
     ),
     (
-        &[
-            "no_keyboard",
-            "raised",
-            "locked",
-            "remote",
-            "not_now",
-            "locked_home",
-            "remote_home",
-            "asleep_home",
-            "places_home",
-        ],
-        POINTER_BACK,
+        &["raised", "raised_here", "raised_home"],
+        "An app blocked it",
     ),
-    (&["raised_here", "remote_here"], "Could not be used"),
+    (&["covered"], "Screen was covered"),
+    (&["password_field"], "Mac kept the keys"),
+    (&["no_keyboard"], "Got no keyboard"),
+    (&["asleep_home"], "Was asleep"),
+    (&["places_home"], "Mouse did not stay"),
+    (&["not_now", "locked_home"], POINTER_BACK),
+    (&["peer_refused"], "It took no files"),
+    (&["is_folder"], "It took no folders"),
+    (&["cannot_read"], "File was unreadable"),
+    (&["too_many"], "Too many at once"),
+    (&["drag_keys"], "A key was held here"),
+    (&["drag_no_file"], "No file to send"),
+    (&["drag_off"], "Dragging was off"),
     (
         &[
-            "too_many",
-            "is_folder",
-            "cannot_read",
-            "peer_refused",
-            "drag_keys",
             "drag_cross_key",
-            "drag_no_file",
             "drag_no_end",
             "drag_slow",
             "drag_needs_control",
-            "drag_off",
         ],
         "Files stayed here",
     ),
@@ -967,10 +986,11 @@ fn seen(it: &str) -> String {
     apart(readable(it))
 }
 pub const SEE_SCREEN: &str = "See its screen";
-pub fn is_asking(it: &str) -> String {
-    format!("{} is asking", seen(it))
+pub fn waits_for(it: &str) -> String {
+    format!("Waiting for {}", seen(it))
 }
-pub const HAS_TO_ANSWER: &str = "Somebody there has to answer";
+/// Nobody has to, if it was always allowed, and it may not have heard of it yet.
+pub const MAY_HAVE_TO: &str = "It may have to be allowed there";
 pub fn looks_at(it: &str) -> String {
     format!("You are looking at {}", seen(it))
 }
@@ -1119,7 +1139,8 @@ pub fn ended(
             let title = format!("{it} was asked just now");
             return again.map(|_| (title, ask_again(again)));
         }
-        "no" => return Some((format!("{it} said no"), ask_again(again))),
+        // Also if the question was closed, or came too early after the last one.
+        "no" => return Some((format!("{it} did not say yes"), ask_again(again))),
         "no_answer" => return Some((format!("Nobody at {it} answered"), ask_again(again))),
         "stopped" if again.is_some() => {
             return Some((format!("{it} stopped it"), ask_again(again)));
@@ -1237,11 +1258,11 @@ pub fn of_the_view(it: &str) -> [(&'static str, String, String); 11] {
         (
             "desktop_asks",
             format!("The desktop of {within} is asking"),
-            // In the app it stands without a full stop, as in the sketch.
-            format!("{HAS_TO_ANSWER}."),
+            "Somebody there has to answer.".into(),
         ),
         line("waiting", A_MOMENT),
-        line("not_here", NOT_HERE),
+        // It may still be connected.
+        line("not_here", "Does not answer"),
         (
             "screen_off",
             format!("The screen of {within} is off"),
@@ -1412,7 +1433,60 @@ mod tests {
                 assert_eq!(super::short(why(word).expect(word).0), *short);
             }
         }
-        assert_eq!(short("The disk is full"), "The disk is full");
+        assert_eq!(short("Everything is off"), "Everything is off");
+        // Each of these could be mixed up with another one.
+        assert_eq!(short("Not enough room here"), "Not enough room");
+        for (word, title) in [
+            ("disk_full", "Not enough room here"),
+            ("password_field", "macOS kept the keyboard"),
+            ("no_keyboard", "Weave got no keyboard"),
+        ] {
+            assert_eq!(why(word).expect(word).0, title);
+        }
+        for (word, said) in [
+            ("locked", "Maybe it was locked"),
+            ("remote", "Was used remotely"),
+            ("remote_here", "Was used remotely"),
+            ("remote_home", "Was used remotely"),
+            ("raised", "An app blocked it"),
+            ("raised_here", "An app blocked it"),
+            ("raised_home", "An app blocked it"),
+            ("covered", "Screen was covered"),
+            ("password_field", "Mac kept the keys"),
+            ("no_keyboard", "Got no keyboard"),
+            ("asleep_home", "Was asleep"),
+            ("places_home", "Mouse did not stay"),
+            ("not_now", "Pointer came back"),
+            ("locked_home", "Pointer came back"),
+            ("peer_refused", "It took no files"),
+            ("is_folder", "It took no folders"),
+            ("cannot_read", "File was unreadable"),
+            ("too_many", "Too many at once"),
+            ("drag_keys", "A key was held here"),
+            ("drag_no_file", "No file to send"),
+            ("drag_off", "Dragging was off"),
+            ("drag_slow", "Files stayed here"),
+            ("drag_no_end", "Files stayed here"),
+            ("drag_cross_key", "Files stayed here"),
+            ("drag_needs_control", "Files stayed here"),
+        ] {
+            assert_eq!(super::short(why(word).expect(word).0), said);
+        }
+    }
+
+    /// It gets mixed up with Windows.
+    #[test]
+    fn no_sentence_says_window() {
+        for file in [include_str!("words.rs"), include_str!("words/walk.rs")] {
+            let ours = file.split("#[cfg(test)]").next().unwrap_or_default();
+            let is_code = |line: &&str| !line.trim_start().starts_with("//");
+            for line in ours.lines().filter(is_code) {
+                let line = line.to_lowercase();
+                let ends = line.split("window").skip(1);
+                let is_word = |end: &str| !end.starts_with(['s', '_', ':']);
+                assert!(!ends.into_iter().any(is_word), "{line}");
+            }
+        }
     }
 
     #[test]
@@ -1448,7 +1522,7 @@ mod tests {
             }
         }
         assert_eq!(fits.chars().count(), 60);
-        assert_eq!(in_the_bar("The disk is full"), None);
+        assert_eq!(in_the_bar("Not enough room here"), None);
     }
 
     fn plain(text: &str) -> String {
@@ -1634,5 +1708,7 @@ mod tests {
             card("desktop_asks"),
             (asks, "Somebody there has to answer.")
         );
+        assert_eq!(card("waiting").0, "One moment");
+        assert_eq!(card("not_here").0, "Does not answer");
     }
 }

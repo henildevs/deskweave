@@ -60,7 +60,7 @@ GNOME shows it only with an extension, which Ubuntu brings along.
 4. **Nothing moves by itself.** No animation at rest. Everything that is drawn has a cause: a change, a hand, or a
    transfer (at most five steps a second, and never while something else moves).
 5. **The window never guesses.** A switch shows "working" until the daemon has answered, and stands in the middle if
-   only this side allows. A device that is not connected is "Not here": we do not know whether it sleeps.
+   only this side allows. A device that is not connected is "Disconnected": we do not know whether it sleeps.
 
 ## 06a: the daemon
 
@@ -218,7 +218,7 @@ and button starts on the left margin of its area and ends on its right margin. N
 |---|---|
 | Window | 1060 by 640 at first, at least 380 by 480. The size is not remembered. |
 | Header | 56 high. Left the title, right the buttons 32 by 32, the last one with its drawn edge on the margin. |
-| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. A few words below the name say what is not as the dot promises (21a). The name of the open device stands on a filled ground, that below the pointer on a weaker one, also in the row of phones. A ring stands only where files would go, or where the keyboard is. The page of who gets the files has a frame meanwhile, as in a narrow window it covers the map. The screen of one that is not here is dark, with a crossed-out Wi-Fi sign; not if everything is turned off. |
+| Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. A few words below the name say what is not as the dot promises (21a). The name of the open device stands on a filled ground, that below the pointer on a weaker one, also in the row of phones. A ring stands only where files would go, or where the keyboard is. The page of who gets the files has a frame meanwhile, as in a narrow window it covers the map. The screen of one that is not here is dark, with a crossed-out Wi-Fi sign, and "Disconnected" stands below it; not if everything is turned off. Why the pointer came back is said as it was ("An app blocked it"), because it may be over. |
 | Shelf | Under a line at the bottom of the map: phones and computers without a place. |
 | Side | 380 wide (340 under 860), in the colour of the open device, grey if it is not here. |
 | Up to 740 | One thing at a time: the map, or the side over the whole window, with "All devices" to go back. |
@@ -632,7 +632,7 @@ other jobs never build Slint, so they stay as fast as they are.
 - GNOME without the extension shows no icon. The window then opens from the list of programs, and settings say so.
 - On Wayland it cannot bring itself to the front.
 - A new name of this computer counts from the next start of Deskweave.
-- When the other side changes its choice, the window shows "Not here" for one to two seconds.
+- When the other side changes its choice, the app shows "Disconnected" for one to two seconds.
 - A text of another device is hidden after 20 s. The time in which this computer sleeps does not count.
 - "Forget" waits 6 s for "Undo". If the window is killed in this time, the device is not forgotten.
 - A Mac has no pop-ups.

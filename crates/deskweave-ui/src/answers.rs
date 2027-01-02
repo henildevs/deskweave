@@ -1766,7 +1766,8 @@ mod tests {
             kinds.push(("files", json!({ "why": why }), true));
         }
         for (why, ours) in ENDS {
-            assert!(w::why(why).is_some(), "{why}");
+            let (title, _) = w::why(why).expect(why);
+            assert!(w::short(title).chars().count() <= 20, "{why}");
             let is_here = ["_here", "_home"].iter().any(|end| why.ends_with(end));
             assert_eq!(
                 ours,
