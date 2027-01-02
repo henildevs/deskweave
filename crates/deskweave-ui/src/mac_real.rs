@@ -68,10 +68,10 @@ fn connects_where(name: &str, allowed: Allowed) {
     fs::remove_dir_all(&both.folder).expect("removed");
 }
 
-/// Each step of the app has a limit of its own, and all of them take 40 s. But if its main thread stands still, nobody
-/// there can say so. Then this says where.
+/// Each step of the app has a limit of its own, and all of them take 40 s, or up to 180 with the line on top. But if its
+/// main thread stands still, nobody there can say so. Then this says where.
 fn ended(app: &mut Program) -> ExitStatus {
-    let end = Instant::now() + Duration::from_secs(120);
+    let end = Instant::now() + Duration::from_secs(300);
     while Instant::now() < end {
         if let Some(how) = app.0.try_wait().expect("it is ours") {
             return how;
@@ -158,6 +158,13 @@ extern "C" fn on_main(_: c_int) {
             _ => {}
         });
         a_file_goes();
+        // It changes a setting of macOS, so only on a computer that is thrown away.
+        if ids.is_empty() && std::env::var_os("GITHUB_ACTIONS").is_some() {
+            press(Act::Map, "");
+            mac_bar_real::the_line();
+        } else if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            mac_bar_real::red_closes();
+        }
     });
     std::process::exit(0);
 }

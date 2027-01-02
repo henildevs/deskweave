@@ -1015,7 +1015,10 @@ fn every_switch_and_icon_says_what_it_does() {
         // The app can be put away while a question waits, too.
         if c.what.starts_with("bar-") {
             icons.pop();
-            if !c.what.starts_with("bar-its-own") {
+            if !["bar-its-own", "bar-mac"]
+                .iter()
+                .any(|it| c.what.starts_with(it))
+            {
                 icons.extend(["Minimize ", "Maximize ", "Close "]);
             }
         }
@@ -1037,13 +1040,29 @@ fn captions(c: &Case) -> Vec<Rect> {
 /// With all three, on each page and with a question: nothing else reaches below them, and what was free stays so.
 #[test]
 fn the_buttons_of_the_app_cover_nothing() {
-    for shape in [frame::WINDOWS, frame::WINDOWS_ITSELF, frame::THREE] {
+    let each_one = [
+        frame::WINDOWS,
+        frame::WINDOWS_ITSELF,
+        frame::MAC,
+        frame::THREE,
+    ];
+    for shape in each_one {
+        let is_mac = shape == frame::MAC;
         each(&[(760, 620), (420, 680), (380, 480)], |c| {
             frame::put(&c.app, shape.clone());
             mock_elapsed_time(Duration::from_millis(20));
             let mut own = captions(c);
             assert_eq!(own.len(), if shape.drawn { 0 } else { 3 }, "{}", c.what);
-            if shape.drawn {
+            if is_mac {
+                // The round ones are at the other end.
+                let (x, y, right, bottom) = (12.0, 0.0, 84.0, 34.0);
+                own = vec![Rect {
+                    x,
+                    y,
+                    right,
+                    bottom,
+                }];
+            } else if shape.drawn {
                 // The room for those of Windows. Ours are not there, for no hand and no Tab key.
                 own = [146.0, 97.0, 49.0]
                     .map(|x| Rect {
@@ -1055,7 +1074,7 @@ fn the_buttons_of_the_app_cover_nothing() {
                     .into();
             }
             let end = if shape.corner { c.w } else { c.w - c.m + 9.0 };
-            let at_page = c.view.page != Page::Pair || shape.corner;
+            let at_page = (c.view.page != Page::Pair || shape.corner) && !is_mac;
             assert!(!at_page || near(own[2].right, end), "{}: {own:?}", c.what);
             // One line: the others stand in its middle, and in the corner of Windows a button is as high as it.
             if c.view.page == Page::Map && !c.asks() {
@@ -1066,7 +1085,11 @@ fn the_buttons_of_the_app_cover_nothing() {
                 let mut icons: Vec<_> = c.any("IconButton").iter().map(Rect::of).collect();
                 icons.retain(|it| !own.contains(it));
                 let last = icons.iter().map(|it| it.right).fold(0.0, f32::max);
-                assert!(own[0].x - last >= 4.0, "{}: {last} {own:?}", c.what);
+                assert!(
+                    is_mac || own[0].x - last >= 4.0,
+                    "{}: {last} {own:?}",
+                    c.what
+                );
             }
             let mut others = c.on_top("Pressable");
             // Only the edge of a thing that is as wide as the app reaches there. Its name does not.
@@ -1076,10 +1099,10 @@ fn the_buttons_of_the_app_cover_nothing() {
             for it in &others {
                 let mut r = Rect::of(it);
                 // The letters of a name stand in the middle of its room.
-                if c.view.page == Page::Pair && r.bottom - r.y > 30.0 && !own.contains(&r) {
+                if c.view.page == Page::Pair && r.bottom - r.y > 20.0 && !own.contains(&r) {
                     (r.y, r.bottom) = (r.middle().y - 7.0, r.middle().y + 7.0);
                 }
-                let meets = r.x < c.w
+                let meets = r.x < if is_mac { own[0].right } else { c.w }
                     && r.right > own[0].x + 1.0
                     && r.y + 1.0 < own[0].bottom
                     && r.right > r.x
@@ -1161,7 +1184,12 @@ fn a_press_on_a_button_of_the_app_does_only_that() {
 
 #[test]
 fn only_a_double_click_on_the_free_line_fills_the_screen() {
-    for name in ["bar-windows", "bar-windows-question", "bar-windows-connect"] {
+    for name in [
+        "bar-windows",
+        "bar-windows-question",
+        "bar-windows-connect",
+        "bar-mac",
+    ] {
         let c = open(name, Theme::Light, (1060, 640));
         let free = LogicalPosition::new(560.0, 20.0);
         for _ in 0..2 {
@@ -1202,6 +1230,36 @@ fn only_a_double_click_on_the_free_line_fills_the_screen() {
     c.send(WindowEvent::PointerPressed { position, button });
     c.up(settings);
     assert_eq!(c.heard.take(), [""; 0], "a button took the first click");
+}
+
+/// On a Mac the line begins right of its round buttons. In full screen it has none.
+#[test]
+fn the_line_makes_room_for_the_round_buttons() {
+    let begins = |c: &Case, first: &str| Rect::of(&c.any(first)[0]).x;
+    let device = open("bar-mac-device", Theme::Light, (420, 680));
+    assert!(begins(&device, "Back") > 80.0);
+    // macOS draws the edge, and hears who pulls at it.
+    let fills = |c: &Case| c.app.global::<Frame>().get_maximized();
+    assert!(fills(&device));
+    // Beside the map, and on other desktops, nothing is in its way.
+    let wide = open("bar-mac-device", Theme::Light, (1060, 680));
+    let other = open("device", Theme::Light, (420, 680));
+    for (c, side) in [(&wide, 380.0), (&other, other.w)] {
+        assert!(
+            near(begins(c, "Back"), c.w - side + c.m - 10.0),
+            "{}",
+            c.what
+        );
+    }
+    assert!(!fills(&other));
+    let c = open("bar-mac", Theme::Light, (420, 680));
+    assert!(near(begins(&c, "Words"), 96.0));
+    // There it has none.
+    for (full, x) in [(true, c.m), (false, 96.0)] {
+        c.app.window().set_fullscreen(full);
+        mock_elapsed_time(Duration::from_millis(50));
+        assert!(near(begins(&c, "Words"), x), "{full}");
+    }
 }
 
 /// Something else lies under the pointer then.

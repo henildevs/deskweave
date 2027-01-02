@@ -176,7 +176,7 @@ export global Loom {
 // The line on top of the app, and the buttons at its right end. frame.rs has one for each desktop.
 export struct Shape {
     line: length,
-    // Of one button, and from one to the next.
+    // Of one button, and from one to the next. No width: the app has the frame of the system, as on a Mac.
     wide: length, high: length, gap: length,
     icon: length, thick: float,
     // They stand in the corner of the app, as on Windows.
@@ -192,7 +192,7 @@ export global Frame {
     property <int> more: (shape.minimizes ? 1 : 0) + (shape.maximizes ? 1 : 0);
     out property <length> wide: shape.wide + more * (shape.wide + shape.gap);
     // So much at the right is not free for anything else, if the last button ends at `edge`.
-    pure public function room(edge: length) -> length { return wide + (shape.corner ? 8px : edge + 4px); }
+    pure public function room(edge: length) -> length { return wide + (shape.corner ? 8px : edge + shape.gap); }
 }
 
 export global Do {
