@@ -49,10 +49,11 @@
 - The map says below a computer why the mouse or your files did not get there, for example "An app blocked it", and "Disconnected" when it is away.
 - If the settings cannot be read, the line about it names the file to the end, also in a narrow app.
 - The names of the keys that stop the control of a computer, such as Control+Option+Command+Esc, do not break in the middle of a word any more.
-- Next to closing there are now buttons to minimize and to maximize: on Windows, on KDE, Xfce and other Linux desktops with X11, and on smaller Wayland
-  desktops. A double click on the free part of the line at the top makes the app as large as the screen, and one more leads back. On niri there is only
-  the one for maximizing. On Windows 11 the buttons are those of Windows itself, with its menu for placing an app. Macs, GNOME, and KDE with
-  Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
+- Next to closing there are now buttons to minimize and to maximize: on Windows, on KDE, Xfce and other Linux desktops with X11, and on smaller
+  Wayland desktops. A double click on the free part of the line at the top makes the app as large as the screen, and one more leads back. On niri
+  there is only the one for maximizing. On Windows 11 the buttons are those of Windows itself, with its menu for placing an app. On a Mac they are the
+  three round ones of macOS, and a double click does what its settings say. GNOME, and KDE with Wayland, follow. Sway, i3 and Hyprland keep only
+  closing, because they do neither.
 - On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
   starts again, the app follows as soon as the portal is back.
 - You can change the scale of a display while the app is open: on Linux with X11 and on Windows it keeps its size for the eye, also
@@ -69,6 +70,7 @@
 - Where Weave asks you to allow it in the System Settings, it also says what to do when it is missing in the list, or when its switch
   is on and does nothing.
 - `scripts/mac-app.sh` takes the permissions of an older build away, so that no old switch stays in the System Settings that does nothing.
+- The download is 6.9 MB instead of 8.4.
 - The icon in the menu bar needs less memory: on a Mac with Apple silicon and macOS 26 about 7 MB of its own instead of 10.
 - The app needs much less of the processor while something moves in it. On a Mac with Intel it is about 15 ms for each picture of a moving ribbon
   instead of 48, and 33 instead of 65 while a page changes. In a large app it is 34 instead of 129. Before, each small change drew and converted

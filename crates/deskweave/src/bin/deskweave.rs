@@ -1618,8 +1618,6 @@ mod tests {
         }
     }
 
-    /// With `screen` the list has two more lines.
-    #[cfg(not(feature = "screen"))]
     #[test]
     fn who_may_use_what() {
         let device = |name: &str, offers: &[&str], on: &[&str]| {
@@ -1658,9 +1656,13 @@ mod tests {
             device("MacBook", &words, &both),
             json!({ "name": "Stranger", "paired": false }),
         ];
+        // With `screen` the list has two more lines.
+        let screen = |words| if cfg!(feature = "screen") { words } else { "" };
+        let more = screen(", screen-look, screen-show");
         assert_eq!(
             who_may(&list(&[]), &devices).expect("lines"),
-            "clipboard     Kitchen laptop (without clipboard-images), MacBook\n\
+            format!(
+                "clipboard     Kitchen laptop (without clipboard-images), MacBook\n\
              files         (off)\n\
              drag          (off)\n\
              control       MacBook\n\
@@ -1669,7 +1671,8 @@ mod tests {
              mdns          (on)\n\
              icon          (on)\n\
              arrivals      (on)\n\
-             Fits none of your devices: notifications"
+             Fits none of your devices: notifications{more}"
+            )
         );
         // An administrator looks here whether a lock works.
         let mut locked = list(&[
@@ -1679,10 +1682,12 @@ mod tests {
             "notifications-receive",
         ]);
         locked["features"][8]["state"] = json!("not-built");
+        let none = screen("\nFits none of your devices: screen-look, screen-show");
         let locked = who_may(&locked, &devices[..1]).expect("lines");
         assert_eq!(
             locked,
-            "clipboard     (locked off)\n\
+            format!(
+                "clipboard     (locked off)\n\
              files         (off); files-send is locked off\n\
              drag          (off)\n\
              control       (off)\n\
@@ -1691,7 +1696,8 @@ mod tests {
              notifications (locked off)\n\
              mdns          (on)\n\
              icon          (on)\n\
-             arrivals      (on)"
+             arrivals      (on){none}"
+            )
         );
         let nobody = who_may(&list(&[]), &devices[2..]).expect("lines");
         let lines = "mdns          (on)\nicon          (on)\narrivals      (on)\nNo device is paired yet for: clipboard, files";
