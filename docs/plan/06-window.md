@@ -329,7 +329,8 @@ Rust code sets it before the app is shown (`src/frame.rs`). Without that there i
   When only the buttons of the page became others, they go on.
 - Closing from outside, as with Alt+F4 or the button of Windows 11 or a Mac, waits only where a question has just come.
 - The buttons of a page and of a question also wait half a second after the app has changed its size, has come to the front, or, on Windows, a
-  Mac and with X11, is to be seen again after it was minimized or covered. Wayland does not say that: there they wait when it gets the keyboard while a question is open.
+  Mac and with X11, is to be seen again after it was minimized or covered. Wayland does not say that: there they wait when it gets the keyboard while a question is open or it asks
+  what two computers will share.
 - With X11 the app draws itself again when it gets the keyboard or the pointer. While it is minimized Slint gives up what is due, and some
   desktops, such as GNOME, do not ask for a new picture when it is back.
 - They stand there once for all pages, and the Tab key reaches them last. Over a question they stand once more, in the same place.
