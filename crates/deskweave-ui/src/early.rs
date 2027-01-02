@@ -152,6 +152,27 @@ impl Desk {
         self.sent.iter().find(is_it)
     }
 
+    /// So many files of a transfer are not there yet, and so many of these are folders. `None`: nobody knows that.
+    pub(super) fn still(&self, transfer: &Value, devices: &[Device]) -> Option<(u64, u64)> {
+        let [files, done] = counts(transfer);
+        let rest = files.checked_sub(done).filter(|rest| *rest > 0)?;
+        if let Some(sent) = self.sent_as(&transfer["id"]) {
+            let rest_of_them = sent.files.iter().skip(done as usize);
+            let folders = rest_of_them.filter(|file| file.1.is_none()).count();
+            return Some((rest, folders as u64));
+        }
+        if transfer["direction"] == "in" {
+            // Only a computer can send a folder, and it does not say so before all of it is here.
+            let is_it = |d: &&Device| transfer["device"] == d.id && d.kind == Kind::Phone;
+            return devices.iter().find(is_it).map(|_| (rest, 0));
+        }
+        match answers::list(&transfer["folders"]).count() as u64 {
+            0 => Some((rest, 0)),
+            folders if folders == files => Some((rest, rest)),
+            _ => None,
+        }
+    }
+
     /// Only its page lists the files, and there can be thousands.
     fn lists(&self, device: &Device) -> bool {
         self.open.device() == Some(&device.id)
@@ -627,6 +648,43 @@ mod tests {
             [("second".into(), Some(2000)), ("c".into(), Some(5))]
         );
         assert_eq!(says(&desk, "b")[0], "2 waiting");
+    }
+
+    #[test]
+    fn what_is_not_there_yet_is_counted_only_if_it_is_known() {
+        let mut desk = two();
+        let still = |desk: &Desk, way: &str, kind, counts: [u64; 2], folders: Value| {
+            let mut devices = desk.known().devices;
+            devices.iter_mut().for_each(|device| device.kind = kind);
+            let mut job = job(7, way, "b", "running", counts);
+            job["folders"] = folders;
+            desk.still(&job, &devices)
+        };
+        // Something else has sent them: only the sums are known.
+        for (counts, folders, said) in [
+            ([0, 3], json!([]), Some((3, 0))),
+            ([2, 3], json!([]), Some((1, 0))),
+            ([1, 2], json!([9, 9]), Some((1, 1))),
+            ([1, 3], json!([9]), None),
+            ([3, 3], json!([]), None),
+        ] {
+            let is = still(&desk, "out", Kind::Laptop, counts, folders);
+            assert_eq!(is, said, "{counts:?}");
+        }
+        // What comes may be a folder, but not from a phone.
+        assert_eq!(still(&desk, "in", Kind::Laptop, [1, 3], json!([])), None);
+        let phone = still(&desk, "in", Kind::Phone, [1, 3], json!([]));
+        assert_eq!(phone, Some((2, 0)));
+        // Another device is a phone, and this one is not.
+        let mut devices = desk.known().devices;
+        devices[1].kind = Kind::Phone;
+        let job = job(7, "in", "b", "running", [1, 3]);
+        assert_eq!((&*devices[1].id, desk.still(&job, &devices)), ("c", None));
+        // Of its own the app knows each.
+        ours(&mut desk, 7, "b", &["Holiday", "b", "c"]);
+        desk.sent[0].files[0].1 = None;
+        let ours = |done| still(&desk, "out", Kind::Laptop, [done, 3], json!([9]));
+        assert_eq!((ours(0), ours(1)), (Some((3, 1)), Some((2, 0))));
     }
 
     #[test]
