@@ -507,6 +507,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("screen-seen-map", &[STOP]),
+    ("screen-asks-map", &[("Cancel", "Sight close 7 mac")]),
     ("screen-seen-three", &[STOP]),
     (
         "screen-seen-settings",

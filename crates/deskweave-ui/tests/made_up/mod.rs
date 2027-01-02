@@ -179,7 +179,7 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
     match name {
         "screen" | "screen-always" | "screen-last" | "screen-last-asks" | "screen-last-away"
         | "screen-last-old" => {}
-        "screen-asks" => known.sight = sight(false, Stage::Asks),
+        "screen-asks" | "screen-asks-map" => known.sight = sight(false, Stage::Asks),
         "screen-looks" => known.sight = sight(false, Stage::On),
         "screen-question" => known.sight = sight(true, Stage::Asks),
         "screen-no" => known.ended = ended("no"),
@@ -188,7 +188,9 @@ fn looks(known: &mut Known, name: &str, it: &str) -> Open {
         _ => known.sight = sight(true, Stage::On),
     }
     match name {
-        "screen-seen-map" | "screen-seen-three" | "screen-question" => Open::Map,
+        "screen-seen-map" | "screen-seen-three" | "screen-question" | "screen-asks-map" => {
+            Open::Map
+        }
         "screen-seen-settings" => Open::Settings,
         "screen-seen-pair" => Open::Pair(Step::Open),
         _ => Open::Device("mac".into()),
@@ -395,6 +397,7 @@ pub const NAMES: &[&str] = &[
     "forgot-us-last",
     "screen",
     "screen-asks",
+    "screen-asks-map",
     "screen-question",
     "screen-seen",
     "screen-seen-map",
