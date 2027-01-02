@@ -55,6 +55,7 @@
   three round ones of macOS, and a double click does what its settings say. On GNOME they are those that you have set there, such as with GNOME
   Tweaks, on the side where you want them, and the double click follows GNOME, too. Without a setting GNOME has only closing. On KDE with Wayland
   the app has the title bar of KDE, with the buttons that you have set there. Sway, i3 and Hyprland keep only closing, because they do neither.
+- On macOS 26 the three round buttons can also be seen on a dark page while another program is in front.
 - On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
   starts again, the app follows as soon as the portal is back.
 - On Linux the app is another 860 KB smaller. On GNOME with Wayland it starts no small programs of the desktop any more when it opens, and it is there
