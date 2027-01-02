@@ -1003,6 +1003,12 @@ impl WinitWindowAdapter {
             return Ok(());
         }
 
+        // Weave: while it is put away nobody sees it. Windows asks for the picture when it is back.
+        #[cfg(target_os = "windows")]
+        if self.winit_window().is_some_and(|it| it.is_minimized() == Some(true)) {
+            return Ok(());
+        }
+
         #[cfg(target_os = "windows")]
         self.mark_windows_update_region_dirty();
 
@@ -1823,8 +1829,9 @@ impl WinitWindowAdapter {
                     // Weave: while an app comes back, winit still takes the size that it has when it is put away.
                     #[cfg(target_os = "windows")]
                     if !winit_window.is_maximized() && winit_window.fullscreen().is_none() {
-                        let size = logical.to_physical(*scale_factor as f32);
-                        let size = physical_size_to_winit(size);
+                        // Rounded, or it gets smaller with each change.
+                        let size = winit::dpi::LogicalSize::new(logical.width, logical.height)
+                            .to_physical(*scale_factor);
                         inner_size_writer.clone().request_inner_size(size).ok();
                     }
                     // Weave: winit tells no size if it stays the same in pixels, as of an app that is as large as the
