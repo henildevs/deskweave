@@ -183,6 +183,8 @@ struct App {
     mouth: &'static Mouth,
     face: Face,
     scene: Scene,
+    /// Also while it is put away. Then it has none on Windows.
+    size: PhysicalSize<u32>,
     decoder: Decoder,
     fit: Fit,
     /// What was drawn last, and how large the picture was.
@@ -355,6 +357,7 @@ impl App {
                 has_bar: true,
                 ..Scene::default()
             },
+            size: PhysicalSize::default(),
             decoder: Decoder::new(),
             fit: Fit::default(),
             drawn: None,
@@ -484,6 +487,9 @@ impl App {
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
         (self.scene.width, self.scene.height) = (size.width as i32, size.height as i32);
+        if size.width > 0 && size.height > 0 {
+            self.size = size;
+        }
         // Whoever leaves it may do so with the means of the system.
         let is_full = self.is_full(size);
         if is_full != self.scene.is_full {
@@ -1219,16 +1225,20 @@ impl ApplicationHandler<News> for App {
                 scale_factor,
                 mut inner_size_writer,
             } => {
-                // It keeps its size for the eye, but does not become larger than the screen.
-                let screen = self.window().and_then(|window| window.current_monitor());
+                // It keeps its size for the eye, but does not become larger than the screen. One that the system has
+                // made as large as the screen gets its size from there.
+                let is_full = self.scene.is_full;
+                let screen = self
+                    .window()
+                    .filter(|window| is_full || !window.is_maximized())
+                    .and_then(|window| window.current_monitor());
                 if let Some(screen) = screen {
                     let grows = scale_factor / self.face.scale();
-                    let is_full = self.scene.is_full;
-                    let one = |size: i32, most: u32| {
+                    let one = |size: u32, most: u32| {
                         let size = (f64::from(size) * grows).round() as u32;
                         if is_full { most } else { size.min(most) }
                     };
-                    let (width, height) = (self.scene.width, self.scene.height);
+                    let PhysicalSize { width, height } = self.size;
                     let most = screen.size();
                     let size = PhysicalSize::new(one(width, most.width), one(height, most.height));
                     // Whoever does not take it decides alone.
@@ -1289,6 +1299,8 @@ impl ApplicationHandler<News> for App {
 
 #[cfg(test)]
 mod rounds;
+#[cfg(all(test, windows))]
+mod scaled;
 
 #[cfg(test)]
 mod tests {

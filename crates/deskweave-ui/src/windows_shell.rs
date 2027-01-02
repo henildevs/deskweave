@@ -10,7 +10,9 @@ use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, Timer, TimerMode};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::time::Duration;
-use windows::Win32::Foundation::{E_INVALIDARG, ERROR_CANCELLED, HWND, POINT, RECT};
+use windows::Win32::Foundation::{
+    E_INVALIDARG, ERROR_CANCELLED, HWND, LPARAM, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DwmSetWindowAttribute,
 };
@@ -29,7 +31,9 @@ use windows::Win32::UI::Shell::{
     IFileOpenDialog, SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_FILESYSPATH,
     ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, IsIconic, PostMessageW, SC_RESTORE, SW_SHOWNORMAL, WM_SYSCOMMAND,
+};
 use windows::core::{Error, HSTRING, Result, w};
 
 /// In a thread of its own: `does` may wait for the user, or for an Explorer that hangs.
@@ -197,6 +201,43 @@ pub fn tint(app: &App) {
     if let Some(window) = app.window().with_winit_window(handle).flatten() {
         windows_bar::tint(app, window);
     }
+}
+
+/// Whether it was put away. Windows brings it back a moment later, as from the taskbar: in the middle of an event winit
+/// would hear of another scale and of the sizes in the wrong order. Then it comes `forward`.
+pub fn comes_back(app: &App, forward: fn()) -> bool {
+    thread_local!(static BACK: Timer = Timer::default());
+    // Asked twice, one that was as large as the screen would become small.
+    if BACK.with(Timer::running) {
+        return true;
+    }
+    let ask = |window: &Window| {
+        let window = handle(window)?;
+        let back = WPARAM(SC_RESTORE as usize);
+        // SAFETY: The window is ours and lives, and the message has only a number.
+        unsafe {
+            IsIconic(window)
+                .as_bool()
+                .then(|| PostMessageW(Some(window), WM_SYSCOMMAND, back, LPARAM(0)).is_ok())
+        }
+    };
+    if app.window().with_winit_window(ask).flatten() != Some(true) {
+        return false;
+    }
+    let (app, mut left) = (app.as_weak(), 20);
+    let look = move || {
+        let is_away = |app: App| app.window().with_winit_window(Window::is_minimized)?;
+        let is_back = app.upgrade().and_then(is_away) == Some(false);
+        left -= 1;
+        // Not before: to come forward asks for it once more. At the end it does: while a dialog is open, Windows lets
+        // nobody bring the app back with such a message.
+        if is_back || left == 0 {
+            BACK.with(Timer::stop);
+            forward();
+        }
+    };
+    BACK.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(50), look));
+    true
 }
 
 /// The scale has changed: Windows makes the window as much larger, also past the end of the screen. The

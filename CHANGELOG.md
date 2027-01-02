@@ -55,6 +55,8 @@
   Wayland follow. Sway, i3 and Hyprland keep only closing, because they do neither.
 - On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
   starts again, the app follows as soon as the portal is back.
+- You can change the scale of a display while the app is open: on Linux with X11 and on Windows it keeps its size for the eye, also
+  when it is minimized or as large as the screen.
 
 **On a Mac**
 
@@ -115,6 +117,7 @@
   another graphics card than the main one.
 - When a screen is unplugged on Windows just as you go to another one, you see one that is still there.
   Before, the picture could end.
+- If the scale of the display changes on Windows, the view keeps its size, also when it is minimized or as large as the screen.
 
 **Smaller**
 
