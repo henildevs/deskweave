@@ -4,7 +4,7 @@
 use crate::{App, Frame, Shape, state::Act};
 use slint::ComponentHandle;
 #[cfg(target_os = "linux")]
-use slint::winit_030::WinitWindowAccessor;
+use slint::{LogicalSize, PhysicalSize, WindowSize, winit_030::WinitWindowAccessor};
 
 /// As the one for closing everywhere, with both others beside it.
 pub const THREE: Shape = Shape {
@@ -133,6 +133,15 @@ pub fn change(app: &App, shape: Shape) {
     }
 }
 
+/// As large as the app opens elsewhere, in `app.slint`. With the bar of KDE it is not larger. KDE does not say how high that is: 36 is that
+/// of its own look.
+#[cfg(target_os = "linux")]
+const WIDE: f32 = 1060.0;
+#[cfg(target_os = "linux")]
+const HIGH: f32 = 672.0;
+#[cfg(target_os = "linux")]
+const UNDER_A_BAR: f32 = HIGH - 36.0;
+
 /// Puts on what fits this desktop. On KDE it gives what [`of_kde`] has to know.
 #[cfg(target_os = "linux")]
 pub fn start(app: &App) -> Option<Shape> {
@@ -140,9 +149,7 @@ pub fn start(app: &App) -> Option<Shape> {
     let shape = of_this_desktop()?;
     put(app, shape.clone());
     (shape == KDE).then(|| {
-        // With its bar the app is not larger than elsewhere. KDE does not say how high that is: 36 is that of its own look.
-        let size = slint::LogicalSize::new(1060.0, 672.0 - 36.0);
-        app.window().set_size(size);
+        app.window().set_size(LogicalSize::new(WIDE, UNDER_A_BAR));
         ours
     })
 }
@@ -195,8 +202,13 @@ pub fn of_kde(app: &App, ours: &Shape) {
             // Slint would say it later, and the library would have asked KDE for room for a bar of its own.
             window.set_decorations(false);
         }
-        // The app gets that room, or it would be less high each time.
-        let size = (!shape.framed && has_room).then_some(whole);
+        // The app gets that room, or it would be less high each time. At the start KDE has said no size yet: then the usual one.
+        let inner = window.inner_size().to_logical::<f32>(window.scale_factor());
+        let is_new = (inner.width - WIDE).abs() < 1.0 && (inner.height - UNDER_A_BAR).abs() < 1.0;
+        let size = (!shape.framed && has_room).then(|| match is_new {
+            true => WindowSize::Logical(LogicalSize::new(WIDE, HIGH)),
+            false => WindowSize::Physical(PhysicalSize::new(whole.width, whole.height)),
+        });
         if size.is_some() && window.is_maximized() {
             // There only KDE gives a size, and it does when it is asked again.
             window.set_maximized(false);
@@ -206,7 +218,6 @@ pub fn of_kde(app: &App, ours: &Shape) {
     });
     let Some((shape, size)) = told else { return };
     if let Some(size) = size {
-        let size = slint::PhysicalSize::new(size.width, size.height);
         app.window().set_size(size);
     }
     change(app, shape);
