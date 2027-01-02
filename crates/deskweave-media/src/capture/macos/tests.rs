@@ -862,6 +862,9 @@ fn only_without_a_first_picture_it_begins_again() {
     assert_eq!(state.needs(begin + SOON, || false), Need::Over(End::Gone));
     state.lost = Some(End::Gone);
     assert_eq!(needs(&state, begin), Need::Over(End::Gone));
+    // That was of the one before.
+    state.changes_to((300, 200));
+    assert_eq!(needs(&state, begin), Need::Nothing);
     // With its first picture it is the one that is shown.
     state.note((300, 200), None);
     assert!(!state.is_wished);
