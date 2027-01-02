@@ -610,7 +610,8 @@ asks and answers, and shows the picture if the program `deskweave-media` lies be
   also gone when you take away `screen-look`, unpair the computer or turn everything off for now, and when an administrator locks `screen-look`.
 - While the question is open, no other computer uses the mouse or keyboard here.
 - While somebody sees the screen, the icon says who and since when, and ends it. Without the icon the app says so, and has to stay open.
-- In the app: "See its screen" on the page of the other computer asks there. The answer counts only half a second after the question is
+- In the app: "See its screen" on the page of the other computer asks there. Until it answers, the map shows an eye and "Waits for an answer"
+  on the screen of that computer, and "Cancel" stands above it. The answer counts only half a second after the question is
   drawn, so that nobody says yes to something that has just come up. While somebody sees this screen, every page says who, with "Stop",
   and on the map a small picture of this screen stands in the other one. If the app is the only sign, closing it asks once.
 - "Stop" means "not now": "Always" is over for that computer, too, and it is asked about again the next time. When the other side

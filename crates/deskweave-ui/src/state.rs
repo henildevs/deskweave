@@ -726,6 +726,12 @@ impl Known {
         let mut problems = problems.filter_map(|d| d.problem.as_ref());
         problems.any(|p| p.title == w::LOCKED)
     }
+    /// This computer wants to see its screen, and has no answer yet. Never the other way round: an eye on a screen must
+    /// not look as if this one were seen from there.
+    fn asked(&self, device: &Device) -> bool {
+        let is_it = |it: &Sight| !it.shows && it.stage == Stage::Asks && it.device == device.id;
+        self.sight.as_ref().is_some_and(is_it)
+    }
     /// The picture of another screen that is seen on this one now. `id`: empty for this computer.
     fn inside(&self, id: &str) -> Screen {
         let sight = self.sight.as_ref().filter(|it| it.stage == Stage::On);
@@ -932,6 +938,9 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         .filter(|_| !needs_you && !news && way.is_none());
     let [first, second] = early.map_or([""; 2], |early| [&*early.lines[0], &*early.lines[1]]);
     let is_on_map = place != Place::Nowhere;
+    // What is red, and files, need that screen more. The bar says it, too, and has the button.
+    let is_free = here && is_on_map && !needs_you && !news && early.is_none() && way.is_none();
+    let is_asked = is_free && known.asked(device);
     let gone = !device.here && !known.paused && !known.away;
     let shown = way.filter(|way| !way.1).map(|way| way.0);
     let line = match note {
@@ -941,6 +950,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         // In the row below there is room for one: what has ended says that, the others how much it is.
         _ if early.is_some_and(|early| early.is_over || is_on_map) && !first.is_empty() => first,
         _ if early.is_some() => second,
+        _ if is_asked => w::WAITS_FOR_ANSWER,
         Some(note) => note,
         None if gone => w::DISCONNECTED,
         // On the map the dot says it. And one that is not gone may still be connected: the bar says what is wrong.
@@ -963,9 +973,9 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
         here,
         gone,
         needs_you,
-        idle: matches!(note, Some(w::ALL_IS_OFF | w::WAITS_THERE)),
+        idle: !is_asked && matches!(note, Some(w::ALL_IS_OFF | w::WAITS_THERE)),
         open,
-        pointer: known.pointer == device.id && !known.paused && way.is_none(),
+        pointer: known.pointer == device.id && !known.paused && way.is_none() && !is_asked,
         moving: shown.is_some(),
         gets: !known.paused && device.gets(),
         news: news || early.is_some_and(|early| early.done.is_some()),
@@ -985,6 +995,7 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
                     "files"
                 }
             }
+            _ if is_asked => "screen",
             _ => "",
         }
         .into(),
