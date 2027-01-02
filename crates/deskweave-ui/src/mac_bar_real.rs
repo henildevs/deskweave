@@ -243,7 +243,8 @@ pub fn the_line() {
     // Slate is dark in the light look, too, but it reaches them only in a narrow app.
     for (what, open, width, is_dark) in [
         ("slate", Open::Settings, 900.0, false),
-        ("slate, narrow", Open::Settings, 700.0, true),
+        ("slate, just wide", Open::Settings, 741.0, false),
+        ("slate, just narrow", Open::Settings, 740.0, true),
         ("slate, wide again", Open::Settings, 900.0, false),
         ("connecting", Open::Pair(Step::First), 900.0, true),
         ("the map, narrow", Open::Map, 700.0, false),
@@ -264,6 +265,13 @@ pub fn the_line() {
         sleep(Duration::from_millis(500));
         let is_dark = is_dark && available!(macos = 26.0);
         assert_eq!(are_on_dark(), is_dark, "the ground of {what}");
+        // app.slint has the same width: from there on the page is as wide as the app.
+        let (is_page, wide) = look(|d| {
+            let app = d.app.upgrade().expect("a window");
+            (app.get_page() == Page::Side, app.get_picture_width())
+        });
+        assert_eq!(wide > 400.0, is_page && width <= 740.0, "{what}: {wide}");
+        stands(what);
     }
 
     // At the edge of the screen macOS holds it back a little.
