@@ -2236,28 +2236,10 @@ mod tests {
         let mut trust = TrustStore::load(tmp.path()).expect("load");
         // Named as in the example: a new name is saved, too, and the address with it.
         let device = TrustedDevice {
-            device_id: id.clone(),
-            device_name: "Laptop".to_owned(),
-            device_type: "laptop".to_owned(),
-            protocol_version: 8,
             cert_der: cert_der.clone(),
             cert_pem,
-            paired_at: 0,
-            last_address: None,
             allow: None,
-            label: None,
-            colour: None,
-            own_colour: None,
-            is_mac: None,
-            own_keys: true,
-            last_seen: None,
-            follows: false,
-            always_sees: None,
-            last_look: None,
-            #[cfg(feature = "screen")]
-            last_look_for: None,
-            #[cfg(feature = "screen")]
-            last_look_name: None,
+            ..device(&id, &[])
         };
         trust.keep(device).wait().expect("save");
         let mut registry = Registry::new(trust, &ours.expect("identity"), Rc::default());

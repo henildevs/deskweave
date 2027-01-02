@@ -717,19 +717,18 @@ pub fn read_mode(path: &Path) -> u32 {
     }
 }
 
-/// What a daemon with every feature of this build lists for a device that may use them all.
-pub fn capabilities() -> Capabilities {
-    let ids = features::WORDS.iter().flat_map(|w| w.features);
-    let device = TrustedDevice {
+/// A paired one, without a certificate.
+fn device(kind: &str, allow: &[&str]) -> TrustedDevice {
+    TrustedDevice {
         device_id: "a".repeat(32),
-        device_name: "Device".to_owned(),
-        device_type: "desktop".to_owned(),
+        device_name: "Away".to_owned(),
+        device_type: kind.to_owned(),
         protocol_version: 8,
         cert_der: Vec::new(),
         cert_pem: String::new(),
         paired_at: 0,
         last_address: None,
-        allow: Some(ids.map(|id| (*id).to_owned()).collect()),
+        allow: Some(allow.iter().map(|&id| id.to_owned()).collect()),
         label: None,
         colour: None,
         own_colour: None,
@@ -743,7 +742,14 @@ pub fn capabilities() -> Capabilities {
         last_look_for: None,
         #[cfg(feature = "screen")]
         last_look_name: None,
-    };
+    }
+}
+
+/// What a daemon with every feature of this build lists for a device that may use them all.
+pub fn capabilities() -> Capabilities {
+    let ids = features::WORDS.iter().flat_map(|w| w.features);
+    let ids: Vec<_> = ids.copied().collect();
+    let device = device("desktop", &ids);
     // It plays an older program, which pairs by `kdeconnect.pair`.
     let mut lists = features::Features::default().capabilities(Some(&device));
     for list in [&mut lists.incoming, &mut lists.outgoing] {
@@ -821,27 +827,10 @@ pub fn save_device(
     let cert_der = identity::parse_cert_pem(&cert_pem).expect("parse");
     let device = TrustedDevice {
         device_id: device_id.clone(),
-        device_name: "Away".to_owned(),
-        device_type: kind.to_owned(),
-        protocol_version: 8,
         cert_der: cert_der.to_vec(),
         cert_pem,
-        paired_at: 0,
         last_address: Some(address),
-        allow: Some(allow.iter().map(|&id| id.to_owned()).collect()),
-        label: None,
-        colour: None,
-        own_colour: None,
-        is_mac: None,
-        own_keys: true,
-        last_seen: None,
-        follows: false,
-        always_sees: None,
-        last_look: None,
-        #[cfg(feature = "screen")]
-        last_look_for: None,
-        #[cfg(feature = "screen")]
-        last_look_name: None,
+        ..device(kind, allow)
     };
     trust.keep(device).wait().expect("save");
     device_id
