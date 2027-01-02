@@ -156,7 +156,7 @@ impl Source for Real {
             }
             // Some desktops have to be asked whether the display is on again.
             let limit = news.again.into_iter().chain(left).min();
-            #[cfg(windows)]
+            #[cfg(not(target_os = "linux"))]
             if self.screen.was_rung() {
                 return Ok(Some(New::Wish));
             }
@@ -201,12 +201,10 @@ impl Source for Real {
         Ok(new)
     }
 
-    #[cfg(not(target_os = "macos"))]
     fn screens(&self) -> (u8, u8) {
         self.screen.screens()
     }
 
-    #[cfg(not(target_os = "macos"))]
     fn choose(&mut self, number: u8) -> Result<bool, End> {
         let is_new = self.screen.choose(number).map_err(over)?;
         if is_new && self.screen.news().map_err(over)?.is_dark {
@@ -222,7 +220,7 @@ impl Source for Real {
         Some(Box::new(|| bell.ring()))
     }
 
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     fn bell(&self) -> Option<Box<dyn Fn() + Send>> {
         (self.screen.screens().1 > 1).then(|| self.screen.bell())
     }

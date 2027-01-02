@@ -903,6 +903,66 @@ async fn a_still_screen_stays_until_the_program_of_macos_dies() {
     assert_eq!(ended.as_deref(), Ok("broken"));
 }
 
+/// The real programs, each behind its fence, and two displays more than this Mac has.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn who_looks_goes_round_the_displays_of_a_mac() {
+    use std::process::{Command, Stdio};
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("the displays: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let _alone = DESKTOP.lock().await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let canvas = folder.path().join("canvas");
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/capture/macos/canvas.m");
+    let built = Command::new("clang")
+        .args(["-fobjc-arc", "-framework", "AppKit", "-framework"])
+        .args(["QuartzCore", source, "-o"])
+        .arg(&canvas)
+        .status();
+    assert!(built.expect("clang").success());
+    let made = ["display 1024 768 1 8 0", "display 1440 900 1 9 0"].map(|order| {
+        let mut made = Command::new(&canvas)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("it starts");
+        let orders = made.stdin.as_mut().expect("a line");
+        std::io::Write::write_all(orders, format!("{order}\n").as_bytes()).expect("an order");
+        let mut answer = [0];
+        let answers = made.stdout.as_mut().expect("a line");
+        std::io::Read::read_exact(answers, &mut answer).expect("an answer");
+        made
+    });
+    let mut show = End::new(Role::Show, "", &folder).await;
+    let mut view = End::new(Role::View, "round", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    for word in [
+        FromMedia::Connected,
+        FromMedia::Screens { of: 3 },
+        FromMedia::Drawing,
+    ] {
+        assert_eq!(show.hear().await, word);
+    }
+    // Twice round. Nothing moves on the two, so only the wish can bring them.
+    view.sees("all three", 30 * SECOND, |seen| {
+        let times = |what: &str| seen.iter().filter(|line| *line == what).count();
+        (1..=3).all(|n| times(&format!("screen {n} of 3")) > 1)
+            && times("size (1024, 768)") > 1
+            && times("size (1440, 900)") > 1
+    })
+    .await;
+    show.tell(&ToMedia::Stop).await;
+    assert_eq!(view.ends().await, "stopped");
+    for mut made in made {
+        // It ends with its line.
+        drop(made.stdin.take());
+        made.wait().expect("it ends");
+    }
+}
+
 /// With the permission. On macOS there is nothing to say of the question yet.
 #[cfg(target_os = "macos")]
 fn capture(ends: show::Ends) -> Result<Box<dyn show::Source>, deskweave_media::End> {

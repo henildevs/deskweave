@@ -5,7 +5,7 @@
 //! picture. With `MADE_UP_VIEW=<file>` nothing is shown: each picture is compared with the one that was sent, and the file has a
 //! line for each: its number, how old it was in ms, and with a film how many places were not exact. Whoever is seen writes a line
 //! for each picture
-//! that is taken.
+//! that is taken. With `round` the view asks for the next screen as soon as one is there.
 
 #[cfg(target_os = "macos")]
 mod inside;
@@ -422,6 +422,8 @@ fn see_nothing(mut view: View, mut file: File) {
     });
     let mut decoder = Decoder::new();
     let mut is_first = true;
+    let goes_round = std::env::var("MADE_UP").is_ok_and(|moves| moves == "round");
+    let mut size = (0, 0);
     for new in news {
         match new {
             News::Part(bytes, _room) => {
@@ -433,6 +435,10 @@ fn see_nothing(mut view: View, mut file: File) {
                 let age = clock().wrapping_sub(picture.pixels[64]) & 0xff_ffff;
                 let soft = check(picture, number);
                 writeln!(file, "{number} {age} {soft}").expect("room on the disk");
+                let is = (picture.width, picture.height);
+                if goes_round && std::mem::replace(&mut size, is) != is {
+                    writeln!(file, "size {is:?}").expect("room on the disk");
+                }
                 if std::mem::take(&mut is_first) {
                     view.mouth.say(&FromMedia::Drawing);
                 }
@@ -449,7 +455,14 @@ fn see_nothing(mut view: View, mut file: File) {
                     writeln!(file, "{new:?}").expect("room on the disk");
                 }
             }
-            News::Connected | News::Screens(_) => {}
+            News::Screens(is) => {
+                writeln!(file, "screen {} of {}", is.shown, is.of).expect("room on the disk");
+                if goes_round {
+                    let next = FromView::Choose(is.shown % is.of + 1);
+                    let _ = view.says.try_send(Say::Tell(next));
+                }
+            }
+            News::Connected => {}
         }
     }
     // The thread of the network ends the program.
@@ -461,7 +474,7 @@ fn check(picture: &Picture, number: u32) -> usize {
     let moves = std::env::var("MADE_UP");
     let is = |name| moves.as_deref() == Ok(name);
     // A real screen.
-    if is("any") {
+    if is("any") || is("round") {
         return 0;
     }
     assert_eq!(
