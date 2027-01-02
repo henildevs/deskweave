@@ -262,15 +262,32 @@ pub fn the_line() {
     assert_eq!(place(), small);
     let back = || {
         sleep(Duration::from_secs(1));
-        mac(|window| window.deminiaturize(None));
-        // A question may be there by then that nobody has read.
-        at_last("it rests", || {
-            let rests = |d: &Desk| {
-                let app = d.app.upgrade().expect("a window");
-                app.global::<Do>().invoke_waits(false)
-            };
-            look(rests).then_some(())
+        // On GitHub's Intel machine with macOS 26 no program is told that it went to the Dock or came back, so the test leaves
+        // that step out there.
+        let is_told = (0..50).any(|_| {
+            sleep(Duration::from_millis(100));
+            mac(|window| {
+                let state = window.occlusionState();
+                !state.contains(objc2_app_kit::NSWindowOcclusionState::Visible)
+            })
         });
+        assert!(
+            is_told || cfg!(target_arch = "x86_64"),
+            "it is in the Dock, and macOS says it can be seen"
+        );
+        mac(|window| window.deminiaturize(None));
+        if is_told {
+            // A question may be there by then that nobody has read.
+            at_last("it rests", || {
+                let rests = |d: &Desk| {
+                    let app = d.app.upgrade().expect("a window");
+                    app.global::<Do>().invoke_waits(false)
+                };
+                look(rests).then_some(())
+            });
+        } else {
+            println!("LEFT OUT: here no program is told that it went to the Dock or came back");
+        }
         becomes("it is back", &is_away, false);
         stands("back from the Dock");
     };
