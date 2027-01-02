@@ -643,6 +643,17 @@ pub struct Came {
     pub at: Option<std::time::Instant>,
 }
 
+impl Came {
+    /// What came just before is told with it.
+    pub fn and(&mut self, old: &Came) {
+        self.files += old.files;
+        self.folders += old.folders;
+        if self.lies_in != old.lies_in {
+            self.lies_in = PathBuf::new();
+        }
+    }
+}
+
 /// The one folder in which all lies that came with a transfer.
 fn lies_in(t: &Value) -> Option<PathBuf> {
     // Of very many only the last ones are listed.

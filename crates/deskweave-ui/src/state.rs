@@ -1997,7 +1997,8 @@ mod tests {
         // The page of the sender has the button, too.
         let here = view(&free, &Open::Device("mac".into())).devices.remove(0);
         assert_eq!((&*here.line, here.press.act), (line, Act::None));
-        let take: [(&str, fn(&mut Known)); 4] = [
+        type Take = fn(&mut Known);
+        let take: [(&str, Take); 4] = [
             ("driven", |k| k.driven = "mac".into()),
             ("pointer", |k| k.pointer = "mac".into()),
             ("reason", |k| {
