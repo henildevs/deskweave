@@ -318,7 +318,7 @@ Rust code sets it once before the app is shown (`src/frame.rs`). Without that th
   When only the buttons of the page became others, they go on.
 - Closing from outside, as with Alt+F4 or the button of Windows 11 or a Mac, waits only where a question has just come.
 - The buttons of a page and of a question also wait half a second after the app has changed its size, has come to the front, or is to be seen again
-  after it was minimized or covered, by whatever button.
+  after it was minimized or covered. With Wayland the app does not hear that last one.
 - They stand there once for all pages, and the Tab key reaches them last. Over a question they stand once more, in the same place.
 - **Wayland lets no program end its own minimizing.** When the app is started again, it takes its window away and shows a new one of the same size, but
   only if nobody has looked at the app since our button was pressed.
