@@ -43,6 +43,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_man
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
 use super::crossing::{PUSH_GAP, desktop, in_top_corner, outer_edges, outward, position};
+use super::hyprland_lock;
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::virtual_input::{in_memory, plain, scroll};
@@ -164,6 +165,7 @@ enum Done {
     Given,
     /// A strip got the keyboard and had not asked.
     NotAsked,
+    Unlocked,
 }
 
 /// What the desktop has, and what it told.
@@ -234,6 +236,8 @@ struct Desk {
     focus: Option<u32>,
     /// A strip was put back under the pointer, which rests there. To enter it is no touch.
     is_put_back: bool,
+    /// The same after an unlock, until the new strip is shown.
+    is_unlocked: bool,
     /// The keyboard was taken for a push, and none came of it. A hand that pushes on without the key gets it for so long.
     rests: Option<Instant>,
     /// The last crossing brought no keyboard: another program has it for itself, such as an open menu.
@@ -456,6 +460,7 @@ impl Desk {
             taken: None,
             focus: None,
             is_put_back: false,
+            is_unlocked: false,
             rests: None,
             is_refused: false,
             back: None,
@@ -600,6 +605,32 @@ impl Desk {
         true
     }
 
+    /// Hyprland gives the keyboard to what lies under the pointer then, and if that is a strip, to nobody until the mouse
+    /// moves. When the strip goes, it looks again, and a new one takes nothing away.
+    fn unlocked(&mut self) {
+        self.is_put_back = self.inside.is_some();
+        self.is_unlocked = self.is_put_back;
+        for strip in std::mem::take(&mut self.strips) {
+            self.end(strip);
+        }
+        self.stale = true;
+    }
+
+    /// One pixel along the edge, and back. Hyprland 0.56 says only then that the pointer is on the new strip, and a push
+    /// straight outward does not move it.
+    fn nudge(&mut self, edge: Edge) {
+        let (x, y) = match edge {
+            Edge::Left | Edge::Right => (0.0, 1.0),
+            Edge::Top | Edge::Bottom => (1.0, 0.0),
+        };
+        if let Some(hand) = self.hand() {
+            for way in [1.0, -1.0] {
+                hand.motion(0, x * way, y * way);
+                hand.frame();
+            }
+        }
+    }
+
     /// KWin 5.27 gives the keyboard to a strip that is clicked, and to one that had it before a lock. Then no program gets
     /// what is typed. A desktop that gives it to each new strip keeps it so, as else this would never end.
     fn not_asked(&mut self) {
@@ -659,7 +690,10 @@ impl Desk {
             return;
         };
         strip.is_hidden = !is_shown;
-        let id = strip.id;
+        let (id, edge) = (strip.id, strip.place.edge);
+        if is_shown && std::mem::take(&mut self.is_unlocked) {
+            self.nudge(edge);
+        }
         if !is_shown && self.inside.as_ref().is_some_and(|i| i.strip == id) {
             self.over();
         }
@@ -870,6 +904,10 @@ impl Desk {
             nothing.destroy();
         }
         self.open = Some(Instant::now() + OPEN);
+        self.hand()
+    }
+
+    fn hand(&mut self) -> Option<&ZwlrVirtualPointerV1> {
         if self.hand.is_none() {
             let hands = self.hands.as_ref();
             self.hand = hands.map(|h| h.create_virtual_pointer(self.seat.as_ref(), &self.qh, ()));
@@ -1467,6 +1505,7 @@ on!(WlCallback, Done, |desk, _callback, _event, done| {
         Done::GiveBack => desk.is_home(),
         Done::Given => desk.answered(),
         Done::NotAsked => desk.not_asked(),
+        Done::Unlocked => desk.unlocked(),
     }
 });
 
@@ -1493,6 +1532,14 @@ impl Desk {
                 self.inhibits = Some(registry.bind(name, 1, qh, ()));
             }
             "zwlr_virtual_pointer_manager_v1" => self.hands = Some(registry.bind(name, 1, qh, ())),
+            hyprland_lock::NAME => {
+                let qh = qh.clone();
+                hyprland_lock::on_unlock(registry, name, move |conn| {
+                    conn.display().sync(&qh, Done::Unlocked);
+                    // Nobody else does before the next event.
+                    let _ = conn.flush();
+                });
+            }
             "wp_cursor_shape_manager_v1" => self.shapes = Some(registry.bind(name, 1, qh, ())),
             _ => {
                 self.screens.add(registry, name, interface, version, qh);
@@ -2018,6 +2065,34 @@ pub(super) mod tests {
         enter(desk);
         assert!(!desk.is_pushing);
         desk.strips[0].since -= OPEN;
+        enter(desk);
+        assert!(desk.is_pushing);
+    }
+
+    #[tokio::test]
+    async fn after_an_unlock_there_are_new_strips() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        desk.edges = vec![Edge::Right];
+        let before = desk.strips[0].id;
+        desk.unlocked();
+        desk.arrange();
+        assert!(desk.strips.len() == 1 && desk.strips[0].id != before);
+        let shown = desk.strips[0].surface.clone();
+        let output = desk.screens.outputs[0].output.clone();
+        desk.shown(&shown, &output, true);
+        // In 256ths of a pixel, one down and one up.
+        let moves = asked_of_the_hand(desk, &asked);
+        assert!(moves.ends_with(&[(0, 256), (0, 256_u32.wrapping_neg())]));
+        // No hand has touched it, so where a key is needed the keyboard stays with the program.
+        enter(desk);
+        assert!(!desk.is_pushing);
+        desk.moved(5.0, 0.0);
+        assert!(desk.is_pushing);
+        // The pointer was somewhere else, and comes later.
+        desk.left();
+        desk.unlocked();
+        desk.arrange();
         enter(desk);
         assert!(desk.is_pushing);
     }
