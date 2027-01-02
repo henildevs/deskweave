@@ -292,6 +292,14 @@ fn heard(app: &slint::Weak<App>, event: &WindowEvent) {
     {
         in_window(|desk| desk.rest());
     }
+    // While it is put away Slint gives up the picture that is due, and never asks for another one. On X11 some desktops keep
+    // the app where it is and ask for none either, such as GNOME.
+    #[cfg(target_os = "linux")]
+    if let WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. } = event
+        && let Some(app) = app.upgrade()
+    {
+        app.window().request_redraw();
+    }
     // Whoever looks at another window does not look at the text.
     match event {
         WindowEvent::Focused(false) => in_window(|desk| {

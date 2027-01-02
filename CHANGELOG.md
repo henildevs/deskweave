@@ -57,6 +57,7 @@
   follows. Sway, i3 and Hyprland keep only closing, because they do neither.
 - On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
   starts again, the app follows as soon as the portal is back.
+- On Linux with X11 the app is drawn again at once when it comes back from minimized. Before, it could show its old picture.
 - You can change the scale of a display while the app is open: on Linux with X11 and on Windows it keeps its size for the eye, also
   when it is minimized or as large as the screen.
 
