@@ -202,13 +202,10 @@ pub fn of_kde(app: &App, ours: &Shape) {
             // Slint would say it later, and the library would have asked KDE for room for a bar of its own.
             window.set_decorations(false);
         }
-        // The app gets that room, or it would be less high each time. At the start KDE has said no size yet: then the usual one.
+        // The app gets that room, or it would be less high each time.
         let inner = window.inner_size().to_logical::<f32>(window.scale_factor());
-        let is_new = (inner.width - WIDE).abs() < 1.0 && (inner.height - UNDER_A_BAR).abs() < 1.0;
-        let size = (!shape.framed && has_room).then(|| match is_new {
-            true => WindowSize::Logical(LogicalSize::new(WIDE, HIGH)),
-            false => WindowSize::Physical(PhysicalSize::new(whole.width, whole.height)),
-        });
+        let size = (!shape.framed && has_room)
+            .then(|| with_room((inner.width, inner.height), (whole.width, whole.height)));
         if size.is_some() && window.is_maximized() {
             // There only KDE gives a size, and it does when it is asked again.
             window.set_maximized(false);
@@ -221,6 +218,15 @@ pub fn of_kde(app: &App, ours: &Shape) {
         app.window().set_size(size);
     }
     change(app, shape);
+}
+
+/// At the start KDE has said no size yet: then the usual one. Else `whole`, which KDE or a person chose.
+#[cfg(target_os = "linux")]
+fn with_room(inner: (f32, f32), whole: (u32, u32)) -> WindowSize {
+    match (inner.0 - WIDE).abs() < 1.0 && (inner.1 - UNDER_A_BAR).abs() < 1.0 {
+        true => WindowSize::Logical(LogicalSize::new(WIDE, HIGH)),
+        false => WindowSize::Physical(PhysicalSize::new(whole.0, whole.1)),
+    }
 }
 
 /// In full screen there is no bar, but it comes back after that: the app must not ask KDE to leave it out.
@@ -275,6 +281,26 @@ mod tests {
             assert_eq!(on(desktop, |it| it == set), expected, "{desktop} {set}");
         }
     }
+
+    #[test]
+    fn without_a_bar_of_kde_only_a_new_app_gets_the_usual_size() {
+        // The library would put 4 around it, and 24 above that.
+        let usual = WindowSize::Logical(LogicalSize::new(WIDE, HIGH));
+        assert_eq!(with_room((1060.0, 636.0), (1068, 668)), usual);
+        // At 125 percent.
+        assert_eq!(with_room((1060.0, 636.0), (1335, 835)), usual);
+        // Pulled by a person, half a screen, all of it.
+        for (inner, whole) in [
+            ((892.0, 568.0), (900, 600)),
+            ((632.0, 688.0), (640, 720)),
+            ((1060.0, 688.0), (1068, 720)),
+            ((1272.0, 636.0), (1280, 668)),
+        ] {
+            let chosen = WindowSize::Physical(PhysicalSize::new(whole.0, whole.1));
+            assert_eq!(with_room(inner, whole), chosen, "{inner:?}");
+        }
+    }
+
     #[test]
     fn the_buttons_stand_where_gnome_wants_them() {
         // From the left: what it says, and where the ones for closing, minimizing and maximizing are.

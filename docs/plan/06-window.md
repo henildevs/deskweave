@@ -566,6 +566,9 @@ work at rest keep their limits.
 - Slint brought what opens addresses in a browser. The app opens none.
 - Functions with the same code are there only once (`crates/deskweave-ui/build.rs`): 79 KB of it.
 
+The second point counts on the others, too: on Windows the app has 5,265,408 bytes (limit 5,455,872 -> 5,286,400), on a Mac with Intel 5,227,408
+(5,529,600 -> 5,261,312).
+
 Both apps in turns on GNOME 46 with Wayland, in a container, 20 starts each, the middle of them:
 
 | | Before | Now |

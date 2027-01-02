@@ -65,8 +65,8 @@ elif [[ "$OS" == "Darwin" ]]; then
   MAX_ICON_OWN_KIB=5632
   MAX_ICON_RSS_KIB=24576
   MAX_ICON_CPU_MS=30
-  # 5505024 until the app had its own buttons to minimize and to maximize, which made it 21 KB larger.
-  MAX_WINDOW_BYTES=5529600
+  # 5529600 until Slint opened no addresses in a browser any more. Measured: 5227408.
+  MAX_WINDOW_BYTES=5261312
   MAX_WINDOW_OWN_KIB=17408
   if [[ "$ARCH" == "arm64" ]]; then
     # Limits of its own, about 10 % above what was measured: macOS gives memory in larger pieces here, needs more for
@@ -260,7 +260,7 @@ fi
 
 if [[ "$KIND" == "window" ]]; then
   # 9224192 until the app on Linux had its own connection to the session bus. With the one of zbus it is 641 KB larger.
-  # Measured: 5.52 MB on a Mac, 7.70 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
+  # Measured: 5.23 MB on a Mac, 7.70 MB on Linux. With what reads pictures for Slint it would be 0.9 MB more
   # (vendor/i-slint-backend-winit/README.md).
   # 8585216 until winit drew no frame of its own, Slint opened no addresses, and functions with the same code were there once.
   check "Window: file size" "$(wc -c < "$WINDOW_BIN" | tr -d '[:space:]')" "<=" "${MAX_WINDOW_BYTES:-7745536}" bytes
