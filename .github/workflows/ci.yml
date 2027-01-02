@@ -553,7 +553,7 @@ jobs:
   macos-arm-tests:
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: 35 # 24 were needed, 6 of them for the app
+    timeout-minutes: 35 # 27 were needed, 6 of them for the app and 2 for the view
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rust
@@ -586,6 +586,11 @@ jobs:
             return "nothing answered: " & why
           end try
           E
+      # The view of another screen, as in `mac-media`. These machines have a smaller screen, and only here the Dock can be asked.
+      - run: cargo test -p deskweave-media --locked --test session -- --nocapture
+        timeout-minutes: 8
+        env:
+          DESKWEAVE_TEST_SCREEN: macos
       # On the Intel machines the chooser never appears, and the display never goes dark.
       - run: cargo test -p deskweave-media --lib --locked capture::macos -- --nocapture --test-threads=1
         env:
