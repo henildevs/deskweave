@@ -956,6 +956,16 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         }
         "map-arrived" => {
             known.devices[0].came = w::arrived(3, 0, true);
+            known.devices[0].landed = Some(Landed {
+                line: w::landed(3, 0, "Downloads"),
+                press: Press {
+                    text: w::SHOW.into(),
+                    act: Act::Reveal,
+                    of: "Invoice March.pdf".into(),
+                    ..Press::default()
+                },
+                ..Landed::default()
+            });
             Open::Map
         }
         "problem" => {

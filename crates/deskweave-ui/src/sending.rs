@@ -318,11 +318,13 @@ mod tests {
             let view = view(&ask(Desk::known), &Open::Map);
             let mut all = view.devices.iter().chain(&view.shelf);
             let it = all.find(|d| d.id == "b").expect("shown");
-            (it.sign == "send", it.line.to_string())
+            let here = view.devices[0].line.replace(['\u{2068}', '\u{2069}'], "");
+            assert!(it.sign == "send" || it.line == w::CONNECTED);
+            (it.sign == "send", here)
         };
         let says = |text: &str| (false, text.to_owned());
         let old = file(1, "done", 9, false);
-        assert_eq!(hear(&[&old]), says(w::CONNECTED), "not new");
+        assert_eq!(hear(&[&old]), says(""), "not new");
         assert!(hear(&[&file(2, "running", 3, false), &old]).0);
         let three = file(2, "done", 3, false);
         assert_eq!(hear(&[&three, &old]), says("3 files arrived"));
@@ -333,13 +335,81 @@ mod tests {
         after(6);
         assert_eq!(hear(&[&five, &four, &three]), says("5 files arrived"));
         after(5);
-        assert_eq!(hear(&[&five, &four, &three]), says(w::CONNECTED));
-        assert_eq!(hear(&[&file(6, "done", 1, true)]), says("1 folder arrived"));
-        assert_eq!(hear(&[&file(7, "done", 1, false)]), says("2 arrived"));
+        assert_eq!(hear(&[&five, &four, &three]), says(""));
+        assert_eq!(hear(&[&file(6, "done", 1, true)]), says("1 folder in x"));
+        assert_eq!(hear(&[&file(7, "done", 1, false)]), says("2 in x"));
         // One that failed is no success.
         after(11);
-        assert_eq!(hear(&[&file(8, "failed", 2, false)]), says(w::CONNECTED));
+        assert_eq!(hear(&[&file(8, "failed", 2, false)]), says(""));
         assert_eq!(w::arrived(2, 2, true), "2 folders arrived");
+    }
+
+    /// The folder is the one of the files, not that of the settings.
+    #[test]
+    fn what_has_come_is_said_on_this_computer() {
+        let mut desk = beside();
+        let mut other = desk.first().clone();
+        other["id"] = json!("c");
+        desk.add(other);
+        desk.open = Open::Map;
+        let file = |id: u64, from: &str, paths: &[&str]| {
+            let all: Vec<_> = (paths.iter())
+                .map(|path| json!({ "path": path, "isFolder": false }))
+                .collect();
+            json!({ "id": id, "direction": "in", "device": from, "kind": "file", "state": "done",
+                "files": all.len(), "filesDone": all.len(), "name": "a", "received": all })
+        };
+        let hear = |desk: &mut Desk, all: &[&Value]| {
+            desk.hears("files", json!({ "transfers": all }));
+            let view = view(&desk.known(), &Open::Map);
+            let line = |id: &str| {
+                let mut all = view.devices.iter().chain(&view.shelf);
+                let it = all.find(|d| d.id == id).expect("shown");
+                it.line.replace(['\u{2068}', '\u{2069}'], "")
+            };
+            let here = &view.devices[0];
+            let show = (&*here.press.text, here.press.of.to_string());
+            assert_eq!(show.0 == w::SHOW, here.there && here.news && !here.pointer);
+            (line(""), show.1, line("b"), line("c"))
+        };
+        hear(&mut desk, &[]);
+        let is = |here: &str, path: &str, b: &str, c: &str| {
+            (here.to_owned(), path.to_owned(), b.to_owned(), c.to_owned())
+        };
+        let quiet = w::CONNECTED;
+        let one = file(1, "b", &["/x/In/1", "/x/In/2"]);
+        let said = hear(&mut desk, &[&one]);
+        assert_eq!(said, is("2 files in In", "/x/In/1", quiet, quiet));
+        // Two senders: the newest here, the other one below itself.
+        let two = file(2, "c", &["/x/In/3"]);
+        let said = hear(&mut desk, &[&two, &one]);
+        assert_eq!(
+            said,
+            is("1 file in In", "/x/In/3", "2 files arrived", quiet)
+        );
+        // More from the same, and not all lie in one folder.
+        let three = file(3, "c", &["/x/Out/4"]);
+        let said = hear(&mut desk, &[&three, &two, &one]);
+        let all = "2 files arrived";
+        assert_eq!(said, is(all, "/x/Out/4", all, quiet));
+        desk.came.clear();
+        let apart = file(4, "b", &["/x/In/5", "/x/Out/6"]);
+        let said = hear(&mut desk, &[&apart, &three, &two, &one]);
+        assert_eq!(said, is(all, "/x/In/5", quiet, quiet));
+        // Only folders have the sign of one.
+        for (id, folders, line, sign) in [
+            (5, [true, false], "2 in In", "files"),
+            (6, [true, true], "2 folders in In", "folder"),
+        ] {
+            desk.came.clear();
+            let mut lot = file(id, "b", &["/x/In/7", "/x/In/8"]);
+            for (at, is_folder) in folders.into_iter().enumerate() {
+                lot["received"][at]["isFolder"] = json!(is_folder);
+            }
+            assert_eq!(hear(&mut desk, &[&lot]).0, line);
+            let here = view(&desk.known(), &Open::Map).devices.remove(0);
+            assert_eq!(here.sign, sign, "{line}");
+        }
     }
 
     /// From the button to its end, with what is in it.
@@ -407,7 +477,10 @@ mod tests {
         assert!(desk.bar.is_none(), "its page says it");
         let part = page(&desk);
         let why = &part.arrived[0].text;
-        assert!(why.starts_with("Photos/2026/secret cannot"), "{why}");
+        assert!(
+            why.starts_with("Photos/2026/secret could not be read"),
+            "{why}"
+        );
         assert_eq!(part.said.stop.act, Act::Rest);
         assert_eq!((&*part.files[0].name, &*part.files[0].size), ("Photos", ""));
         desk.tried.clear();
@@ -470,12 +543,12 @@ mod tests {
             (
                 "cannot_read",
                 "'b c.txt': No such file",
-                "b c.txt cannot be read. Is it ",
+                "b c.txt could not be read. Is it ",
             ),
             (
                 "cannot_read",
                 "'Asha's photos/secret': Permission denied",
-                "Asha's photos/secret cannot be read. Is it ",
+                "Asha's photos/secret could not be read. Is it ",
             ),
             (
                 "is_folder",
@@ -485,7 +558,7 @@ mod tests {
             (
                 "cannot_read",
                 "'a.txt': Le chemin d'accès est introuvable.",
-                "a.txt cannot be read. Is it ",
+                "a.txt could not be read. Is it ",
             ),
             (
                 "cannot_read",

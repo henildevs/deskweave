@@ -320,6 +320,15 @@ pub fn arrived(files: u64, folders: u64, is_there: bool) -> String {
     );
     format!("{files}{what} {end}")
 }
+/// The same on the computer where they are now. `folder`: the name of the one where all of them lie.
+pub fn landed(files: u64, folders: u64, folder: &str) -> String {
+    let line = format!("{files}{} in {}", what(files, folders), apart(folder));
+    // The map has room for 20 letters. Nobody sees the two signs around the name.
+    match folder.is_empty() || line.chars().count() > 22 {
+        true => arrived(files, folders, true),
+        false => line,
+    }
+}
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
     let more = files.max(1) - 1;
@@ -346,10 +355,11 @@ pub fn they_lie_in(folder: &str) -> String {
 }
 /// `files`: so many are not there yet, and so many of these are folders. `None`: nobody knows that.
 pub fn left(files: Option<(u64, u64)>, seconds: u64) -> String {
+    // To the nearest one. Rounded up, 61 would be "2 min", and a guess that moves a little would jump between that and "59 sec".
     let time = match seconds {
-        0..120 => format!("{} sec", seconds.max(1)),
-        120..7200 => format!("{} min", seconds.div_ceil(60)),
-        _ => format!("{} h", seconds.div_ceil(3600)),
+        0..60 => format!("{} sec", seconds.max(1)),
+        60..7200 => format!("{} min", (seconds / 30).div_ceil(2)),
+        _ => format!("{} h", (seconds / 1800).div_ceil(2)),
     };
     let all = files.map(|(files, folders)| (files, what(files, folders)));
     let all = all.filter(|(_, what)| !what.is_empty());
@@ -361,7 +371,7 @@ pub fn left(files: Option<(u64, u64)>, seconds: u64) -> String {
     line.unwrap_or_else(|| format!("{time} left"))
 }
 pub fn cannot_read(name: &str) -> String {
-    format!("{} cannot be read", file(name))
+    format!("{} could not be read", file(name))
 }
 /// `arrived`: the other device has said so. `skipped`: what is in a folder, but cannot be sent. At least one.
 pub fn sent_to(it: &str, arrived: bool, skipped: u64) -> String {
@@ -1494,14 +1504,23 @@ mod tests {
     #[test]
     fn how_much_is_on_its_way_has_room_on_the_map() {
         for (files, seconds, line) in [
-            (None, 5000, "84 min left"),
-            (None, 8000, "3 h left"),
+            (None, 59, "59 sec left"),
+            (None, 60, "1 min left"),
+            (None, 61, "1 min left"),
+            (None, 89, "1 min left"),
+            (None, 90, "2 min left"),
+            (Some((3, 0)), 100, "3 files, 2 min left"),
+            (None, 5000, "83 min left"),
+            (None, 7199, "120 min left"),
+            (None, 7200, "2 h left"),
+            (None, 8000, "2 h left"),
+            (None, 9000, "3 h left"),
             (Some((1, 0)), 0, "1 file, 1 sec left"),
             (Some((3, 0)), 120, "3 files, 2 min left"),
             (Some((1, 1)), 9, "1 folder, 9 sec left"),
             (Some((1, 1)), 45, "1 folder, 45 sec"),
             (Some((12, 0)), 700, "12 files, 12 min"),
-            (Some((12, 12)), 8000, "12 folders, 3 h left"),
+            (Some((12, 12)), 8000, "12 folders, 2 h left"),
             (Some((999, 0)), 45, "999 files, 45 sec"),
             (Some((100_000, 0)), 45, "100000 files, 45 sec"),
             (Some((100_000, 100_000)), 45, "45 sec left"),
@@ -1510,6 +1529,26 @@ mod tests {
             assert_eq!(left(files, seconds), line);
             assert!(line.len() <= 20, "{line}");
         }
+    }
+
+    #[test]
+    fn what_has_come_says_where_it_lies_if_there_is_room() {
+        for (files, folders, folder, line) in [
+            (3, 0, "Downloads", "3 files in Downloads"),
+            (1, 1, "Inbox", "1 folder in Inbox"),
+            (4, 1, "Downloads", "4 in Downloads"),
+            (12, 0, "Downloads", "12 files arrived"),
+            (1, 1, "Downloads", "1 folder arrived"),
+            (3, 0, "", "3 files arrived"),
+            // Nobody would see such a name.
+            (3, 0, "\u{202e}", "3 files arrived"),
+        ] {
+            let said = landed(files, folders, folder);
+            assert_eq!(said.replace(['\u{2068}', '\u{2069}'], ""), line);
+        }
+        // A name from right to left turns only itself.
+        let said = landed(3, 0, "הורדות");
+        assert_eq!(said, "3 files in \u{2068}הורדות\u{2069}");
     }
 
     /// It gets mixed up with Windows.

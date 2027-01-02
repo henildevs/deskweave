@@ -5,7 +5,7 @@
 use deskweave_core::clock::Clock;
 use deskweave_ui::{state::*, walk::Way, words as w};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The words of `offers` in the order of the window, and the features that each stands for.
 const WORDS: [(&str, &[&str]); 9] = [
@@ -638,7 +638,29 @@ pub struct Came {
     pub path: String,
     pub files: u64,
     pub folders: u64,
+    /// Where all of them lie. Empty: in more than one, or nobody knows.
+    pub lies_in: PathBuf,
     pub at: Option<std::time::Instant>,
+}
+
+impl Came {
+    /// What came just before is told with it.
+    pub fn and(&mut self, old: &Came) {
+        self.files += old.files;
+        self.folders += old.folders;
+        if self.lies_in != old.lies_in {
+            self.lies_in = PathBuf::new();
+        }
+    }
+}
+
+/// The one folder in which all lies that came with a transfer.
+fn lies_in(t: &Value) -> Option<PathBuf> {
+    // Of very many only the last ones are listed.
+    let is_all = list(&t["received"]).count() as u64 == t["filesDone"].as_u64()?;
+    let mut folders = list(&t["received"]).map(|file| Path::new(file["path"].as_str()?).parent());
+    let first = folders.next().filter(|_| is_all)??;
+    folders.all(|it| it == Some(first)).then(|| first.into())
 }
 
 /// The files that came and are all here, the newest first.
@@ -652,6 +674,7 @@ pub fn came(all: &Value) -> Vec<Came> {
         folders: list(&t["received"])
             .filter(|file| file["isFolder"] == true)
             .count() as u64,
+        lies_in: lies_in(t).unwrap_or_default(),
         at: None,
     };
     let all = list(&all["files"]["transfers"]);
@@ -845,6 +868,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             },
             arrived: Vec::new(),
             came: String::new(),
+            landed: None,
             id,
         }
     });
