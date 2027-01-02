@@ -1036,9 +1036,10 @@ impl Desk {
 
     /// It has the keyboard, so it is on the screen.
     fn is_back(&mut self) {
-        // Else the desktop may have put it away, and only the keyboard says that it is there again.
-        let is_told = self.app.upgrade().is_none_or(|app| knows_minimized(&app));
-        if std::mem::take(&mut self.minimized) || !is_told {
+        // Else the desktop may have put it away, and only the keyboard says that it is there again. On some it follows the
+        // pointer, so nothing but a question waits then.
+        let may_be = |app: App| !app.get_question().is_empty() && !knows_minimized(&app);
+        if std::mem::take(&mut self.minimized) || self.app.upgrade().is_some_and(may_be) {
             self.rest();
         }
     }
