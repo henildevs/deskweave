@@ -110,6 +110,7 @@
 
 **Seeing the screen of another computer** (not in the finished programs yet, only in a build with `--features screen`)
 
+- While a computer is asked whether you may see its screen, the map shows an eye and "Waits for an answer" on it.
 - In full screen the picture fills the screen, also when the other computer has fewer dots, as with a Mac with a fine screen that
   looks at one with 1920 x 1080. Before, it stood in the middle and was half as wide. In a view that you make larger it grows with it.
 - Looking at another computer from a Mac takes far less of the processor, most of all while only the mouse moves.

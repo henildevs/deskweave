@@ -40,6 +40,8 @@ pub const NO_PLACE: &str = "No place yet";
 pub const ALL_IS_OFF: &str = "Nothing is on";
 /// All that is on here is still off on the other side.
 pub const WAITS_THERE: &str = "Waits for its yes";
+/// Below a computer that was asked whether its screen may be seen.
+pub const WAITS_FOR_ANSWER: &str = "Waits for an answer";
 /// Below this computer: who controls it. If the name is long, only its end is cut.
 pub fn used_by(it: &str) -> String {
     format!("Used by {}", apart(it))
