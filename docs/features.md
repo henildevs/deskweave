@@ -196,7 +196,8 @@ arrow to the right (the pointer is on another computer), an arrow to the left (a
 one), or a box on a line (something is on its way). Two bars without a W: turned off for now. The menu
 says the same in words. There you can bring the pointer back, stop what is being sent or received, turn
 everything off for now and on again, open the app, and quit. After you quit, no device can reach
-this computer until Weave starts again.
+this computer until Weave starts again. The menu does both at once, also while files are on their way: they stop, and have to be sent again. In the
+settings of the app "Turn off for now" and "Quit" say so while there are such files, or files that wait. If you only close the app, they go on.
 
 Nobody can bring a question onto your screen from outside. In the app, "+" can become "Connect <name>" while a computer
 near you is looking for another one, and nothing happens until you press it. Two computers connect with the number that

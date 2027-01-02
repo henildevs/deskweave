@@ -91,6 +91,8 @@ pub struct Known {
     pub ended: Option<(String, Problem)>,
     /// Somebody wants to close the app, and nothing else says that this screen is seen.
     pub leaves: bool,
+    /// Files come or go, or wait. To quit or to turn all off stops them.
+    pub files_move: bool,
     /// What this window can still take back.
     pub undo: Option<Undo>,
     /// A computer that had looked at this screen ended the pair. It stays until somebody has read it.
@@ -1399,15 +1401,19 @@ fn settings(known: &Known) -> Part {
         known.arrivals,
         Act::Arrivals,
     ));
+    let [off, quits] = match known.files_move {
+        true => [w::OFF_STOPS_NOW, w::QUIT_STOPS_NOW],
+        false => [w::UNTIL_ON_AGAIN, w::QUIT_STOPS],
+    };
     if !known.paused {
         lines.push(Line {
             press: press(w::TURN_OFF, Act::Pause),
-            ..line(w::OFF_FOR_NOW, w::UNTIL_ON_AGAIN, LineKind::Button)
+            ..line(w::OFF_FOR_NOW, off, LineKind::Button)
         });
     }
     lines.push(Line {
         press: press(w::QUIT, Act::Quit),
-        ..line(w::QUIT_ALL, w::QUIT_STOPS, LineKind::Button)
+        ..line(w::QUIT_ALL, quits, LineKind::Button)
     });
     let presses = vec![main(w::DONE, Act::Map), press(help(known), Act::Keys)];
     // Who is in control stands below, in the frame.

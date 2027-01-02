@@ -613,6 +613,10 @@ pub fn transfer_of<'a>(all: &'a Value, number: &Value) -> Option<&'a Value> {
 pub fn is_moving(all: &Value) -> bool {
     list(&all["files"]["transfers"]).any(moves)
 }
+/// The same without links and texts.
+pub fn files_move(all: &Value) -> bool {
+    list(&all["files"]["transfers"]).any(|t| t["kind"] == "file" && moves(t))
+}
 pub fn moves(transfer: &Value) -> bool {
     transfer["state"] == "running" || transfer["state"] == "waiting"
 }
