@@ -144,6 +144,7 @@
 - What you drag quickly from an edge that leads to another computer is taken where you pressed the button, also when Weave hears of it late because this computer is busy.
 - When this computer is busy, a quick double click at such an edge now hardly ever leaves a list open that it should have closed again.
 - On Hyprland, clicks and the wheel at an edge that leads to another computer reach the program there. It gets a click when you let go, and what you drag from there comes in one jump.
+- On Hyprland you can type at once after unlocking, also when the mouse rests at the edge.
 
 **On GNOME**
 

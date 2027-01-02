@@ -13,6 +13,8 @@ mod edge_portal;
 mod edge_strips;
 #[cfg(any(target_os = "macos", windows, test))]
 mod hold_core;
+#[cfg(target_os = "linux")]
+mod hyprland_lock;
 pub mod keys;
 pub mod lane;
 #[cfg(target_os = "linux")]

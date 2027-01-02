@@ -16,7 +16,7 @@ use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry,
     wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     ext_session_lock_surface_v1,
@@ -1545,6 +1545,99 @@ fn sway_a_lock_screen_takes_all_of_it_back() {
         desk.sent();
         desk.works_here();
         std::thread::sleep(Duration::from_millis(600));
+    }
+}
+
+/// Another program, which locks the screen and has its picture there. It ends when this is dropped, without unlocking.
+struct Locker {
+    queue: EventQueue<Program>,
+    program: Program,
+    lock: ExtSessionLockV1,
+}
+
+impl Locker {
+    fn new(desk: &Desk) -> Self {
+        let stream = UnixStream::connect(&desk.sway.socket).expect("sway");
+        let conn = Connection::from_socket(stream).expect("sway");
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        conn.display().get_registry(&qh, ());
+        let mut program = Program::default();
+        queue.roundtrip(&mut program).expect("what there is");
+        let lock = program.locks.as_ref().expect("session lock").lock(&qh, ());
+        let compositor = program.compositor.as_ref().expect("wl_compositor");
+        let surface = compositor.create_surface(&qh, ());
+        let output = program.output.as_ref().expect("wl_output");
+        lock.get_lock_surface(&surface, output, &qh, surface.clone());
+        let mut new = Self {
+            queue,
+            program,
+            lock,
+        };
+        new.hears("locked");
+        new
+    }
+
+    fn hears(&mut self, line: &str) {
+        wait_until(line, || {
+            self.queue.roundtrip(&mut self.program).expect("sway");
+            let log = self.program.log.lock().expect("log");
+            log.iter().any(|l| l == line)
+        });
+    }
+
+    fn unlock(mut self) {
+        self.lock.unlock_and_destroy();
+        self.queue.roundtrip(&mut self.program).expect("sway");
+    }
+}
+
+/// The pointer lies on the strip, and nobody moves it. The edge works at once, too.
+#[test]
+fn sway_after_a_lock_what_is_typed_arrives() {
+    let Some(_guard) = alone("sway_after_a_lock") else {
+        return;
+    };
+    let mut desk = Desk::new(ONE);
+    desk.place("right");
+    let rest = || std::thread::sleep(Duration::from_millis(800));
+    for (is_away, clicks) in [(false, false), (true, false), (false, true), (true, false)] {
+        if is_away {
+            desk.cross(200);
+        } else {
+            desk.move_to(1279, 200);
+            rest();
+        }
+        // On Hyprland 0.56 an edge that was clicked leads on only once the mouse has moved away, also without a lock.
+        if clicks && !version().contains("Hyprland 0.56") {
+            // Then the edge lets the pointer through for half a second, and the unlock comes before that is over.
+            desk.click(true);
+            desk.click(false);
+        }
+        let mut locker = Locker::new(&desk);
+        common::until_some("the lock screen has the keyboard", || {
+            desk.type_key(D, true);
+            desk.type_key(D, false);
+            locker.queue.roundtrip(&mut locker.program).expect("sway");
+            let log = locker.program.log.lock().expect("log");
+            log.iter().any(|l| l == "key 32 Released").then_some(())
+        });
+        if is_away {
+            // The other computer is told, so nothing stays pressed there.
+            desk.is_home();
+        }
+        desk.log.lock().expect("log").clear();
+        locker.unlock();
+        common::until_some("what is typed arrives", || {
+            desk.type_key(D, true);
+            desk.type_key(D, false);
+            let log = desk.log.lock().expect("log");
+            log.iter().any(|l| l == "key 32 Released").then_some(())
+        });
+        let (route, _) = desk.cross_from_here();
+        desk.come_home(route, 0.5);
+        desk.works_here();
+        rest();
     }
 }
 
