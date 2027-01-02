@@ -463,7 +463,10 @@ mod tests {
         assert!(desk.bar.is_none(), "its page says it");
         let part = page(&desk);
         let why = &part.arrived[0].text;
-        assert!(why.starts_with("Photos/2026/secret cannot"), "{why}");
+        assert!(
+            why.starts_with("Photos/2026/secret could not be read"),
+            "{why}"
+        );
         assert_eq!(part.said.stop.act, Act::Rest);
         assert_eq!((&*part.files[0].name, &*part.files[0].size), ("Photos", ""));
         desk.tried.clear();
@@ -526,12 +529,12 @@ mod tests {
             (
                 "cannot_read",
                 "'b c.txt': No such file",
-                "b c.txt cannot be read. Is it ",
+                "b c.txt could not be read. Is it ",
             ),
             (
                 "cannot_read",
                 "'Asha's photos/secret': Permission denied",
-                "Asha's photos/secret cannot be read. Is it ",
+                "Asha's photos/secret could not be read. Is it ",
             ),
             (
                 "is_folder",
@@ -541,7 +544,7 @@ mod tests {
             (
                 "cannot_read",
                 "'a.txt': Le chemin d'accès est introuvable.",
-                "a.txt cannot be read. Is it ",
+                "a.txt could not be read. Is it ",
             ),
             (
                 "cannot_read",
