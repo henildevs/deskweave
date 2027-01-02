@@ -675,6 +675,11 @@ mod tests {
         assert_eq!(still(&desk, "in", Kind::Laptop, [1, 3], json!([])), None);
         let phone = still(&desk, "in", Kind::Phone, [1, 3], json!([]));
         assert_eq!(phone, Some((2, 0)));
+        // Another device is a phone, and this one is not.
+        let mut devices = desk.known().devices;
+        devices[1].kind = Kind::Phone;
+        let job = job(7, "in", "b", "running", [1, 3]);
+        assert_eq!((&*devices[1].id, desk.still(&job, &devices)), ("c", None));
         // Of its own the app knows each.
         ours(&mut desk, 7, "b", &["Holiday", "b", "c"]);
         desk.sent[0].files[0].1 = None;
