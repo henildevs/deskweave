@@ -313,15 +313,16 @@ pub fn start<'a>(
 }
 
 /// The same message as of [`Builder::build`], with less program: only what packs the body is there for each type of body.
+/// A message is always in the order of this computer.
 pub fn build(
     message: zbus::Result<Builder<'_>>,
     body: &(impl Serialize + DynamicType),
 ) -> zbus::Result<Message> {
-    let (message, mut bytes) = (message?, Vec::new());
+    let (message, mut bytes) = (message?.endian(NATIVE_ENDIAN), Vec::new());
     let order = Order::new_dbus(NATIVE_ENDIAN, 0);
     // SAFETY: The handles go into the same message as the bytes.
     let written = unsafe { to_writer(&mut Cursor::new(&mut bytes), order, body) }?;
-    // SAFETY: These are the bytes of a body with this signature, and its handles.
+    // SAFETY: These are the bytes of a body with this signature, in the order of the message, and its handles.
     unsafe { message.build_raw_body(&bytes, body.signature(), written.into_fds()) }
 }
 
@@ -424,6 +425,18 @@ pub(crate) mod tests {
         // One with a handle has it, too.
         let file = std::fs::File::open("/dev/null").expect("open");
         is_as_the_builder_says(&(1_u32, zbus::zvariant::Fd::from(&file)));
+    }
+
+    #[test]
+    fn a_message_is_always_in_the_order_of_this_computer() {
+        for order in [zbus::zvariant::LE, zbus::zvariant::BE] {
+            let ask = start("org.a.B", "/a/b", "org.a.C", "Do").expect("a call");
+            let ask = ask.endian(order).build(&()).expect("a call");
+            let answer = build(Message::method_return(&ask.header()), &(7_u32, "x"));
+            let body = answer.expect("an answer").body();
+            let (number, text) = body.deserialize::<(u32, &str)>().expect("readable");
+            assert_eq!((number, text), (7, "x"), "{order:?}");
+        }
     }
 
     /// What an address may say of a bus that says `OK 12ab`, and whether it is that one.
