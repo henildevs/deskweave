@@ -983,6 +983,12 @@ impl WinitWindowAdapter {
         Ok(attrs)
     }
 
+    /// Weave: tells Slint in its own units how large the picture is.
+    fn tell_size(&self) -> Result<(), PlatformError> {
+        let size = self.size.get().to_logical(self.window().scale_factor());
+        self.window().dispatch_event_with_result(WindowEvent::Resized { size }).map(|_| ())
+    }
+
     /// Draw the items of the specified `component` in the given window.
     pub fn draw(&self) -> Result<(), PlatformError> {
         if matches!(self.shown.get(), WindowVisibility::Hidden) {
@@ -997,6 +1003,12 @@ impl WinitWindowAdapter {
             return Ok(());
         }
 
+        // Weave: while it is put away nobody sees it. Windows asks for the picture when it is back.
+        #[cfg(target_os = "windows")]
+        if self.winit_window().is_some_and(|it| it.is_minimized() == Some(true)) {
+            return Ok(());
+        }
+
         #[cfg(target_os = "windows")]
         self.mark_windows_update_region_dirty();
 
@@ -1008,6 +1020,17 @@ impl WinitWindowAdapter {
             // event and a resize event, so all is good.
             if self.pending_resize_event_after_show.take() {
                 self.resize_event(winit_window.surface_size())?;
+            }
+        }
+
+        // Weave: the renderer needs room for all that Slint draws.
+        if let Some(item) = WindowInner::from_pub(self.window()).window_item() {
+            let (item, room) = (item.as_pin_ref(), self.size.get());
+            let is_more = |units: LogicalLength, room: u32| {
+                (units.get() as f32 * self.window().scale_factor()) as u32 > room
+            };
+            if is_more(item.width(), room.width) || is_more(item.height(), room.height) {
+                self.tell_size()?;
             }
         }
 
@@ -1512,6 +1535,12 @@ impl WinitWindowAdapter {
                 let size =
                     if cfg!(target_os = "macos") { winit_window.surface_size() } else { *size };
 
+                // Weave: put away, an app without a frame of Windows has 160 x 28 there. That is not its size, and with
+                // another scale it would come back as small.
+                #[cfg(target_os = "windows")]
+                let size =
+                    if winit_window.is_minimized() == Some(true) { Default::default() } else { size };
+
                 let resized = self.resize_event(size);
 
                 // Entering fullscreen, maximizing or minimizing the window will
@@ -1787,6 +1816,8 @@ impl WinitWindowAdapter {
             }
             WinitWindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer } => {
                 if std::env::var("SLINT_SCALE_FACTOR").is_err() {
+                    #[cfg(target_os = "windows")]
+                    let logical = self.size.get().to_logical(self.window().scale_factor());
                     self.window().dispatch_event_with_result(
                         corelib::platform::WindowEvent::ScaleFactorChanged {
                             scale_factor: *scale_factor as f32,
@@ -1795,7 +1826,17 @@ impl WinitWindowAdapter {
                     if let Some(physical) = self.physical_size_before_scale_factor.take() {
                         inner_size_writer.clone().request_inner_size(physical).ok();
                     }
-                    // TODO: otherwise send a resize event or try to keep the logical size the same.
+                    // Weave: while an app comes back, winit still takes the size that it has when it is put away.
+                    #[cfg(target_os = "windows")]
+                    if !winit_window.is_maximized() && winit_window.fullscreen().is_none() {
+                        // Rounded, or it gets smaller with each change.
+                        let size = winit::dpi::LogicalSize::new(logical.width, logical.height)
+                            .to_physical(*scale_factor);
+                        inner_size_writer.clone().request_inner_size(size).ok();
+                    }
+                    // Weave: winit tells no size if it stays the same in pixels, as of an app that is as large as the
+                    // screen. Slint has its own units, and there it is another one now.
+                    self.tell_size()?;
                 }
             }
             WinitWindowEvent::ThemeChanged(theme) => {

@@ -18,15 +18,16 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    mouse_event,
+    EnableWindow, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, mouse_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetClientRect, GetShellWindow, GetWindowRect, GetWindowTextW,
-    HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDOK, IsIconic, IsZoomed, MINMAXINFO, PostMessageW,
-    SPI_GETWORKAREA, SPIF_UPDATEINIFILE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos,
-    SetDlgItemTextW, SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
-    WM_GETMINMAXINFO, WM_NCHITTEST, WindowFromPoint,
+    FindWindowExW, FindWindowW, GetClientRect, GetForegroundWindow, GetShellWindow, GetWindowRect,
+    GetWindowTextW, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDOK, IsIconic, IsZoomed, MINMAXINFO,
+    PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SPI_GETWORKAREA, SPIF_UPDATEINIFILE,
+    SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos,
+    SetDlgItemTextW, SetForegroundWindow, ShowWindowAsync, SystemParametersInfoW, WM_CLOSE,
+    WM_COMMAND, WM_GETMINMAXINFO, WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
 };
 use windows::core::{HSTRING, w as wide};
 
@@ -257,6 +258,29 @@ fn the_buttons_of_the_app() {
             !d.app.upgrade().expect("a window").window().is_minimized()
         });
     }
+    // The taskbar brings it back, too. A question may be there by then that nobody has read.
+    point(minimize, 15.0);
+    click();
+    becomes("put away", &is_away, true);
+    // SAFETY: The window lives, and it is only asked to come.
+    let _ = unsafe { ShowWindowAsync(HWND(handle() as _), SW_RESTORE) };
+    at_last("it rests", || {
+        let rests = |d: &Desk| {
+            let app = d.app.upgrade().expect("a window");
+            app.global::<deskweave_ui::Do>().invoke_waits(false)
+        };
+        look(rests).then_some(())
+    });
+    becomes("it is back", &is_away, false);
+    at_last("it is in front, as after a click on the taskbar", || {
+        // SAFETY: It is only asked to come.
+        let _ = unsafe { SetForegroundWindow(HWND(handle() as _)) };
+        let has_it = |d: &Desk| {
+            let app = d.app.upgrade().expect("a window");
+            app.window().with_winit_window(Window::has_focus)
+        };
+        (look(has_it) == Some(true)).then_some(())
+    });
     // Let go somewhere else.
     point(close, 15.0);
     finger(MOUSEEVENTF_LEFTDOWN);
@@ -582,6 +606,188 @@ fn placed() {
     });
 }
 
+/// The scale changes while the app is as large as the screen, and while it is put away. Then winit tells no size, or one
+/// of the small thing that Windows keeps of it.
+#[test]
+#[ignore = "started by a_window_on_windows"]
+fn scaled() {
+    // SAFETY: Nothing has asked Windows for a size yet.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    set_screen(1920, 1080, 0);
+    window_that(|| {
+        until("the daemon runs", runs);
+        let window = HWND(handle() as _);
+        let does = |what: u32| {
+            // SAFETY: The window lives, and the message has only a number.
+            unsafe {
+                PostMessageW(
+                    Some(window),
+                    WM_SYSCOMMAND,
+                    WPARAM(what as usize),
+                    LPARAM(0),
+                )
+            }
+            .expect("asked");
+        };
+        // As the taskbar does it, and as a second start of the app does.
+        let home = std::env::current_exe().expect("a path");
+        let home = home.parent().expect("a folder");
+        let starts = || ends_well(self::window(home, "by_hand::second"), "a second start");
+        let ways: [(&str, &dyn Fn()); 2] = [("back", &|| does(SC_RESTORE)), ("started", &starts)];
+
+        // SAFETY: The window lives.
+        let is_away = || unsafe { IsIconic(window) }.as_bool().then_some(());
+        let put_away = || {
+            does(SC_MINIMIZE);
+            at_last("put away", is_away);
+        };
+
+        let rested = || {
+            look(|d| {
+                d.app
+                    .upgrade()
+                    .expect("a window")
+                    .global::<Do>()
+                    .get_moved()
+            })
+        };
+        let button = || press(Act::Minimize, "");
+        let away: [&dyn Fn(); 2] = [&put_away, &button];
+        for (goes, (way, comes_back)) in away
+            .into_iter()
+            .flat_map(|goes| ways.map(|way| (goes, way)))
+        {
+            goes();
+            at_last("put away", is_away);
+            let before = rested();
+            comes_back();
+            at_last(way, || (rested() > before).then_some(()));
+            if way == "started" {
+                // SAFETY: It only asks.
+                let is_front = || unsafe { GetForegroundWindow() == window };
+                at_last("in front", || is_front().then_some(()));
+            }
+            sleep(Duration::from_millis(500)); // a second start takes a moment longer
+        }
+
+        // A dialog of the app is open, and then everything is put away.
+        // SAFETY: The window lives.
+        unsafe {
+            let _ = EnableWindow(window, false);
+            let _ = ShowWindowAsync(window, SW_MINIMIZE);
+        }
+        at_last("put away with a dialog", is_away);
+        starts();
+        at_last("back with a dialog", || is_away().is_none().then_some(()));
+        // SAFETY: See above.
+        let _ = unsafe { EnableWindow(window, true) };
+
+        for (way, comes_back) in ways {
+            for step in [1, 0] {
+                put_away();
+                set_screen(1920, 1080, step);
+                comes_back();
+                is_whole(way, step, [1060, 672].map(|n| n * (4 + step) / 4));
+            }
+        }
+        does(SC_MAXIMIZE);
+        for step in [1, 0] {
+            let free = set_screen(1920, 1080, step);
+            is_whole("large", step, [free.right, free.bottom]);
+        }
+        // Its picture is 8 MB now. Put away it has none, even if something asks for it.
+        let large = own_memory();
+        put_away();
+        look(|d| d.app.upgrade().expect("a window").window().request_redraw());
+        sleep(Duration::from_millis(500));
+        let small = own_memory();
+        assert!(small + 6_000_000 < large, "{small} of {large}");
+        let before = rested();
+        does(SC_RESTORE);
+        at_last("large and back", || (rested() > before).then_some(()));
+        put_away();
+        in_window(|desk| {
+            desk.hear(News::Front);
+            desk.hear(News::Front);
+            sleep(Duration::from_millis(200)); // as on a slow computer
+        });
+        let free = set_screen(1920, 1080, 0);
+        is_whole("started twice", 0, [free.right, free.bottom]);
+
+        for (step, (way, comes_back)) in [1, 0].into_iter().zip(ways) {
+            put_away();
+            let free = set_screen(1920, 1080, step);
+            comes_back();
+            is_whole(way, step, [free.right, free.bottom]);
+        }
+        // Not how large it is after that: Windows keeps that size, and can miss a change of the scale while it is busy.
+
+        // Even if nothing tells Slint the new size, it must not draw more than there is room for.
+        look(|d| {
+            let app = d.app.upgrade().expect("a window");
+            let scale_factor = 2.0;
+            let scale = slint::platform::WindowEvent::ScaleFactorChanged { scale_factor };
+            app.window().dispatch_event(scale);
+            app.window().request_redraw();
+        });
+        sleep(Duration::from_millis(500)); // until it is drawn again
+        assert!(look(is_filled));
+    });
+}
+
+/// Of this process, in bytes.
+fn own_memory() -> usize {
+    let ask = format!(
+        "(Get-Process -Id {}).PrivateMemorySize64",
+        std::process::id()
+    );
+    let said = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ask])
+        .output();
+    let said = String::from_utf8(said.expect("powershell").stdout).expect("a number");
+    said.trim().parse().expect("a number")
+}
+
+/// It gets this size in pixels, and keeps it, and its picture fills it.
+fn is_whole(way: &str, step: i32, size: [i32; 2]) {
+    let what = format!("{way}, {step}: {size:?}");
+    let is_so = move || {
+        look(move |d| {
+            let app = d.app.upgrade().expect("a window");
+            let window = app.window();
+            let (now, scale) = (window.size(), window.scale_factor());
+            scale == (4 + step) as f32 / 4.0
+                && [now.width, now.height].map(|n| n as i32) == size
+                && is_filled(d)
+        })
+    };
+    let says = || {
+        format!(
+            "{what}, not {:?}, {:?}",
+            rect(),
+            look(|d| {
+                let app = d.app.upgrade().expect("a window");
+                (app.window().size(), app.window().scale_factor())
+            })
+        )
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    while !is_so() {
+        assert!(Instant::now() < end, "{}", says());
+        sleep(Duration::from_millis(50));
+    }
+    // Older sizes can still come.
+    sleep(Duration::from_millis(500));
+    assert!(is_so(), "{}", says());
+}
+
+/// What Slint does not draw stays clear. And it takes no picture that is larger than the app.
+fn is_filled(d: &Desk) -> bool {
+    let app = d.app.upgrade().expect("a window");
+    let picture = app.window().take_snapshot().expect("a picture");
+    picture.as_slice().last().is_some_and(|dot| dot.a == 255)
+}
+
 /// What is seen of the window.
 fn rect() -> RECT {
     let (window, mut rect, mut at) = (HWND(handle() as _), RECT::default(), POINT::default());
@@ -695,6 +901,12 @@ fn a_window_on_windows() {
             }
             ends_well(window.spawn().expect("a window"), screens);
         }
+    }
+
+    if std::env::var_os("CI").is_some() {
+        let mut window = window_for(&home.join("window.exe"), "windows_real::scaled");
+        both.of(home, &mut window);
+        ends_well(window.spawn().expect("a window"), "scaled");
     }
 
     // Its daemon lives on, and has written its log.

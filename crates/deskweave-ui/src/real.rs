@@ -1890,3 +1890,151 @@ fn two_computers() {
         |end: &std::io::Result<std::process::ExitStatus>| matches!(end, Ok(end) if end.success());
     assert!(ended.iter().all(is_fine), "{ended:?}");
 }
+
+/// Plays the desktop: it lets the app be as large as it asks, until `HOLDS` is set.
+static HOLDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn plays_desktop() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::*;
+    let (x, _) = x11rb::connect(None).expect("the display");
+    let root = x.setup().roots[0].root;
+    let all = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_REDIRECT);
+    (x.change_window_attributes(root, &all)
+        .expect("sent")
+        .check())
+    .expect("no other desktop");
+    std::thread::spawn(move || {
+        while let Ok(event) = x.wait_for_event() {
+            match event {
+                Event::MapRequest(e) => drop(x.map_window(e.window)),
+                Event::ConfigureRequest(e) if !HOLDS.load(Relaxed) => {
+                    drop(x.configure_window(
+                        e.window,
+                        &ConfigureWindowAux::from_configure_request(&e),
+                    ));
+                }
+                _ => {}
+            }
+            let _ = x.flush();
+        }
+    });
+}
+
+/// As the settings of a desktop say it: XSETTINGS, which is the only thing that winit listens to.
+fn set_dpi(dpi: u32) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::*;
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+    static X: std::sync::OnceLock<(RustConnection, u32)> = std::sync::OnceLock::new();
+    let atom = |x: &RustConnection, name: &str| {
+        x.intern_atom(false, name.as_bytes())
+            .expect("sent")
+            .reply()
+            .expect("an atom")
+            .atom
+    };
+    let (x, window) = X.get_or_init(|| {
+        let (x, _) = x11rb::connect(None).expect("the display");
+        let (root, window) = (x.setup().roots[0].root, x.generate_id().expect("an id"));
+        let aux = CreateWindowAux::new();
+        x.create_window(
+            0,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &aux,
+        )
+        .expect("sent")
+        .check()
+        .expect("made");
+        x.set_selection_owner(window, atom(&x, "_XSETTINGS_S0"), x11rb::CURRENT_TIME)
+            .expect("sent")
+            .check()
+            .expect("ours");
+        (x, window)
+    });
+    let one = |n: u32| n.to_ne_bytes();
+    let order = u8::from(cfg!(target_endian = "big"));
+    let mut text = vec![order, 0, 0, 0];
+    text.extend([one(0), one(1)].concat());
+    text.extend([0, 0]);
+    text.extend(7u16.to_ne_bytes());
+    text.extend(b"Xft/DPI\0");
+    text.extend([one(0), one(dpi * 1024)].concat());
+    let all = atom(x, "_XSETTINGS_SETTINGS");
+    x.change_property8(PropMode::REPLACE, *window, all, all, &text)
+        .expect("sent")
+        .check()
+        .expect("set");
+}
+
+#[test]
+#[ignore = "started by another_scale"]
+fn scaled() {
+    plays_desktop();
+    set_dpi(96);
+    window_that(|| {
+        let comes = |what: &str, scale: f32, size: [u32; 2]| {
+            let now = |d: &Desk| {
+                let app = d.app.upgrade().expect("a window");
+                let picture = app.window().take_snapshot().expect("a picture");
+                let filled = picture.as_slice().last().is_some_and(|dot| dot.a == 255);
+                let size = app.window().size();
+                (
+                    app.window().scale_factor(),
+                    [size.width, size.height],
+                    filled,
+                )
+            };
+            let end = Instant::now() + Duration::from_secs(5);
+            while look(now) != (scale, size, true) {
+                assert!(Instant::now() < end, "{what}: {:?}", look(now));
+                sleep(Duration::from_millis(50));
+            }
+            sleep(Duration::from_millis(300));
+            assert_eq!(look(now), (scale, size, true), "{what}");
+            println!("{what}: {:?}", look(now));
+        };
+        until("it is there", |d| {
+            d.app.upgrade().is_some_and(|app| app.window().is_visible())
+        });
+        comes("begin", 1.0, [1060, 672]);
+        for (dpi, scale, size) in [
+            (120, 1.25, [1325, 840]),
+            (144, 1.5, [1590, 1008]),
+            (96, 1.0, [1060, 672]),
+        ] {
+            set_dpi(dpi);
+            comes("free", scale, size);
+        }
+        // As one that is as large as the screen.
+        HOLDS.store(true, Relaxed);
+        for (dpi, scale) in [(120, 1.25), (192, 2.0), (96, 1.0)] {
+            set_dpi(dpi);
+            comes("held", scale, [1060, 672]);
+        }
+    });
+}
+
+#[test]
+fn another_scale() {
+    let folder = std::env::temp_dir().join(format!("deskweave-ui-s-{}", std::process::id()));
+    let _homes = Homes(folder.clone());
+    fs::create_dir_all(folder.join("meet")).expect("a folder");
+    let home = folder.join("a");
+    let daemon = std::env::var_os("DESKWEAVED").unwrap_or("/bin/false".into());
+    let _screen = computer(&home, daemon.as_ref(), ":96");
+    let mut window = window_for(&home.join("window"), "real::scaled");
+    at_home(&mut window, &home, ":96");
+    on_port(&mut window, "17174", "17175").env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/none");
+    assert!(window.status().expect("a window").success());
+}
