@@ -97,7 +97,7 @@ export component App inherits Window {
     preferred-height: 672px; // the settings down to "Turn off for now", and "Done"
     min-width: 380px;
     min-height: Math.min(480px, room);
-    no-frame: Frame.shape.wide > 0px;
+    no-frame: !Frame.shape.framed;
     // Else the outermost pixels of a button in the corner would not press it.
     property <bool> fills: !root.no-frame || (root.maximized && Frame.shape.maximizes);
     changed fills => { Frame.maximized = root.fills; }

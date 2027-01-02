@@ -349,9 +349,7 @@ fn open() -> Result<App, slint::PlatformError> {
     #[cfg(target_os = "macos")]
     frame::put(&app, frame::MAC);
     #[cfg(target_os = "linux")]
-    if let Some(shape) = frame::of_this_desktop() {
-        frame::put(&app, shape);
-    }
+    let kde = frame::start(&app);
     let (start, wanted) = channel();
     DESK.set(Some(Desk::new(app.as_weak(), start)));
     app.global::<Do>()
@@ -370,6 +368,14 @@ fn open() -> Result<App, slint::PlatformError> {
         #[cfg(target_os = "linux")]
         if is_first.replace(false) {
             in_window(Desk::listen_to_drags);
+        }
+        // One follows each answer of KDE, the first one before anything is drawn.
+        #[cfg(target_os = "linux")]
+        if let Some(ours) = &kde
+            && matches!(event, WindowEvent::RedrawRequested)
+            && let Some(app) = seen.upgrade()
+        {
+            frame::of_kde(&app, ours);
         }
         if let Some(held) = drag::heard(event) {
             hear_drag(held);
@@ -1030,7 +1036,9 @@ impl Desk {
 
     /// It has the keyboard, so it is on the screen.
     fn is_back(&mut self) {
-        if std::mem::take(&mut self.minimized) {
+        // Else the desktop may have put it away, and only the keyboard says that it is there again.
+        let is_told = self.app.upgrade().is_none_or(|app| knows_minimized(&app));
+        if std::mem::take(&mut self.minimized) || !is_told {
             self.rest();
         }
     }

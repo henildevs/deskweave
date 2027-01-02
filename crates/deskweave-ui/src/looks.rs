@@ -15,8 +15,7 @@ use zbus::Message;
 use zbus::message::Type;
 use zbus::zvariant::Value;
 
-use deskweave_ui::{Frame, Shape, state::Act};
-use slint::ComponentHandle;
+use deskweave_ui::{Shape, state::Act};
 
 use crate::{Desk, frame, in_window, later};
 
@@ -95,12 +94,8 @@ fn see_line(desk: &mut Desk) {
         later(Duration::from_millis(200), see_line);
     }
     desk.twice = twice.unwrap_or(desk.twice);
-    if let Some((app, shape)) = desk.app.upgrade().zip(shape)
-        && app.global::<Frame>().get_shape() != shape
-    {
-        frame::put(&app, shape);
-        // Another button may lie under the pointer now.
-        app.invoke_shifted();
+    if let Some((app, shape)) = desk.app.upgrade().zip(shape) {
+        frame::change(&app, shape);
     }
 }
 

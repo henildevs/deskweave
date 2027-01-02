@@ -1015,7 +1015,7 @@ fn every_switch_and_icon_says_what_it_does() {
         // The app can be put away while a question waits, too.
         if c.what.starts_with("bar-") {
             icons.pop();
-            if !["bar-its-own", "bar-mac"]
+            if !["bar-its-own", "bar-mac", "bar-kde"]
                 .iter()
                 .any(|it| c.what.starts_with(it))
             {
@@ -1232,6 +1232,7 @@ fn only_a_double_click_on_the_free_line_fills_the_screen() {
         "bar-mac",
         "bar-gnome",
         "bar-gnome-left",
+        "bar-kde",
     ] {
         let c = open(name, Theme::Light, (1060, 640));
         let free = LogicalPosition::new(560.0, 20.0);
@@ -1316,6 +1317,43 @@ fn the_line_makes_room_for_the_round_buttons() {
         c.app.window().set_fullscreen(full);
         mock_elapsed_time(Duration::from_millis(50));
         assert!(near(begins(&c, "Words"), x), "{full}");
+    }
+}
+
+/// KDE has the buttons in its own bar. Where it has none, such as in full screen, the app has its own one again.
+#[test]
+fn below_the_bar_of_kde_the_line_is_low_and_has_no_buttons_of_the_app() {
+    for w in [420, 1060] {
+        let c = open("bar-kde", Theme::Light, (w, 680));
+        let stands = |line: f32, buttons: usize| {
+            mock_elapsed_time(Duration::from_millis(20));
+            let own = captions(&c);
+            assert_eq!(own.len(), buttons);
+            let words = Rect::of(&c.any("Words")[0]);
+            assert!(near(words.x, c.m) && near(words.middle().y, line / 2.0));
+            let icons = c.any("IconButton");
+            let icons: Vec<_> = icons.iter().map(Rect::of).collect();
+            assert!(icons.iter().all(|it| near(it.middle().y, line / 2.0)));
+            let last = icons.iter().map(|it| it.right).fold(0.0, f32::max);
+            assert!(near(last, c.w - c.m + 9.0), "{last}");
+            // KDE draws the bar only for an app that asks for the frame of the system.
+            assert_eq!(c.app.global::<Frame>().get_maximized(), buttons == 0);
+        };
+        stands(40.0, 0);
+        let ours = App::new().unwrap().global::<Frame>().get_shape();
+        frame::put(&c.app, ours);
+        stands(56.0, 1);
+        frame::put(&c.app, frame::KDE);
+        stands(40.0, 0);
+        #[cfg(target_os = "linux")]
+        {
+            mock_elapsed_time(Duration::from_secs(1));
+            let rests = || c.app.global::<Do>().invoke_waits(false);
+            frame::change(&c.app, frame::KDE);
+            assert!(!rests(), "nothing has moved");
+            frame::change(&c.app, frame::TWO);
+            assert!(rests(), "the page has moved");
+        }
     }
 }
 
