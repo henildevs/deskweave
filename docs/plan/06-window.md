@@ -559,6 +559,30 @@ work at rest keep their limits.
 | From the switch of the desktop to a dark or a light app, with the picture that shows it | 21 to 30 ms | 22 to 28 |
 | A switch while the portal was away, when it is back | not seen | seen at once |
 
+**Lowered on 2 January 2027, for the app on Linux: from 8,585,216 to 7,745,536 bytes.** It measures 7,698,368 in CI, 856,896 less than before:
+
+- On Wayland winit brought a frame for desktops that draw none. The app has its own line and buttons, or the bar of KDE, so on GNOME that frame was
+  made at each start and then hidden. For it winit started five small programs (`dbus-send` three times, `gsettings`, `fc-match`) and waited for them.
+- Slint brought what opens addresses in a browser. The app opens none.
+- Functions with the same code are there only once (`crates/deskweave-ui/build.rs`): 79 KB of it.
+
+The second point counts on the others, too: on Windows the app has 5,265,408 bytes (limit 5,455,872 -> 5,286,400), on a Mac with Intel 5,227,408
+(5,529,600 -> 5,261,312).
+
+Both apps in turns on GNOME 46 with Wayland, in a container, 20 starts each, the middle of them:
+
+| | Before | Now |
+|---|---|---|
+| Programs that the app starts at each start | 5 | 0 |
+| From the start to its first picture | 71 ms | 38 |
+| Processor time to start, with those programs | 68 ms | 40 |
+| Memory (PSS) | 12,943 KiB | 12,138 |
+| Its own part of that (RssAnon) | 1,736 KiB | 1,716 |
+
+**A candidate for later: the tables for unwinding** (`.eh_frame` and its index), up to 0.7 MB of the app and 0.38 MB of the service on Linux. Our programs
+end at a panic (`panic = "abort"`), so nothing unwinds. `-C force-unwind-tables=no` leaves them out, except those of the standard library. The catch: after a
+crash nobody can see from where a function was called, and tests need the tables, so the switch may stand only where a release is built, not in `.cargo/config.toml`.
+
 **With Apple silicon** the app needs about 30 MiB instead of 15 on Intel, and has limits of its own (`18b-mac-icon.md`, "Limits").
 
 **Tried, not taken: `MallocSpaceEfficient=1` for the app** (30 December, macOS 26 with Apple silicon, eight rounds in turns with the app as it is). The

@@ -57,6 +57,8 @@
   the app has the title bar of KDE, with the buttons that you have set there. Sway, i3 and Hyprland keep only closing, because they do neither.
 - On Linux the app is 640 KB smaller and needs about 0.9 MB less memory. When you switch your desktop between light and dark while its portal
   starts again, the app follows as soon as the portal is back.
+- On Linux the app is another 860 KB smaller. On GNOME with Wayland it starts no small programs of the desktop any more when it opens, and it is there
+  sooner: in our trial its first picture came after 38 ms instead of 71.
 - On Linux with X11 the app is drawn again at once when it comes back from minimized. Before, it could show its old picture.
 - You can change the scale of a display while the app is open: on Linux with X11 and on Windows it keeps its size for the eye, also
   when it is minimized or as large as the screen.
