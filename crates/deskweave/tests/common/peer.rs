@@ -374,9 +374,7 @@ impl RawLinkPeer {
         capabilities: Capabilities,
         (cert, key): (CertificateDer<'static>, PrivateKeyDer<'static>),
     ) -> Option<Self> {
-        let addr: SocketAddr = format!("127.0.0.1:{}", daemon.tcp_port)
-            .parse()
-            .expect("daemon addr");
+        let addr = SocketAddr::from((daemon.address, daemon.tcp_port));
         let id_owned = id.to_owned();
         let name_owned = name.to_owned();
         let lists = capabilities.clone();

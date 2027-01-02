@@ -992,6 +992,16 @@ fn a_device_file_that_cannot_be_saved_leaves_the_old_switches() {
 }
 
 /// Each computer gets the old switch for the keys once, whatever cannot be saved.
+/// What the other tests save counts as a device of this version.
+#[test]
+#[cfg(feature = "kvm")]
+fn the_old_switch_for_the_keys_is_not_for_a_device_of_now() {
+    let old = Old::new(json!({ "kvm": { "swapControl": true } }));
+    let id = common::save_device(&old.outer, "laptop", &["files-send"], [10, 0, 0, 7].into());
+    let d = old.start(None);
+    assert_eq!(d.saved_choice(&id), json!(["files-send"]));
+}
+
 #[test]
 #[cfg(feature = "kvm")]
 fn the_old_switch_for_the_keys_does_not_come_back() {
