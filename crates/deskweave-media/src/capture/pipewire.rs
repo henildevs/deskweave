@@ -981,10 +981,10 @@ mod tests {
     }
 
     /// Everything that the library loads has to be there before. In a process of its own, as nobody can take the fence away
-    /// again, and only where the library is.
+    /// again, and only where the library is. With `DESKWEAVE_TEST_PIPEWIRE` it has to be there.
     #[test]
     fn the_pictures_are_opened_behind_the_whole_fence() {
-        const INSIDE: &str = "DESKWEAVE_TEST_PIPEWIRE";
+        const INSIDE: &str = "DESKWEAVE_TEST_PIPEWIRE_INSIDE";
         if std::env::var_os(INSIDE).is_some() {
             let sockets = || {
                 let open = std::fs::read_dir("/proc/self/fd").expect("our files");
@@ -993,13 +993,17 @@ mod tests {
                     .count()
             };
             let before = sockets();
-            let Ok(found) = PipeWire::find() else {
-                return println!("no PipeWire here");
+            let found = match PipeWire::find() {
+                Ok(found) => found,
+                Err(why) => return println!("no PipeWire here: {why}"),
             };
             assert_eq!(sockets(), before + 1, "only the one for practice");
             let (here, _there) = UnixStream::pair().expect("a pair");
             crate::process::fence(false).expect("a fence");
-            found.stream(here.into(), 1).map(drop).expect("a stream");
+            let stream = found.stream(here.into(), 1).expect("a stream");
+            let file = std::fs::File::open("/dev/null").map_err(|e| e.raw_os_error());
+            assert_eq!(file.err(), Some(Some(libc::EPERM)), "nothing else opens");
+            drop(stream);
             return println!("opened");
         }
         let name = "capture::pipewire::tests::the_pictures_are_opened_behind_the_whole_fence";
@@ -1016,6 +1020,8 @@ mod tests {
             String::from_utf8_lossy(&done.stderr)
         );
         if is_missing {
+            let must = std::env::var_os("DESKWEAVE_TEST_PIPEWIRE").is_some();
+            assert!(!must, "{said}");
             println!("not tried: no PipeWire here");
         }
     }
