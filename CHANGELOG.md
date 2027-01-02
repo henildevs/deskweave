@@ -46,6 +46,7 @@
 **In the app**
 
 - The app is clearer about what it knows. For example, when something could not be saved, it says whether it was done all the same.
+- The map says below a computer why the mouse or your files did not get there, for example "An app blocked it", and "Disconnected" when it is away.
 - If the settings cannot be read, the line about it names the file to the end, also in a narrow app.
 - The names of the keys that stop the control of a computer, such as Control+Option+Command+Esc, do not break in the middle of a word any more.
 - Next to closing there are now buttons to minimize and to maximize: on Windows, on KDE, Xfce and other Linux desktops with X11, and on smaller Wayland
@@ -89,6 +90,8 @@
 - The map shows files that wait or did not all arrive below their computer: "Disconnected", "Not finished" or "Stopped", with
   how many are there. "Stop", "Send the rest" or "Send again" is on its screen. The reason is on its page.
 - While files are on their way, the picture of the screen where they arrive comes back from the left. An arrow is on both screens.
+  Below it stands how many are not there yet, and the time: "3 files, 2 min left".
+  If they come from another computer, only the time stands there.
 - What you sent is told there for ten seconds: "3 files arrived" with a tick, or "3 files sent" if the other device does not
   say whether it has them.
 

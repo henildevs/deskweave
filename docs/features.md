@@ -139,7 +139,9 @@ ring that nothing is. If something is not as you expect, a few words stand below
 | "Used by MacBook", below this computer | the MacBook controls this computer now. The frame of its screen has the colour of the MacBook. Press it to see how to take it back |
 | "Go left to come back", below this computer | your pointer is on another computer |
 | "Scroll Lock is on", below this computer | the pointer stays on the computer where it is until you press Scroll Lock again |
-| "Pointer stayed here", "Pointer came back" | something was in the way, for example a program that covers the whole screen. It goes away after ten minutes, or with "OK" on its page |
+| "Disconnected", with a crossed sign | it is not connected. It connects by itself when it is back. While Weave is off, this is not said |
+| "An app blocked it", "Was used remotely", "Maybe it was locked", "Screen was covered" and others | why the pointer came back or stayed here. It says how it was, because that may be over by now. It goes away after ten minutes, when the pointer goes over the next time, or with "OK" on its page, which says more |
+| "It took no files", "A key was held here", "No file to send" and others | why files that you dragged over the edge stayed here. It goes away in the same way |
 | "Place differs there" | each of the two computers was put on a side by hand, and the sides do not fit. Its page says which side each means, and has the button that takes over the other one |
 | "Nothing is on", with a green ring | it is connected, but you allow it nothing yet |
 | "Waits for its yes", with a green ring | you allow it something, the other side does not yet |
@@ -407,7 +409,8 @@ a new Mac. More than that would need another permission. What was sent from a Ma
 shows there.
 
 With the app open, the map shows files on their way: the screen where they arrive is dark, and its picture comes back from the left. An arrow on both
-screens says from where to where, and "Stop" is on it. For a phone this computer shows it.
+screens says from where to where, and "Stop" is on it. For a phone this computer shows it. Below it stands how many are not there yet, and
+about how long it takes: "3 files, 2 min left". If files and folders are mixed, or if it comes from another computer, only the time stands there.
 
 What has just come stands for ten seconds: on the map as "3 files arrived", and on the page of the device with "Show". Then it
 is the first one in the list below. The list of all is in the app and in `deskweave files`. What you have sent is told there for ten seconds, too: "3 files arrived"

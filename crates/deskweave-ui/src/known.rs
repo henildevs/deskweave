@@ -103,7 +103,8 @@ impl Desk {
             // Not while it counts, or while it is saved there.
             let is_moving = sending.how == w::IS_MOVING && transfer["bytes"].is_u64();
             if is_moving && done > before && time >= 1.0 {
-                sending.how = w::left((rest / (done - before) * time).round() as u64);
+                let seconds = (rest / (done - before) * time).round() as u64;
+                sending.how = w::left(self.still(transfer, &known.devices), seconds);
             }
             // Of a transfer that this window did not start, only the sums are known.
             if let Some(Sent { files, .. }) = self.sent_as(&transfer["id"]) {

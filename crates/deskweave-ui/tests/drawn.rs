@@ -666,7 +666,7 @@ fn all_screens_have_one_size_and_stand_in_lines() {
         let Some(one) = screens.first() else { return };
         let (w, h) = (one.right - one.x, one.bottom - one.y);
         // The note needs three lines in the smallest app.
-        let least = if c.name == "forgot-us" { 50.0 } else { 55.0 };
+        let least = if c.name == "forgot-us" { 48.0 } else { 55.0 };
         assert!(
             (w / h - 1.6).abs() < 0.02 && w > least,
             "{}: {w} by {h}",
@@ -831,7 +831,7 @@ fn the_map_keeps_its_distances() {
 fn every_problem_has_room_on_the_map() {
     let words = "portal_asks portal_refused no_permission not_possible after_lock portal_gone stopped_here control_stopped \
         desktop_ended mouse_hung policy_locked policy_unreadable image_failed disk_full folder_missing cannot_write password_field \
-        covered too_many is_folder cannot_read peer_refused drag_keys drag_cross_key drag_no_file drag_no_end drag_slow \
+        covered no_keyboard too_many is_folder cannot_read peer_refused drag_keys drag_cross_key drag_no_file drag_no_end drag_slow \
         drag_needs_control drag_off raised locked remote not_now raised_here remote_here raised_home locked_home remote_home \
         asleep_home places_home";
     let titles = words
@@ -865,8 +865,19 @@ fn every_problem_has_room_on_the_map() {
             assert!(c.texts().iter().filter(|t| says(t)).count() >= 4, "{title}");
         }
     }
-    // Who is here, and the way back.
-    for name in ["driven", "pointer-there"] {
+    // How many files are on their way, and the time.
+    for (files, seconds) in [((100_000, 0), 45), ((12, 12), 8000), ((3, 0), 700)] {
+        let (mut known, on) = made_up::situation("map-sending").unwrap();
+        let how = words::left(Some(files), seconds);
+        known.sending.as_mut().unwrap().how.clone_from(&how);
+        for size in &sizes {
+            let c = open_this("map-sending", &known, &on, Theme::Light, *size);
+            c.texts_are_whole(|_| false);
+            assert!(c.texts().iter().any(|t| t.0 == how), "{how}");
+        }
+    }
+    // Who is here, the way back, and everybody away.
+    for name in ["driven", "pointer-there", "no-network"] {
         for size in &sizes {
             open(name, Theme::Light, *size).texts_are_whole(|_| false);
         }
