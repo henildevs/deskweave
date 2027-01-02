@@ -18,7 +18,6 @@ use log::debug;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BITMAPINFOHEADER, COLOR_WINDOWTEXT, GetSysColor};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::HiDpi::{
@@ -33,20 +32,20 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu,
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-    EndMenu, GetForegroundWindow, GetMessageW, GetSystemMetrics, HICON, LR_DEFAULTCOLOR, MF_GRAYED,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu,
+    GetForegroundWindow, GetMessageW, GetSystemMetrics, HICON, LR_DEFAULTCOLOR, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_MENUDROPALIGNMENT,
-    SPI_GETHIGHCONTRAST, SYSTEM_METRICS_INDEX, SetForegroundWindow, SystemParametersInfoW,
-    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-    TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_POWERBROADCAST,
-    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW,
+    RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_MENUDROPALIGNMENT, SPI_GETHIGHCONTRAST,
+    SYSTEM_METRICS_INDEX, SetForegroundWindow, SystemParametersInfoW, TPM_BOTTOMALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP,
+    WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE,
 };
 
 use crate::icon_view::{Item, OPEN, State, draw};
 use crate::netwatch::woken;
 use crate::packet::is_harmful;
-use crate::windows_library::has_all;
+use crate::windows_library::{has_all, hidden_window};
 
 /// From the daemon: there is a new [`Look`].
 const LOOK: u32 = WM_APP;
@@ -181,14 +180,6 @@ fn run(look: Arc<Mutex<Look>>, tell: UnboundedSender<News>) {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Nobody types here, so Windows need not load what helps with that.
         ImmDisableIME(0);
-        let program = GetModuleHandleW(null());
-        // The second time it is there already, and Windows refuses it.
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(on_message),
-            hInstance: program,
-            lpszClassName: class.as_ptr(),
-            ..WNDCLASSW::default()
-        });
         let here = Here {
             look,
             tell: tell.clone(),
@@ -199,20 +190,7 @@ fn run(look: Arc<Mutex<Look>>, tell: UnboundedSender<News>) {
         };
         HERE.set(Some(Rc::new(here)));
         // Never shown, but a real one: others do not hear of a new panel or the end of the session.
-        let window = CreateWindowExW(
-            0,
-            class.as_ptr(),
-            title.as_ptr(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            null_mut(),
-            null_mut(),
-            program,
-            null(),
-        );
+        let window = hidden_window(class.as_ptr(), title.as_ptr(), null_mut(), Some(on_message));
         if !window.is_null() && tell.send(News::Ready(window as isize)).is_ok() {
             let mut message = MSG::default();
             while GetMessageW(&raw mut message, null_mut(), 0, 0) > 0 {
