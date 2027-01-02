@@ -204,8 +204,13 @@ pub fn tint(app: &App) {
 }
 
 /// Whether it was put away. Windows brings it back a moment later, as from the taskbar: in the middle of an event winit
-/// would hear of another scale and of the sizes in the wrong order.
-pub fn comes_back(app: &App) -> bool {
+/// would hear of another scale and of the sizes in the wrong order. Then it comes `forward`.
+pub fn comes_back(app: &App, forward: fn()) -> bool {
+    thread_local!(static BACK: Timer = Timer::default());
+    // Asked twice, one that was as large as the screen would become small.
+    if BACK.with(Timer::running) {
+        return true;
+    }
     let ask = |window: &Window| {
         let window = handle(window)?;
         let back = WPARAM(SC_RESTORE as usize);
@@ -216,7 +221,24 @@ pub fn comes_back(app: &App) -> bool {
                 .then(|| PostMessageW(Some(window), WM_SYSCOMMAND, back, LPARAM(0)).is_ok())
         }
     };
-    app.window().with_winit_window(ask).flatten() == Some(true)
+    if app.window().with_winit_window(ask).flatten() != Some(true) {
+        return false;
+    }
+    let (app, mut left) = (app.as_weak(), 20);
+    let look = move || {
+        let is_away = |app: App| app.window().with_winit_window(Window::is_minimized)?;
+        let is_back = app.upgrade().and_then(is_away) == Some(false);
+        left -= 1;
+        if is_back || left == 0 {
+            BACK.with(Timer::stop);
+        }
+        // Not before: to come forward asks for it once more.
+        if is_back {
+            forward();
+        }
+    };
+    BACK.with(|t| t.start(TimerMode::Repeated, Duration::from_millis(50), look));
+    true
 }
 
 /// The scale has changed: Windows makes the window as much larger, also past the end of the screen. The

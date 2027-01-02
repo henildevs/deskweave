@@ -22,12 +22,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     mouse_event,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetClientRect, GetShellWindow, GetWindowRect, GetWindowTextW,
-    HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDOK, IsIconic, IsZoomed, MINMAXINFO, PostMessageW,
-    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SPI_GETWORKAREA, SPIF_UPDATEINIFILE,
-    SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos, SetDlgItemTextW,
-    SetForegroundWindow, SystemParametersInfoW, WM_CLOSE, WM_COMMAND, WM_GETMINMAXINFO,
-    WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
+    FindWindowExW, FindWindowW, GetClientRect, GetForegroundWindow, GetShellWindow, GetWindowRect,
+    GetWindowTextW, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDOK, IsIconic, IsZoomed, MINMAXINFO,
+    PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SPI_GETWORKAREA, SPIF_UPDATEINIFILE,
+    SW_RESTORE, SYSTEM_PARAMETERS_INFO_ACTION, SendMessageW, SetCursorPos, SetDlgItemTextW,
+    SetForegroundWindow, ShowWindowAsync, SystemParametersInfoW, WM_CLOSE, WM_COMMAND,
+    WM_GETMINMAXINFO, WM_NCHITTEST, WM_SYSCOMMAND, WindowFromPoint,
 };
 use windows::core::{HSTRING, w as wide};
 
@@ -258,6 +258,20 @@ fn the_buttons_of_the_app() {
             !d.app.upgrade().expect("a window").window().is_minimized()
         });
     }
+    // The taskbar brings it back, too. A question may be there by then that nobody has read.
+    point(minimize, 15.0);
+    click();
+    becomes("put away", &is_away, true);
+    // SAFETY: The window lives, and it is only asked to come.
+    let _ = unsafe { ShowWindowAsync(HWND(handle() as _), SW_RESTORE) };
+    at_last("it rests", || {
+        let rests = |d: &Desk| {
+            let app = d.app.upgrade().expect("a window");
+            app.global::<deskweave_ui::Do>().invoke_waits(false)
+        };
+        look(rests).then_some(())
+    });
+    becomes("it is back", &is_away, false);
     // Let go somewhere else.
     point(close, 15.0);
     finger(MOUSEEVENTF_LEFTDOWN);
@@ -612,13 +626,40 @@ fn scaled() {
         let starts = || ends_well(self::window(home, "by_hand::second"), "a second start");
         let ways: [(&str, &dyn Fn()); 2] = [("back", &|| does(SC_RESTORE)), ("started", &starts)];
 
+        // SAFETY: The window lives.
+        let is_away = || unsafe { IsIconic(window) }.as_bool().then_some(());
         let put_away = || {
             does(SC_MINIMIZE);
-            // SAFETY: The window lives.
-            at_last("put away", || {
-                unsafe { IsIconic(window) }.as_bool().then_some(())
-            });
+            at_last("put away", is_away);
         };
+
+        let rested = || {
+            look(|d| {
+                d.app
+                    .upgrade()
+                    .expect("a window")
+                    .global::<Do>()
+                    .get_moved()
+            })
+        };
+        let button = || press(Act::Minimize, "");
+        let away: [&dyn Fn(); 2] = [&put_away, &button];
+        for (goes, (way, comes_back)) in away
+            .into_iter()
+            .flat_map(|goes| ways.map(|way| (goes, way)))
+        {
+            goes();
+            at_last("put away", is_away);
+            let before = rested();
+            comes_back();
+            at_last(way, || (rested() > before).then_some(()));
+            if way == "started" {
+                // SAFETY: It only asks.
+                let is_front = || unsafe { GetForegroundWindow() == window };
+                at_last("in front", || is_front().then_some(()));
+            }
+            sleep(Duration::from_millis(500)); // a second start takes a moment longer
+        }
 
         for (way, comes_back) in ways {
             for step in [1, 0] {
@@ -633,6 +674,25 @@ fn scaled() {
             let free = set_screen(1920, 1080, step);
             is_whole("large", step, [free.right, free.bottom]);
         }
+        // Its picture is 8 MB now. Put away it has none, even if something asks for it.
+        let large = own_memory();
+        put_away();
+        look(|d| d.app.upgrade().expect("a window").window().request_redraw());
+        sleep(Duration::from_millis(500));
+        let small = own_memory();
+        assert!(small + 6_000_000 < large, "{small} of {large}");
+        let before = rested();
+        does(SC_RESTORE);
+        at_last("large and back", || (rested() > before).then_some(()));
+        put_away();
+        in_window(|desk| {
+            desk.hear(News::Front);
+            desk.hear(News::Front);
+            sleep(Duration::from_millis(200)); // as on a slow computer
+        });
+        let free = set_screen(1920, 1080, 0);
+        is_whole("started twice", 0, [free.right, free.bottom]);
+
         for (step, (way, comes_back)) in [1, 0].into_iter().zip(ways) {
             put_away();
             let free = set_screen(1920, 1080, step);
@@ -652,6 +712,19 @@ fn scaled() {
         sleep(Duration::from_millis(500)); // until it is drawn again
         assert!(look(is_filled));
     });
+}
+
+/// Of this process, in bytes.
+fn own_memory() -> usize {
+    let ask = format!(
+        "(Get-Process -Id {}).PrivateMemorySize64",
+        std::process::id()
+    );
+    let said = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ask])
+        .output();
+    let said = String::from_utf8(said.expect("powershell").stdout).expect("a number");
+    said.trim().parse().expect("a number")
 }
 
 /// It gets this size in pixels, and keeps it, and its picture fills it.

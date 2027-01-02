@@ -36,6 +36,16 @@ fn size(of: Option<(u32, u32)>) {
     assert_eq!(set, DISP_CHANGE_SUCCESSFUL);
 }
 
+/// Also if the test fails half way.
+struct AsBefore;
+
+impl Drop for AsBefore {
+    fn drop(&mut self) {
+        scale(0);
+        size(None);
+    }
+}
+
 /// As the buttons and the taskbar do it.
 fn does(what: u32) {
     // SAFETY: Names that end with a zero, and a message that has only a number.
@@ -53,15 +63,16 @@ fn it_keeps_its_size_at_another_scale() {
     }
     let mut events = EventLoop::with_user_event();
     let mut events = events.with_any_thread(true).build().expect("events");
+    let _as_before = AsBefore;
     size(Some((1920, 1080)));
     scale(0);
     let (mut app, _said) = rounds::app();
     app.title = "scaled".to_owned();
-    let mut until = |what: &str, is_so: &dyn Fn(&Window) -> bool| {
+    let mut until = |app: &mut App, what: &str, is_so: &dyn Fn(&Window) -> bool| {
         let mut since = None;
         let end = Instant::now() + Duration::from_secs(10);
         loop {
-            events.pump_app_events(Some(Duration::from_millis(20)), &mut app);
+            events.pump_app_events(Some(Duration::from_millis(20)), app);
             let window = app.window().expect("a view");
             let now = Instant::now();
             since = since.or(Some(now)).filter(|_| is_so(window));
@@ -82,18 +93,22 @@ fn it_keeps_its_size_at_another_scale() {
             && now.height.abs_diff(size.height) <= 2
     };
 
-    until("it opens", &|window| has(window, 0, FIRST_SIZE));
+    until(&mut app, "it opens", &|window| has(window, 0, FIRST_SIZE));
     for step in [1, 0] {
         does(SC_MINIMIZE);
-        until("put away", &|window| window.is_minimized() == Some(true));
+        until(&mut app, "put away", &|window| {
+            window.is_minimized() == Some(true)
+        });
         scale(step);
         does(SC_RESTORE);
-        until("it is back", &|window| has(window, step, FIRST_SIZE));
+        until(&mut app, "it is back", &|window| {
+            has(window, step, FIRST_SIZE)
+        });
     }
     does(SC_MAXIMIZE);
     for step in [1, 0] {
         scale(step);
-        until("as large as the display", &|window| {
+        until(&mut app, "as large as the display", &|window| {
             let most = window.current_monitor().expect("a display").size();
             let now = window.inner_size();
             window.is_maximized()
@@ -103,5 +118,13 @@ fn it_keeps_its_size_at_another_scale() {
         });
     }
     // Not how large it is after that: Windows keeps that size, and can miss a change of the scale while it is busy.
-    size(None);
+
+    app.full_screen(true);
+    for step in [1, 0] {
+        scale(step);
+        until(&mut app, "all of the display", &|window| {
+            let most = window.current_monitor().expect("a display").size();
+            window.scale_factor() == f64::from(4 + step) / 4.0 && window.inner_size() == most
+        });
+    }
 }
