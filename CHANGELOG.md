@@ -91,6 +91,8 @@
   how many are there. "Stop", "Send the rest" or "Send again" is on its screen. The reason is on its page.
 - While files are on their way, the picture of the screen where they arrive comes back from the left. An arrow is on both screens.
   Below it stands how many are not there yet, and the time: "3 files, 2 min left".
+- What has just come is told below your own computer, where it is now: "3 files in Downloads", with "Show" on its screen.
+  It still stands below the computer it came from if yours has something else to say.
 - What you sent is told there for ten seconds: "3 files arrived" with a tick, or "3 files sent" if the other device does not
   say whether it has them.
 

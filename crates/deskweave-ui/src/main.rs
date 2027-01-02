@@ -776,6 +776,9 @@ impl Desk {
                     let old = self.came.remove(at);
                     came.files += old.files;
                     came.folders += old.folders;
+                    if came.lies_in != old.lies_in {
+                        came.lies_in = PathBuf::new();
+                    }
                 }
                 came.at = Some(Instant::now());
                 self.came.push(came.clone());

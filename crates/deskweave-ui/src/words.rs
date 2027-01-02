@@ -320,6 +320,15 @@ pub fn arrived(files: u64, folders: u64, is_there: bool) -> String {
     );
     format!("{files}{what} {end}")
 }
+/// The same on the computer where they are now. `folder`: the name of the one where all of them lie.
+pub fn landed(files: u64, folders: u64, folder: &str) -> String {
+    let line = format!("{files}{} in {}", what(files, folders), shown(folder));
+    // The map has room for 20 letters.
+    if folder.is_empty() || line.chars().count() > 20 {
+        return arrived(files, folders, true);
+    }
+    format!("{files}{} in {}", what(files, folders), apart(folder))
+}
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
     let more = files.max(1) - 1;
@@ -1504,6 +1513,23 @@ mod tests {
         ] {
             assert_eq!(left(files, seconds), line);
             assert!(line.len() <= 20, "{line}");
+        }
+    }
+
+    #[test]
+    fn what_has_come_says_where_it_lies_if_there_is_room() {
+        for (files, folders, folder, line) in [
+            (3, 0, "Downloads", "3 files in Downloads"),
+            (1, 1, "Inbox", "1 folder in Inbox"),
+            (4, 1, "Downloads", "4 in Downloads"),
+            (12, 0, "Downloads", "12 files arrived"),
+            (1, 1, "Downloads", "1 folder arrived"),
+            (3, 0, "", "3 files arrived"),
+            // Nobody would see such a name.
+            (3, 0, "\u{202e}", "3 files arrived"),
+        ] {
+            let said = landed(files, folders, folder);
+            assert_eq!(said.replace(['\u{2068}', '\u{2069}'], ""), line);
         }
     }
 

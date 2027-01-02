@@ -73,6 +73,10 @@ component Glass inherits Rectangle {
             border-radius: 7px;
             once: true;
             press: root.device.press;
+            // Where Stop was, Show comes, and the other way round. Only this one waits: files that come one after the other
+            // would hold up the whole app.
+            property <Act> act: root.device.press.act;
+            changed act => { self.changes = animation-tick(); }
             ink: root.device.sign == "" ? Look.plain : { text: #1e2022, main: white, button: #f4f4f2 };
         }
     }

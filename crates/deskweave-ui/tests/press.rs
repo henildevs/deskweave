@@ -458,7 +458,7 @@ const BUTTONS: &[(&str, &[(&str, &str)])] = &[
     ("map-2", &[]),
     ("map-3", &[]),
     ("map-5", &[]),
-    ("map-arrived", &[]),
+    ("map-arrived", &[("Show", "Reveal Invoice March.pdf")]),
     ("moved", &[("Undo", "Undo ")]),
     ("forgotten", &[("Undo", "Undo ")]),
     ("forgot-us", &[("OK", "Sight read 7 mac")]),
@@ -3099,6 +3099,32 @@ fn a_double_click_on_stop_stops_only_one() {
         assert_eq!(c.press(stop), [""; 0], "{page}");
         mock_elapsed_time(Duration::from_millis(600));
         assert_eq!(c.press(stop), ["Stop 8"], "{page}");
+    }
+}
+
+/// It was meant for what stood there before. Nothing else on the page waits for that.
+#[test]
+fn a_press_for_stop_does_not_show_the_files_and_the_other_way_round() {
+    let (coming, at) = made_up::situation("map-coming").unwrap();
+    let (arrived, _) = made_up::situation("map-arrived").unwrap();
+    let c = open_this("map-coming", &coming, &at, Theme::Light, HIGH);
+    let middle = |name: &str| {
+        let all = c.buttons();
+        all.iter().find(|b| b.0 == name).expect(name).1.middle()
+    };
+    let shows = "Reveal Invoice March.pdf";
+    for (known, name, does) in [(&arrived, "Show", shows), (&coming, "Stop", "Stop 7")] {
+        show(&c.app, view(known, &at));
+        mock_elapsed_time(Duration::from_millis(100));
+        let button = middle(name);
+        assert_eq!(c.press(button), [""; 0], "{name}");
+        let screens = c.by_id("Standing::glass");
+        let other = c.app.get_devices().iter().position(|d| d.name == "MacBook");
+        let other = Rect::of(&screens[other.expect("there")]).middle();
+        assert_eq!(c.press(other), ["Open mac"], "{name}");
+        mock_elapsed_time(Duration::from_millis(600));
+        assert_eq!(c.press(button), [does], "{name}");
+        mock_elapsed_time(Duration::from_millis(600));
     }
 }
 
