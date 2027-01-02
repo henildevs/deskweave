@@ -69,6 +69,7 @@
 - Where Weave asks you to allow it in the System Settings, it also says what to do when it is missing in the list, or when its switch
   is on and does nothing.
 - `scripts/mac-app.sh` takes the permissions of an older build away, so that no old switch stays in the System Settings that does nothing.
+- The download is 6.8 MB instead of 8.4.
 - The icon in the menu bar needs less memory: on a Mac with Apple silicon and macOS 26 about 7 MB of its own instead of 10.
 - The app needs much less of the processor while something moves in it. On a Mac with Intel it is about 15 ms for each picture of a moving ribbon
   instead of 48, and 33 instead of 65 while a page changes. In a large app it is 34 instead of 129. Before, each small change drew and converted

@@ -19,7 +19,9 @@ fn main() {
         let scale = has("KVM").then_some("api-ms-win-shcore-scaling-l1-1-1");
         // These come when `main` has said where Windows looks for libraries.
         let late = ["advapi32", "powrprof"];
-        for library in late.iter().chain(wanted).copied().chain(scale) {
+        let screen = has("SCREEN").then_some(["userenv", "wtsapi32"]);
+        let wanted = late.iter().chain(wanted).copied().chain(scale);
+        for library in wanted.chain(screen.into_iter().flatten()) {
             println!("cargo:rustc-link-arg-bin=deskweaved=/DELAYLOAD:{library}.dll");
         }
         println!("cargo:rustc-link-arg-bin=deskweaved=delayimp.lib");

@@ -102,12 +102,14 @@ helpers="$app/Contents/Helpers/$(basename "$app" .app)"
 inner="$helpers Icon.app"
 programs=(deskweave deskweaved deskweave-ui deskweave-icon)
 if [ -d "$helpers Screen.app" ]; then programs+=(deskweave-media); fi
+files=()
 for program in "${programs[@]}"; do
   file="$app/Contents/MacOS/$program"
   case $program in
     deskweave-icon) file="$inner/Contents/MacOS/$program" ;;
     deskweave-media) file="$helpers Screen.app/Contents/MacOS/$program" ;;
   esac
+  files+=("$file")
   its=$(lipo -archs "$file" | xargs -n 1 | sort | xargs)
   [ "$its" = "$kinds" ] || no "$program is for \"$its\", not for \"$kinds\""
   # What is built at home could carry somebody's name. This says only that there is one.
@@ -122,7 +124,7 @@ for program in "${programs[@]}"; do
     if [ -z "$oldest" ] || ! printf '%s\n' "$oldest" 13.0 | sort -V -C; then no "$program for $kind needs macOS \"$oldest\""; fi
   done
 done
-python3 "$(dirname "$0")/shipped.py" "$app/Contents/MacOS"/* "$inner/Contents/MacOS/deskweave-icon"
+python3 "$(dirname "$0")/shipped.py" "${files[@]}"
 has() { # <Info.plist> <key> <value>
   local its
   its=$(plutil -extract "$2" raw "$1")

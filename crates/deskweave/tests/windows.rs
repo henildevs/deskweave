@@ -53,6 +53,34 @@ fn nobody_else_can_read_key_and_settings() {
     assert_eq!(read_mode(&daemon.config_dir.join("config.json")), 0o600);
 }
 
+/// A file beside the program that is called like a library of Windows is never taken. All those here lack what is wanted.
+#[test]
+fn libraries_come_only_from_windows() {
+    let beside = DaemonGuard::new_temp();
+    let (program, wrong) = (
+        beside.path().join("deskweaved.exe"),
+        beside.path().join("wrong"),
+    );
+    std::fs::copy(DAEMON_BIN, &program).expect("a copy of the service");
+    let windows =
+        Path::new(&std::env::var_os("SystemRoot").expect("Windows has one")).join("System32");
+    std::fs::copy(windows.join("version.dll"), &wrong).expect("a library with little in it");
+    for file in std::fs::read_dir(windows).expect("the libraries of Windows") {
+        let name = file.expect("a file").file_name();
+        let kind = Path::new(&name)
+            .extension()
+            .map(|kind| kind.to_ascii_lowercase());
+        if kind.is_some_and(|kind| kind == "dll" || kind == "drv") {
+            std::fs::copy(&wrong, beside.path().join(name)).expect("a wrong library");
+        }
+    }
+    let daemon = DaemonGuard::start(DaemonOptions {
+        program: Some(program),
+        ..DaemonOptions::default()
+    });
+    assert!(daemon.run_cli(&["status"]).status.success());
+}
+
 /// Windows lets a program take over a port that is in use, if the first one does not forbid it.
 #[test]
 fn nobody_can_take_the_port_over() {
