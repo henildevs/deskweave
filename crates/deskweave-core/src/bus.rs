@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Cursor};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
@@ -18,7 +18,9 @@ use zbus::Message;
 use zbus::connection::socket::ReadHalf;
 use zbus::export::async_trait::async_trait;
 use zbus::export::serde::Serialize;
-use zbus::zvariant::{DynamicType, OwnedValue, Value};
+use zbus::message::Builder;
+use zbus::zvariant::serialized::Context as Order;
+use zbus::zvariant::{DynamicType, NATIVE_ENDIAN, OwnedValue, Value, to_writer};
 
 pub const BUS_NAME: &str = "org.freedesktop.DBus";
 pub const TIMEOUT: Duration = Duration::from_secs(3);
@@ -282,10 +284,11 @@ impl ReadHalf for Whole {
 }
 
 pub fn to_bus(method: &str, body: &(impl Serialize + DynamicType)) -> zbus::Result<Message> {
-    let message = Message::method_call("/org/freedesktop/DBus", method)?;
     // The bus of the system refuses a call without the interface.
-    let message = message.destination(BUS_NAME)?.interface(BUS_NAME)?;
-    message.build(body)
+    build(
+        start(BUS_NAME, "/org/freedesktop/DBus", BUS_NAME, method),
+        body,
+    )
 }
 
 pub fn call(
@@ -295,11 +298,31 @@ pub fn call(
     method: &str,
     body: &(impl Serialize + DynamicType),
 ) -> Message {
-    let build = || {
-        let message = Message::method_call(path, method)?;
-        message.destination(to)?.interface(interface)?.build(body)
-    };
-    build().expect("the names are right, and it is short")
+    let call = build(start(to, path, interface, method), body);
+    call.expect("the names are right, and it is short")
+}
+
+pub fn start<'a>(
+    to: &'a str,
+    path: &'a str,
+    interface: &'a str,
+    method: &'a str,
+) -> zbus::Result<Builder<'a>> {
+    let message = Message::method_call(path, method)?;
+    message.destination(to)?.interface(interface)
+}
+
+/// The same message as of [`Builder::build`], with less program: only what packs the body is there for each type of body.
+pub fn build(
+    message: zbus::Result<Builder<'_>>,
+    body: &(impl Serialize + DynamicType),
+) -> zbus::Result<Message> {
+    let (message, mut bytes) = (message?, Vec::new());
+    let order = Order::new_dbus(NATIVE_ENDIAN, 0);
+    // SAFETY: The handles go into the same message as the bytes.
+    let written = unsafe { to_writer(&mut Cursor::new(&mut bytes), order, body) }?;
+    // SAFETY: These are the bytes of a body with this signature, and its handles.
+    unsafe { message.build_raw_body(&bytes, body.signature(), written.into_fds()) }
 }
 
 pub fn serial(message: &Message) -> u32 {
@@ -355,6 +378,53 @@ pub fn response(message: &Message, request: &str) -> Option<Result<Results, u32>
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Serial apart: each message has its own. The same words for the place of each message.
+    fn is_as_the_builder_says(body: &(impl Serialize + DynamicType)) {
+        let bytes = |message: zbus::Result<Message>| {
+            let message = message.expect("a message");
+            let mut bytes = message.data().to_vec();
+            bytes[8..12].fill(0);
+            (bytes, message.data().fds().len())
+        };
+        let new = || start("org.a.B", "/a/b", "org.a.C", "Do");
+        let theirs = bytes(new().and_then(|message| message.build(body)));
+        assert_eq!(bytes(build(new(), body)), theirs, "{}", body.signature());
+    }
+
+    #[test]
+    fn a_message_is_the_one_of_the_builder() {
+        let path = zbus::zvariant::ObjectPath::from_static_str_unchecked("/a/session");
+        let inner = Options::from([("most", 7_u32.into()), ("text", "x".into())]);
+        let options = Options::from([
+            ("handle_token", "weave1".into()),
+            ("position", (1_i32, -2_i32, 3_i32, 4_i32).into()),
+            ("nested", inner.into()),
+        ]);
+        let none = Options::new();
+        is_as_the_builder_says(&());
+        is_as_the_builder_says(&"type='signal'");
+        is_as_the_builder_says(&"a rule".to_owned());
+        is_as_the_builder_says(&9_u32);
+        is_as_the_builder_says(&("org.a.B", 0_u32));
+        is_as_the_builder_says(&("org.a.B", "version"));
+        is_as_the_builder_says(&(&none,));
+        is_as_the_builder_says(&(&options,));
+        is_as_the_builder_says(&("", &options));
+        is_as_the_builder_says(&(&path, &options));
+        is_as_the_builder_says(&(&path, "", &options));
+        for barriers in [vec![], vec![&none, &options]] {
+            is_as_the_builder_says(&(&path, &options, barriers, 3_u32));
+        }
+        is_as_the_builder_says(&(vec!["org.a.look", ""],));
+        is_as_the_builder_says(&(Vec::<&str>::new(),));
+        let body = zbus::zvariant::StructureBuilder::new();
+        let body = body.add_field("parent").add_field(options);
+        is_as_the_builder_says(&body.build().expect("fields"));
+        // One with a handle has it, too.
+        let file = std::fs::File::open("/dev/null").expect("open");
+        is_as_the_builder_says(&(1_u32, zbus::zvariant::Fd::from(&file)));
+    }
 
     /// What an address may say of a bus that says `OK 12ab`, and whether it is that one.
     pub(crate) const NUMBERS: [(Option<&[u8]>, bool); 5] = [
