@@ -164,8 +164,18 @@ mod tests {
         assert_eq!(go(&mut desk, "running", 0).as_deref(), Some(w::IS_MOVING));
         assert_eq!(
             go(&mut desk, "running", 1 << 29).as_deref(),
-            Some("2 seconds left")
+            Some("1 file, 2 sec left")
         );
+        // A phone sends files only.
+        let coming = json!({ "transfers": [{ "id": 7, "direction": "in", "device": "b",
+            "kind": "file", "state": "running", "name": "a", "files": 1, "filesDone": 0,
+            "bytes": 1 << 30, "bytesDone": 1 << 29 }] });
+        desk.sent.clear();
+        for (kind, line) in [("laptop", "2 sec left"), ("phone", "1 file, 2 sec left")] {
+            desk.first()["type"] = json!(kind);
+            desk.hears("files", coming.clone());
+            assert_eq!(desk.known().sending.expect("it runs").how, line);
+        }
         let unknown = json!({ "transfers": [{ "id": 7, "direction": "in", "device": "b",
             "kind": "file", "state": "running", "name": "a", "bytes": null, "bytesDone": 1 << 30 }] });
         desk.hears("files", unknown);
@@ -477,7 +487,11 @@ mod tests {
                 "'a.txt': Le chemin d'accès est introuvable.",
                 "a.txt cannot be read. Is it ",
             ),
-            ("cannot_read", "something", "A file cannot be read. Is it "),
+            (
+                "cannot_read",
+                "something",
+                "A file could not be read. Is it ",
+            ),
             (
                 "no_answer",
                 "",

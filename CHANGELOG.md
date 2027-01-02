@@ -90,6 +90,8 @@
 - The map shows files that wait or did not all arrive below their computer: "Disconnected", "Not finished" or "Stopped", with
   how many are there. "Stop", "Send the rest" or "Send again" is on its screen. The reason is on its page.
 - While files are on their way, the picture of the screen where they arrive comes back from the left. An arrow is on both screens.
+  Below it stands how many are not there yet, and the time: "3 files, 2 min left".
+  If they come from another computer, only the time stands there.
 - What you sent is told there for ten seconds: "3 files arrived" with a tick, or "3 files sent" if the other device does not
   say whether it has them.
 

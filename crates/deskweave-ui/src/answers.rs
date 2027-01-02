@@ -1479,16 +1479,16 @@ mod tests {
             (
                 "raised_home",
                 "off",
-                "An administrator's program is in front here",
+                "An administrator's program was in front here",
             ),
             (
                 "locked_home",
                 "off",
                 "This computer was locked, or asked for permission",
             ),
-            ("remote_home", "off", "This computer is used from far away"),
+            ("remote_home", "off", "This computer was used from far away"),
             ("asleep_home", "off", "This computer went to sleep"),
-            ("places_home", "off", "This mouse cannot stay over there"),
+            ("places_home", "off", "This mouse could not stay over there"),
         ] {
             mac(&mut all)["features"]["kvm-receive"] = json!(on);
             all["kvm"]["lastEnd"] = json!({ "why": why, "device": "mac", "at": NOW });

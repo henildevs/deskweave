@@ -237,7 +237,7 @@ pub const IS_WAITING: &str = "Waiting";
 pub const GOES_ON: &str = "Goes on by itself if it is back within a day.";
 pub const MAY_COME: &str = "The rest may still come.";
 pub const IS_MOVING: &str = "On the way";
-pub const IS_COUNTING: &str = "Counting what is in it";
+pub const IS_COUNTING: &str = "Counting files";
 /// A folder is complete there only when its disk has all of it.
 pub const IS_SAVING: &str = "Being saved there";
 /// The name of a file. The dots come before its ending: that says what it is.
@@ -302,19 +302,23 @@ pub fn in_doubt(done: u64, files: u64, stopped: bool) -> &'static str {
 pub fn may_come(files: u64) -> String {
     format!("{files} may still come")
 }
-/// `folders`: how many of them are folders. `is_there`: as in [`so_far`].
-pub fn arrived(files: u64, folders: u64, is_there: bool) -> String {
-    let what = match (files, folders) {
+/// `folders`: how many of them are folders. Empty: some are.
+fn what(files: u64, folders: u64) -> &'static str {
+    match (files, folders) {
         (1, 0) => " file",
         (1, _) => " folder",
         (_, 0) => " files",
         _ if files == folders => " folders",
         _ => "",
-    };
-    format!(
-        "{files}{what} {}",
-        if is_there { "arrived" } else { "sent" }
-    )
+    }
+}
+/// `folders`: as in [`what`]. `is_there`: as in [`so_far`].
+pub fn arrived(files: u64, folders: u64, is_there: bool) -> String {
+    let (what, end) = (
+        what(files, folders),
+        if is_there { "arrived" } else { "sent" },
+    );
+    format!("{files}{what} {end}")
 }
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
@@ -340,13 +344,21 @@ pub fn lies_in(folder: &str) -> String {
 pub fn they_lie_in(folder: &str) -> String {
     format!("They are in {folder}.")
 }
-pub fn left(seconds: u64) -> String {
-    let (many, what) = match seconds {
-        0..120 => (seconds.max(1), "second"),
-        120..7200 => (seconds.div_ceil(60), "minute"),
-        _ => (seconds.div_ceil(3600), "hour"),
+/// `files`: so many are not there yet, and so many of these are folders. `None`: nobody knows that.
+pub fn left(files: Option<(u64, u64)>, seconds: u64) -> String {
+    let time = match seconds {
+        0..120 => format!("{} sec", seconds.max(1)),
+        120..7200 => format!("{} min", seconds.div_ceil(60)),
+        _ => format!("{} h", seconds.div_ceil(3600)),
     };
-    format!("{many} {what}{} left", if many == 1 { "" } else { "s" })
+    let all = files.map(|(files, folders)| (files, what(files, folders)));
+    let all = all.filter(|(_, what)| !what.is_empty());
+    let all = all.map(|(files, what)| format!("{files}{what}, {time}"));
+    // The map has room for 20 letters.
+    let has_room = |line: &String| line.len() <= 20;
+    let long = all.as_ref().map(|all| format!("{all} left"));
+    let line = long.filter(has_room).or(all.filter(has_room));
+    line.unwrap_or_else(|| format!("{time} left"))
 }
 pub fn cannot_read(name: &str) -> String {
     format!("{} cannot be read", file(name))
@@ -603,8 +615,8 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Often this is a password field. When that is done, go over the edge again.",
         ),
         "covered" => (
-            "Another app covers the whole screen",
-            "It may be a lock screen, so the pointer stays here. Close that app, then go over the edge again.",
+            "Another app covered the whole screen",
+            "It may have been a lock screen, so the pointer stayed here. Close that app, then go over the edge again.",
         ),
         "no_keyboard" => (
             // Only that the desktop did not give it in time, and not why.
@@ -655,21 +667,21 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         // Why a computer with Windows gives the pointer back.
         "raised" => (
-            "An administrator's program is in front there",
-            "Windows lets no other computer use it. Bring another program to the front there, then go over the edge again.",
+            "An administrator's program was in front there",
+            "Windows lets no other computer use it then. Bring another program to the front there, then go over the edge again.",
         ),
         "locked" => (
-            "It is locked, or asks for permission",
+            "It was locked, or asked for permission",
             "Answer there, with its own mouse. Then go over the edge again.",
         ),
         "remote" => (
-            "Somebody uses it from far away",
+            "Somebody used it from far away",
             "It can be controlled again when the remote desktop there is closed.",
         ),
         // A reason that only a later version knows.
         "not_now" => (
             "Your pointer came back",
-            "The other computer cannot be controlled right now.",
+            "The other computer could not be controlled.",
         ),
         // The same on the computer where it happened. Whoever reads it has just ended it. That it was locked, everybody there knows.
         "raised_here" => (
@@ -682,11 +694,11 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
         ),
         // The same while this computer controlled the other one, or was about to.
         "raised_home" => (
-            "An administrator's program is in front here",
+            "An administrator's program was in front here",
             concat!(
                 "Windows does not let ",
                 name!(),
-                " hear its keys, so your pointer stays here. Bring another program to the front, then go over the edge again."
+                " hear its keys, so your pointer stayed here. Bring another program to the front, then go over the edge again."
             ),
         ),
         "locked_home" => (
@@ -694,11 +706,11 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "So your pointer came back here. When that is done, go over the edge again.",
         ),
         "remote_home" => (
-            "This computer is used from far away",
+            "This computer was used from far away",
             "It can control others again when the remote desktop is closed.",
         ),
         "places_home" => (
-            "This mouse cannot stay over there",
+            "This mouse could not stay over there",
             "It tells places on the screen instead of steps, as a tablet or the mouse of a virtual machine does. Use an ordinary mouse or a touchpad.",
         ),
         "asleep_home" => (
@@ -767,7 +779,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "More than 1 000 000 items, more than 32 folders in each other, or a path that is too long.",
         ),
         "cannot_read" => (
-            "A file cannot be read",
+            "A file could not be read",
             "Is it still there, and may you open it?",
         ),
         // Of the daemon it is `no_answer` too, but there it is about an address.
@@ -805,7 +817,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             "Their disk takes too long to answer. Try again.",
         ),
         "drag_needs_control" => (
-            "Files cannot go over the edge yet",
+            "The files stayed here",
             concat!(
                 "A device that may control this computer has to be connected. ",
                 name!(),
@@ -813,7 +825,7 @@ pub fn why(word: &str) -> Option<(&'static str, &'static str)> {
             ),
         ),
         "drag_off" => (
-            "It gets no dragged files now",
+            "It got no dragged files",
             "Turn on “Files over the edge” for it.",
         ),
         "left_out" => ("Some files were left out", ""),
@@ -1437,6 +1449,11 @@ mod tests {
         // Each of these could be mixed up with another one.
         assert_eq!(short("Not enough room here"), "Not enough room");
         for (word, title) in [
+            ("covered", "Another app covered the whole screen"),
+            ("raised", "An administrator's program was in front there"),
+            ("locked", "It was locked, or asked for permission"),
+            ("remote", "Somebody used it from far away"),
+            ("drag_off", "It got no dragged files"),
             ("disk_full", "Not enough room here"),
             ("password_field", "macOS kept the keyboard"),
             ("no_keyboard", "Weave got no keyboard"),
@@ -1471,6 +1488,27 @@ mod tests {
             ("drag_needs_control", "Files stayed here"),
         ] {
             assert_eq!(super::short(why(word).expect(word).0), said);
+        }
+    }
+
+    #[test]
+    fn how_much_is_on_its_way_has_room_on_the_map() {
+        for (files, seconds, line) in [
+            (None, 5000, "84 min left"),
+            (None, 8000, "3 h left"),
+            (Some((1, 0)), 0, "1 file, 1 sec left"),
+            (Some((3, 0)), 120, "3 files, 2 min left"),
+            (Some((1, 1)), 9, "1 folder, 9 sec left"),
+            (Some((1, 1)), 45, "1 folder, 45 sec"),
+            (Some((12, 0)), 700, "12 files, 12 min"),
+            (Some((12, 12)), 8000, "12 folders, 3 h left"),
+            (Some((999, 0)), 45, "999 files, 45 sec"),
+            (Some((100_000, 0)), 45, "100000 files, 45 sec"),
+            (Some((100_000, 100_000)), 45, "45 sec left"),
+            (Some((3, 1)), 45, "45 sec left"),
+        ] {
+            assert_eq!(left(files, seconds), line);
+            assert!(line.len() <= 20, "{line}");
         }
     }
 
