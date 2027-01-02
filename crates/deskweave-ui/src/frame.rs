@@ -3,6 +3,8 @@
 //! What does nothing there is left out.
 use crate::{App, Frame, Shape, state::Act};
 use slint::ComponentHandle;
+#[cfg(target_os = "linux")]
+use slint::winit_030::WinitWindowAccessor;
 
 /// As the one for closing everywhere, with both others beside it.
 pub const THREE: Shape = Shape {
@@ -14,6 +16,7 @@ pub const THREE: Shape = Shape {
     thick: 1.4,
     corner: false,
     drawn: false,
+    framed: false,
     round: false,
     close: 1,
     maximize: 2,
@@ -47,10 +50,18 @@ pub const MAC: Shape = Shape {
     wide: 0.0,
     gap: 0.0,
     drawn: true,
+    framed: true,
     close: 0,
     maximize: 0,
     minimize: 0,
     ..THREE
+};
+/// KDE has a bar of its own above our line.
+pub const KDE: Shape = Shape {
+    line: 40.0,
+    wide: 32.0,
+    gap: 4.0,
+    ..MAC
 };
 /// As long as it has not said which ones it wants. [`gnome`] has them then.
 pub const GNOME: Shape = Shape {
@@ -112,7 +123,31 @@ pub fn put(app: &App, shape: Shape) {
     app.global::<Frame>().set_shape(shape);
 }
 
-/// `None`: only closing works, or it is not known yet what fits there.
+/// While the app is open.
+#[cfg(target_os = "linux")]
+pub fn change(app: &App, shape: Shape) {
+    if app.global::<Frame>().get_shape() != shape {
+        put(app, shape);
+        // Another button may lie under the pointer now.
+        app.invoke_shifted();
+    }
+}
+
+/// Puts on what fits this desktop. On KDE it gives what [`of_kde`] has to know.
+#[cfg(target_os = "linux")]
+pub fn start(app: &App) -> Option<Shape> {
+    let ours = app.global::<Frame>().get_shape();
+    let shape = of_this_desktop()?;
+    put(app, shape.clone());
+    (shape == KDE).then(|| {
+        // With its bar the app is not larger than elsewhere. KDE does not say how high that is: 36 is that of its own look.
+        let size = slint::LogicalSize::new(1060.0, 672.0 - 36.0);
+        app.window().set_size(size);
+        ours
+    })
+}
+
+/// `None`: only closing works.
 #[cfg(target_os = "linux")]
 pub fn of_this_desktop() -> Option<Shape> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -141,15 +176,69 @@ fn on(desktop: &str, has: impl Fn(&str) -> bool) -> Option<Shape> {
         // They do neither. Hyprland offers to maximize, also where its settings refuse it.
         () if is("sway") || is("i3") || is("Hyprland") => None,
         () if is("GNOME") => Some(GNOME),
-        () if is("KDE") && has("WAYLAND_DISPLAY") => None,
+        () if is("KDE") && has("WAYLAND_DISPLAY") => Some(KDE),
         () if is("niri") => Some(TWO),
         () => Some(THREE),
+    }
+}
+
+/// KDE answers before the first picture, and again when it changes its mind. `ours`: for where it draws no bar.
+#[cfg(target_os = "linux")]
+pub fn of_kde(app: &App, ours: &Shape) {
+    let told = app.window().with_winit_window(|window| {
+        // If the library had to draw a bar, the app is larger than its picture.
+        let whole = window.outer_size();
+        let has_room = whole != window.inner_size();
+        let has_bar = window.is_decorated() && !has_room;
+        let shape = kde(has_bar, window.fullscreen().is_some(), ours);
+        if !shape.framed {
+            // Slint would say it later, and the library would have asked KDE for room for a bar of its own.
+            window.set_decorations(false);
+        }
+        // The app gets that room, or it would be less high each time.
+        let size = (!shape.framed && has_room).then_some(whole);
+        if size.is_some() && window.is_maximized() {
+            // There only KDE gives a size, and it does when it is asked again.
+            window.set_maximized(false);
+            window.set_maximized(true);
+        }
+        (shape, size)
+    });
+    let Some((shape, size)) = told else { return };
+    if let Some(size) = size {
+        let size = slint::PhysicalSize::new(size.width, size.height);
+        app.window().set_size(size);
+    }
+    change(app, shape);
+}
+
+/// In full screen there is no bar, but it comes back after that: the app must not ask KDE to leave it out.
+#[cfg(target_os = "linux")]
+fn kde(has_bar: bool, is_full: bool, ours: &Shape) -> Shape {
+    match (has_bar, is_full) {
+        (true, false) => KDE,
+        (framed, _) => Shape {
+            framed,
+            ..ours.clone()
+        },
     }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn where_kde_draws_no_bar_the_app_has_its_own_button() {
+        let ours = TWO;
+        assert_eq!(kde(true, false, &ours), KDE);
+        for is_full in [false, true] {
+            assert_eq!(kde(false, is_full, &ours), ours);
+        }
+        let full = kde(true, true, &ours);
+        assert!(full.framed, "the bar would not come back");
+        assert_eq!((full.line, full.close), (ours.line, ours.close));
+    }
 
     #[test]
     fn a_desktop_has_only_the_buttons_that_work() {
@@ -165,7 +254,7 @@ mod tests {
             ("", "NIRI_SOCKET", Some(TWO)),
             ("GNOME", "", Some(GNOME)),
             ("ubuntu:GNOME", "WAYLAND_DISPLAY", Some(GNOME)),
-            ("KDE", "WAYLAND_DISPLAY", None),
+            ("KDE", "WAYLAND_DISPLAY", Some(KDE)),
             ("KDE", "", Some(THREE)),
             ("XFCE", "", Some(THREE)),
             // The name counts: this one was only started from sway.

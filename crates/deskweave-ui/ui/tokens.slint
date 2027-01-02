@@ -176,13 +176,15 @@ export global Loom {
 // The line on top of the app, and the buttons in it. frame.rs has one for each desktop.
 export struct Shape {
     line: length,
-    // Of one button, and from one to the next. No width: the app has the frame of the system, as on a Mac.
+    // Of one button, and from one to the next. No width: round ones of the system stand at the left, as on a Mac.
     wide: length, high: length, gap: length,
     icon: length, thick: float,
     // They stand in the corner of the app, as on Windows.
     corner: bool,
     // The system draws them, and hears what is pressed there.
     drawn: bool,
+    // The app has the frame of the system, as on a Mac and on KDE.
+    framed: bool,
     // Each on a round ground of its own, as far from the side as from the top. As on GNOME.
     round: bool,
     // Where each one stands: 1 is the last one at the right, -1 the first one at the left. Without one, 0: it does nothing on

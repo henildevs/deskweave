@@ -433,6 +433,9 @@ pub const NAMES: &[&str] = &[
     "bar-gnome-left-device",
     "bar-gnome-left-connect",
     "bar-gnome-left-question",
+    "bar-kde",
+    "bar-kde-device",
+    "bar-kde-connect",
 ];
 
 /// The page that is shown there. The others only have other buttons for the app itself.
@@ -457,7 +460,8 @@ fn bar(name: &str) -> Option<(&str, Shape)> {
             frame::gnome("close,minimize,maximize:"),
             "bar-gnome-left",
         ))
-        .or(of(frame::GNOME, "bar-gnome"))?;
+        .or(of(frame::GNOME, "bar-gnome"))
+        .or(of(frame::KDE, "bar-kde"))?;
     let page = match page {
         "-device" => "device",
         "-connect" => "code-types",
