@@ -1147,6 +1147,38 @@ mod tests {
         }
     }
 
+    /// The day that is said is that of the calendar here, and not that of the service.
+    #[test]
+    fn the_day_of_other_looks_is_the_one_here() {
+        // Eleven hours west of London. Friday, 25 December 2026, noon there.
+        let here = |at: i64| {
+            let number = (at - 11 * 3600).div_euclid(86_400);
+            let day = (number - 20_812) as i32 + 25;
+            Some(Clock {
+                year: 2026,
+                month: 12,
+                day,
+                hour: 1,
+                minute: 0,
+                number,
+            })
+        };
+        let now = 20_812 * 86_400 + 43_200;
+        for (first, many, said) in [
+            (now - 3 * 86_400, 1, ", and 1 more time on Tuesday"),
+            (now - 3 * 86_400, 4, ", and 4 more times since Tuesday"),
+            (
+                now - 9 * 86_400,
+                2,
+                ", and 2 more times since 16\u{a0}December",
+            ),
+        ] {
+            let it = json!({ "lastLook": now, "looks": [[first, many], [now, 1]] });
+            let says = last_look(&it, now as u64, here);
+            assert!(says.ends_with(said), "{says}");
+        }
+    }
+
     #[test]
     fn a_device_is_found_at_each_edge() {
         for place in [Place::Left, Place::Right, Place::Above, Place::Below] {
