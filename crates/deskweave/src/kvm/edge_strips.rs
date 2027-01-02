@@ -43,6 +43,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_man
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
 use super::crossing::{PUSH_GAP, desktop, in_top_corner, outer_edges, outward, position};
+use super::hyprland_lock;
 use super::lane::{EventKind, ScrollAxis};
 use super::receiver::{Edge, ScreenRect};
 use super::virtual_input::{in_memory, plain, scroll};
@@ -164,6 +165,7 @@ enum Done {
     Given,
     /// A strip got the keyboard and had not asked.
     NotAsked,
+    Unlocked,
 }
 
 /// What the desktop has, and what it told.
@@ -234,6 +236,8 @@ struct Desk {
     focus: Option<u32>,
     /// A strip was put back under the pointer, which rests there. To enter it is no touch.
     is_put_back: bool,
+    /// The same after an unlock: where, until the new strip there is shown.
+    unlocked_at: Option<Place>,
     /// The keyboard was taken for a push, and none came of it. A hand that pushes on without the key gets it for so long.
     rests: Option<Instant>,
     /// The last crossing brought no keyboard: another program has it for itself, such as an open menu.
@@ -456,6 +460,7 @@ impl Desk {
             taken: None,
             focus: None,
             is_put_back: false,
+            unlocked_at: None,
             rests: None,
             is_refused: false,
             back: None,
@@ -600,6 +605,36 @@ impl Desk {
         true
     }
 
+    /// Hyprland gives the keyboard to what lies under the pointer then, and if that is a strip, to nobody until the mouse
+    /// moves. When the strip goes, it looks again, and a new one takes nothing away.
+    fn unlocked(&mut self) {
+        let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
+        // After a second one at once the pointer was on a strip that is gone already.
+        if let Some(place) = strip.map(|s| s.place) {
+            (self.is_put_back, self.unlocked_at) = (true, Some(place));
+        }
+        // Else a click goes through them now, and `close` brings them back.
+        self.stale |= self.open.is_none();
+        for strip in std::mem::take(&mut self.strips) {
+            self.end(strip);
+        }
+    }
+
+    /// One pixel along the edge, and back. Hyprland 0.56 says only then that the pointer is on the new strip, and a push
+    /// straight outward does not move it.
+    fn nudge(&mut self, edge: Edge) {
+        let (x, y) = match edge {
+            Edge::Left | Edge::Right => (0.0, 1.0),
+            Edge::Top | Edge::Bottom => (1.0, 0.0),
+        };
+        if let Some(hand) = self.hand() {
+            for way in [1.0, -1.0] {
+                hand.motion(0, x * way, y * way);
+                hand.frame();
+            }
+        }
+    }
+
     /// KWin 5.27 gives the keyboard to a strip that is clicked, and to one that had it before a lock. Then no program gets
     /// what is typed. A desktop that gives it to each new strip keeps it so, as else this would never end.
     fn not_asked(&mut self) {
@@ -659,7 +694,11 @@ impl Desk {
             return;
         };
         strip.is_hidden = !is_shown;
-        let id = strip.id;
+        let (id, place) = (strip.id, strip.place);
+        // Another edge may be shown first, and along that one the pointer would leave its own.
+        if is_shown && self.unlocked_at.take_if(|at| *at == place).is_some() {
+            self.nudge(place.edge);
+        }
         if !is_shown && self.inside.as_ref().is_some_and(|i| i.strip == id) {
             self.over();
         }
@@ -870,6 +909,10 @@ impl Desk {
             nothing.destroy();
         }
         self.open = Some(Instant::now() + OPEN);
+        self.hand()
+    }
+
+    fn hand(&mut self) -> Option<&ZwlrVirtualPointerV1> {
         if self.hand.is_none() {
             let hands = self.hands.as_ref();
             self.hand = hands.map(|h| h.create_virtual_pointer(self.seat.as_ref(), &self.qh, ()));
@@ -882,7 +925,7 @@ impl Desk {
         // What was given on before the last has come here by now, or never will.
         self.ours.truncate(1);
         // Where all have gone, new ones come. The pointer gets into one also if it rests there, so a push is seen.
-        self.stale |= self.is_sticky;
+        self.stale = true;
         for strip in &self.strips {
             strip.surface.set_input_region(None);
             strip.surface.commit();
@@ -1467,6 +1510,7 @@ on!(WlCallback, Done, |desk, _callback, _event, done| {
         Done::GiveBack => desk.is_home(),
         Done::Given => desk.answered(),
         Done::NotAsked => desk.not_asked(),
+        Done::Unlocked => desk.unlocked(),
     }
 });
 
@@ -1493,6 +1537,14 @@ impl Desk {
                 self.inhibits = Some(registry.bind(name, 1, qh, ()));
             }
             "zwlr_virtual_pointer_manager_v1" => self.hands = Some(registry.bind(name, 1, qh, ())),
+            hyprland_lock::NAME => {
+                let qh = qh.clone();
+                hyprland_lock::on_unlock(registry, name, move |conn| {
+                    conn.display().sync(&qh, Done::Unlocked);
+                    // Nobody else does before the next event.
+                    let _ = conn.flush();
+                });
+            }
             "wp_cursor_shape_manager_v1" => self.shapes = Some(registry.bind(name, 1, qh, ())),
             _ => {
                 self.screens.add(registry, name, interface, version, qh);
@@ -2020,6 +2072,46 @@ pub(super) mod tests {
         desk.strips[0].since -= OPEN;
         enter(desk);
         assert!(desk.is_pushing);
+    }
+
+    #[tokio::test]
+    async fn after_an_unlock_there_are_new_strips() {
+        let (mut strips, asked) = at_an_edge().await;
+        let desk = &mut strips.desk;
+        // The other edge comes first, and the pointer is not there.
+        desk.edges = vec![Edge::Bottom, Edge::Right];
+        desk.strips[0].place.output = desk.screens.outputs[0].name;
+        let before = desk.strips[0].id;
+        desk.unlocked();
+        desk.unlocked();
+        desk.arrange();
+        assert!(desk.strips.len() == 2 && desk.strips.iter().all(|s| s.id != before));
+        desk.strips.reverse();
+        let output = desk.screens.outputs[0].output.clone();
+        for at in [1, 0] {
+            let shown = desk.strips[at].surface.clone();
+            desk.shown(&shown, &output, true);
+        }
+        // In 256ths of a pixel, one down and one up.
+        let moves = asked_of_the_hand(desk, &asked);
+        assert!(moves.ends_with(&[(0, 256), (0, 256_u32.wrapping_neg())]));
+        // No hand has touched it, so where a key is needed the keyboard stays with the program.
+        enter(desk);
+        assert!(!desk.is_pushing);
+        desk.moved(5.0, 0.0);
+        assert!(desk.is_pushing);
+        // The pointer was somewhere else, and comes later.
+        desk.left();
+        desk.unlocked();
+        desk.arrange();
+        enter(desk);
+        assert!(desk.is_pushing);
+        // A strip that is made while a click goes through would not get the pointer on Hyprland 0.57.
+        desk.open = Some(Instant::now() + OPEN);
+        desk.unlocked();
+        assert!(!desk.stale);
+        desk.close();
+        assert!(desk.stale);
     }
 
     /// Its release was told to nobody. It must not keep the pointer from a push, nor another button from its click.

@@ -395,6 +395,50 @@ fn a_change_of_the_network_ends_a_link_that_the_other_side_has_given_up() {
     println!("ran: the link ended after {:?}", begin.elapsed());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_without_its_address_waits_unless_another_one_comes() {
+    if std::env::var("DESKWEAVE_TEST_NETCHANGE").as_deref() != Ok("1") {
+        println!("skipped: set DESKWEAVE_TEST_NETCHANGE=1");
+        return;
+    }
+    let _addresses = ADDRESSES.lock().unwrap_or_else(PoisonError::into_inner);
+    const PHONE: &str = "00000000000000000000000000000078";
+
+    let _links = Cleanup(|| {
+        sudo("ip link del dw2");
+        sudo("ip link del dw3");
+    });
+    for line in [
+        "link add dw2 type dummy",
+        "link add dw3 type dummy",
+        "addr add 10.79.0.1/24 dev dw2",
+        "addr add 10.80.0.1/24 dev dw3",
+        "link set dw2 up",
+        "link set dw3 up",
+    ] {
+        done(&format!("ip {line}"));
+    }
+    let mut d = DaemonGuard::start(DaemonOptions {
+        discovery_targets_unset: true,
+        hears_network: true,
+        ..DaemonOptions::default()
+    });
+    d.address = [10, 79, 0, 1].into();
+    let cert = make_cert_with_cn(PHONE);
+    let _phone = RawLinkPeer::connect(&d, PHONE, "Phone", common::capabilities(), cert);
+    d.wait_for_link(PHONE);
+
+    let is_connected = || d.stderr_text().matches("disconnected").count() == 0;
+    done("ip addr del 10.79.0.1/24 dev dw2");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(is_connected(), "the address may come back");
+    done("ip addr add 10.81.0.1/24 dev dw2");
+    common::wait_for("the end of the link", Duration::from_secs(5), || {
+        !is_connected()
+    });
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn network_change_macos_sees_loopback_alias_event() {
