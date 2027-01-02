@@ -1296,6 +1296,11 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
     let was = desktop::in_front().filter(|(owner, _)| *owner == its);
     let was = was.expect("it is in front").1;
     let screen = desktop::screen();
+    // As `first_size` counts: at most 90 % of the screen, and our bar has 48 points.
+    let wide = 1280_f64
+        .min(screen.2 * 0.9)
+        .min((screen.3 * 0.9 - 48.0) * 640.0 / 400.0);
+    assert!((was.2 - wide).abs() < 2.0, "{was:?} on {screen:?}");
     let folder = tempfile::tempdir().expect("a folder");
     let colours =
         |x, y, width, height| desktop::colours(desktop::Area(x, y, width, height), folder.path());
@@ -1422,7 +1427,8 @@ async fn the_dock_offers_to_quit_the_view() {
     while desktop::dock(&format!("exists {its}")) != "true" {
         // On a rented Intel Mac with macOS 26 it shows nothing once a new app is there. `LINE` is looked at there, too.
         let names = desktop::dock("name of UI elements of list 1");
-        if names.contains("list 1") {
+        // With Apple silicon it has to answer: no other job asks it.
+        if names.contains("list 1") && cfg!(not(target_arch = "aarch64")) {
             println!("the Dock: skipped (it shows nothing on this Mac: {names})");
             return;
         }
