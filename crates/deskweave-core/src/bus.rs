@@ -419,6 +419,11 @@ pub(crate) mod tests {
         }
         is_as_the_builder_says(&(vec!["org.a.look", ""],));
         is_as_the_builder_says(&(Vec::<&str>::new(),));
+        // A pop-up.
+        let (title, actions) = ("Mine".to_owned(), vec!["a0", "Open"]);
+        is_as_the_builder_says(&(
+            "org.a.B", 7_u32, "", &title, &title, actions, &options, -1_i32,
+        ));
         let body = zbus::zvariant::StructureBuilder::new();
         let body = body.add_field("parent").add_field(options);
         is_as_the_builder_says(&body.build().expect("fields"));
