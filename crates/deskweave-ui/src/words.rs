@@ -1449,6 +1449,11 @@ mod tests {
         // Each of these could be mixed up with another one.
         assert_eq!(short("Not enough room here"), "Not enough room");
         for (word, title) in [
+            ("covered", "Another app covered the whole screen"),
+            ("raised", "An administrator's program was in front there"),
+            ("locked", "It was locked, or asked for permission"),
+            ("remote", "Somebody used it from far away"),
+            ("drag_off", "It got no dragged files"),
             ("disk_full", "Not enough room here"),
             ("password_field", "macOS kept the keyboard"),
             ("no_keyboard", "Weave got no keyboard"),

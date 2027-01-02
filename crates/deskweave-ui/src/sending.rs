@@ -166,6 +166,16 @@ mod tests {
             go(&mut desk, "running", 1 << 29).as_deref(),
             Some("1 file, 2 sec left")
         );
+        // A phone sends files only.
+        let coming = json!({ "transfers": [{ "id": 7, "direction": "in", "device": "b",
+            "kind": "file", "state": "running", "name": "a", "files": 1, "filesDone": 0,
+            "bytes": 1 << 30, "bytesDone": 1 << 29 }] });
+        desk.sent.clear();
+        for (kind, line) in [("laptop", "2 sec left"), ("phone", "1 file, 2 sec left")] {
+            desk.first()["type"] = json!(kind);
+            desk.hears("files", coming.clone());
+            assert_eq!(desk.known().sending.expect("it runs").how, line);
+        }
         let unknown = json!({ "transfers": [{ "id": 7, "direction": "in", "device": "b",
             "kind": "file", "state": "running", "name": "a", "bytes": null, "bytesDone": 1 << 30 }] });
         desk.hears("files", unknown);
