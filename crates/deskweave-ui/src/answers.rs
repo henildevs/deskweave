@@ -777,17 +777,44 @@ pub fn is_offline(all: &Value) -> bool {
     addresses.is_some_and(Vec::is_empty) && !entries(all).any(is_here)
 }
 
-/// When it looked at this screen the last time. Empty: it never did. `seconds`: how long, if that is known.
-/// `calendar`: `Clock::at`, which gives nothing without a time zone.
-fn last_look(at: &Value, seconds: &Value, now: u64, calendar: fn(i64) -> Option<Clock>) -> String {
-    let Some(at) = at.as_i64() else {
+/// When it looked at this screen the last time, and how many other looks there were. Empty: it never did.
+/// `it`: a paired computer, or a note. `calendar`: `Clock::at`, which gives nothing without a time zone.
+fn last_look(it: &Value, now: u64, calendar: fn(i64) -> Option<Clock>) -> String {
+    let Some(at) = it["lastLook"].as_i64() else {
         return String::new();
     };
-    let until = (seconds.as_i64()).and_then(|seconds| calendar(at.checked_add(seconds)?));
-    match (calendar(at), calendar(now as i64)) {
-        (Some(then), Some(now)) => w::day_of(&then, until.as_ref(), &now),
+    let until = it["lastLookFor"].as_i64();
+    let until = until.and_then(|seconds| calendar(at.checked_add(seconds)?));
+    let today = calendar(now as i64);
+    let when = match (calendar(at), &today) {
+        (Some(then), Some(now)) => w::day_of(&then, until.as_ref(), now),
         _ => w::ago(now.saturating_sub(at.unsigned_abs())),
+    };
+    // A clock that was never set gives no day. Weave is from 2026.
+    let (others, first) = other_looks(&it["looks"], at);
+    let first = first.filter(|first| *first >= 1_767_225_600);
+    let first = first.and_then(calendar).zip(today);
+    when + &w::more_looks(others, first.as_ref().map(|(first, now)| (first, now)))
+}
+
+/// How many looks there were beside the last one, and when the first of them began. `looks`: for each day when its first look
+/// began, and how many there were. `last`: when the last one began.
+fn other_looks(looks: &Value, last: i64) -> (u64, Option<i64>) {
+    let day = |at: i64| at.div_euclid(86_400);
+    let (mut others, mut first, mut is_out) = (0_u64, None, false);
+    for it in list(looks) {
+        let (Some(at), Some(mut many)) = (it[0].as_i64(), it[1].as_u64()) else {
+            continue;
+        };
+        if !is_out && day(at) == day(last) {
+            (many, is_out) = (many.saturating_sub(1), true);
+        }
+        if many > 0 {
+            others = others.saturating_add(many);
+            first = Some(first.map_or(at, |first: i64| first.min(at)));
+        }
     }
+    (others, first)
 }
 
 /// Whether a note says that it ended the pair.
@@ -854,7 +881,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             told: told(all, device),
             older: is_older(all, device),
             always_sees: device["screenAlways"] == true,
-            last_look: last_look(&device["lastLook"], &device["lastLookFor"], now, Clock::at),
+            last_look: last_look(device, now, Clock::at),
             ways: ["clipboard", "files"].map(|word| (word, way(device, word))),
             other_system: device["mac"] == !cfg!(target_os = "macos"),
             message: message(all, |m| m["device"] == id),
@@ -917,7 +944,7 @@ pub fn known(all: &Value, now: u64) -> Known {
             names.collect()
         }),
         gone: list(&all["devices"]["gone"]).next().map(|it| {
-            let when = last_look(&it["lastLook"], &it["lastLookFor"], now, Clock::at);
+            let when = last_look(it, now, Clock::at);
             let of = format!("read {} {}", it["lastLook"], text(&it["id"]));
             Problem {
                 text: w::forgot_us_after(&name(it), &when).into(),
@@ -1027,13 +1054,97 @@ mod tests {
             assert!(last.starts_with(said), "{days}: {last}");
         }
         for (at, said) in [(NOW - 3 * 3600, "3 hours ago"), (NOW - 86400, "1 day ago")] {
-            assert_eq!(last_look(&json!(at), &json!(60), NOW, |_| None), said);
+            assert_eq!(
+                last_look(&json!({ "lastLook": at, "lastLookFor": 60 }), NOW, |_| None),
+                said
+            );
         }
         all["devices"]["devices"][0]["lastLookFor"] = json!(14 * 60);
         let last = known(&all, NOW).devices[0].last_look.clone();
         assert!(last.starts_with("today from "), "{last}");
         all["devices"]["devices"][0]["lastLook"] = Value::Null;
         assert_eq!(known(&all, NOW).devices[0].last_look, "");
+    }
+
+    /// Every look that the service knows counts, whatever the clock says, and the last one is no other one.
+    #[test]
+    fn the_other_looks_are_counted() {
+        const DAY: i64 = 86_400;
+        let of = |from: Value, last: i64| other_looks(&from, last);
+        let last = 1_766_100_000;
+        for (from, said) in [
+            (Value::Null, (0, None)),
+            (json!([]), (0, None)),
+            (json!([[last, 1]]), (0, None)),
+            (json!([[last, 0]]), (0, None)),
+            (json!([[last - 60, 2]]), (1, Some(last - 60))),
+            (json!([[last - DAY, 1], [last, 1]]), (1, Some(last - DAY))),
+            (
+                json!([[last - DAY, 4], [last - 60, 3]]),
+                (6, Some(last - DAY)),
+            ),
+            // Nothing for 32 days, or for two years.
+            (
+                json!([[last - 32 * DAY, 1], [last, 1]]),
+                (1, Some(last - 32 * DAY)),
+            ),
+            (
+                json!([[last - 730 * DAY, 1], [last, 2]]),
+                (2, Some(last - 730 * DAY)),
+            ),
+            // A clock that was wrong: the earliest one is the first, wherever it stands.
+            (
+                json!([[last + DAY, 1], [last - DAY, 1], [last, 1]]),
+                (2, Some(last - DAY)),
+            ),
+            (json!([[last + DAY, 1], [last, 1]]), (1, Some(last + DAY))),
+            // The day of the last one is not there: all are others.
+            (json!([[last - DAY, 2]]), (2, Some(last - DAY))),
+            (json!([5, ["x", 1], [last, 1]]), (0, None)),
+            (
+                json!([[last - DAY, u64::MAX], [last, u64::MAX]]),
+                (u64::MAX, Some(last - DAY)),
+            ),
+        ] {
+            assert_eq!(of(from.clone(), last), said, "{from}");
+        }
+        // The last one was in 2030, and now it is not.
+        let ahead = 1_900_000_000;
+        let from = json!([[last - DAY, 2], [ahead, 1]]);
+        assert_eq!(of(from, ahead), (2, Some(last - DAY)));
+
+        // On the page and in the note.
+        let in_2026 = 1_798_200_000;
+        let mut it = json!({ "id": "mac", "paired": true, "lastLook": in_2026 });
+        it["looks"] = json!([[in_2026 - 3 * DAY, 2], [in_2026, 1]]);
+        let says = |it: &Value| {
+            let all = json!({ "devices": { "devices": [it], "gone": [it] } });
+            let known = known(&all, in_2026 as u64);
+            let page = known.devices[0].last_look.clone();
+            let note = known.gone.expect("a note").text.to_string();
+            assert!(note.ends_with(&format!("{page}.")), "{note}");
+            page
+        };
+        assert!(
+            says(&it).contains(", and 2 more times since "),
+            "{}",
+            says(&it)
+        );
+        // A clock that was never set counts, and gives no day.
+        for first in [0, 1_767_225_599] {
+            it["looks"] = json!([[first, 2], [in_2026, 2]]);
+            assert!(says(&it).ends_with(", and 3 more times"), "{}", says(&it));
+        }
+        it["looks"] = json!([[1_767_225_600, 2], [in_2026, 2]]);
+        assert!(says(&it).contains(", and 3 more times since "));
+        it["looks"] = json!([[in_2026, 1]]);
+        assert!(!says(&it).contains("more"));
+        // Without a time zone.
+        it["looks"] = json!([[in_2026 - DAY, 1], [in_2026, 1]]);
+        for (after, when) in [(3 * 3600, "3 hours"), (400 * DAY, "400 days")] {
+            let says = last_look(&it, (in_2026 + after) as u64, |_| None);
+            assert_eq!(says, format!("{when} ago, and 1 more time"));
+        }
     }
 
     #[test]

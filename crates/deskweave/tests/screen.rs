@@ -353,6 +353,54 @@ fn a_look_has_its_end_also_if_the_service_stops() {
     assert!(saved["lastLookFor"].is_u64(), "{:?}", saved["lastLook"]);
 }
 
+/// Each look counts from its first picture on, also if the service is killed during it. The note has them all.
+#[test]
+fn every_look_is_counted() {
+    let mut daemon = with(true);
+    let mut peer = RawLinkPeer::connect_and_pair(&daemon, ID, "Laptop");
+    // They may begin on two days.
+    let many = |looks: &Value| -> u64 {
+        let days = looks.as_array().into_iter().flatten();
+        days.map(|day| day[1].as_u64().expect("how many")).sum()
+    };
+    let first_app = app(&daemon);
+    asks(&peer, 1);
+    answers(&daemon, ID, 1, "always");
+    is_seen(&daemon, &peer, 1);
+    let saved = || {
+        let text = fs::read_to_string(daemon.trusted_path(ID)).expect("read");
+        many(&serde_json::from_str::<Value>(&text).expect("JSON")["looks"])
+    };
+    wait_until("it is saved", || saved() == 1);
+    daemon.crash();
+    drop(first_app);
+
+    let media = daemon.tmp.path().join("media");
+    let media = media.to_str().expect("a path of letters").to_owned();
+    let daemon = daemon.again(DaemonOptions {
+        allow: RIGHTS,
+        env: vec![("DESKWEAVE_MEDIA_PROGRAM", media)],
+        ..DaemonOptions::default()
+    });
+    let listed = || many(&daemon.find_device(ID).expect("listed")["looks"]);
+    assert_eq!(listed(), 1);
+    // Two in one second are one.
+    let first = daemon.find_device(ID).expect("listed")["lastLook"].as_i64();
+    wait_until("the next second", || Some(now_secs()) > first);
+    let _app = app(&daemon);
+    peer.connect_again(&daemon);
+    asks(&peer, 2);
+    is_seen(&daemon, &peer, 2);
+    wait_until("both count", || listed() == 2);
+    peer.send(&Packet::pair_reject());
+    let note = || {
+        let all = daemon.ipc_call("devices", json!({})).result;
+        all.expect("a list")["gone"][0].clone()
+    };
+    wait_until("the note", || note()["lastLookFor"].is_u64());
+    assert_eq!(many(&note()["looks"]), 2);
+}
+
 /// The other side was a moment faster, and the sign was still to be seen.
 #[test]
 fn stop_counts_also_when_it_comes_late() {

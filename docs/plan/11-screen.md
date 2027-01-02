@@ -18,6 +18,7 @@ It is in no version yet. How far each step is in `main` stands under [Steps](#st
 6. The page of the other computer says when it last looked: "Last looked today from 10:38 to 10:52", small, below "Sees your screen without asking", or below "Your screen" if
    that row is not there. While it looks: "Looks at it now", with Stop. It is there also when that computer is off, then as
    "Last looked at your screen today from 10:38 to 10:52". It never looked: no line.
+   If there were others, the line goes on: ", and 2 more times since 28 December", or ", and 1 more time on Monday". It does not say how long they took.
 
 ## Decisions
 
@@ -363,8 +364,13 @@ What cannot be prevented stands in the wiki: a photo of the screen, and that on 
   Days are those of the calendar here: today, yesterday, the name of the day up to 6 days back, then the date. Both times stand there, "from 10:38 to 10:52", or one if they are the same minute.
   Over midnight each has its day: "from yesterday at 23:50 to today at 00:20". A time that lies ahead, from a clock that was wrong, is shown as a date and never
   hidden. Without a time zone: "3 hours ago". The words are made when the page is drawn, so they need no timer; a page that nobody touches can say "today" for a while after midnight.
-  If the other computer ends the pair and had looked at this screen, a note stays: name, start and length, as `trusted/<ID>.gone`, for each computer one. The app says
+  If the other computer ends the pair and had looked at this screen, a note stays: name, start, length and the other looks, as `trusted/<ID>.gone`, for each computer one. The app says
   "The MacBook removed this computer. It last looked at your screen today from 10:38 to 10:52." until somebody presses OK, which deletes the file. It stands on Your desk and where the app opens when nobody is paired. What is wrong now goes first, and so does a pair that is being made; then the note is there again. It stays when the same computer pairs again, and gives it no right. Whoever is forgotten here leaves none.
+  **The other looks** are counted beside it, as `looks`: for each day when its first look began, and how many there were, the last one too. It is written with the
+  start, so nothing is written more often. The days are those of UTC there, and those of the calendar here in the words. At most 31 days on which it looked are kept:
+  a look on one more day takes the oldest away, and "since" moves with it. How long ago they are does not matter, nor how many there are on a day. A day whose clock was
+  set back is still there once. A start before 2026 is from a clock that was not set: it counts, and the line has no "since" then. A file without them begins with the last
+  look. The note has them, too, with those of a note that nobody has read yet; a new pair begins with none.
   This time and the one in the sign are written as the person here writes times: `LC_TIME` on Linux, the settings of Windows and of macOS.
 
 ## Budgets

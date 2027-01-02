@@ -308,7 +308,11 @@ fn no_row_is_stretched() {
     assert!(rows.get() > 300);
 }
 
-/// The longest words need two lines, and all of them can be read.
+const COUNTED: &str = "today from 14:02 to 14:03, and 2 more times since 28 December";
+/// So often in 31 days, if it begins again as soon as it may.
+const LONGEST_COUNT: &str = "from 30 September 2026 at 11:38 PM to 1 October 2026 at 12:22 AM, and 133920 more times since 28 September 2026";
+
+/// The longest words need more than one line, and all of them can be read.
 #[test]
 fn the_longest_last_look_is_whole() {
     for (situation, when) in [
@@ -328,9 +332,17 @@ fn the_longest_last_look_is_whole() {
             "screen-last",
             "from 30 September 2026 at 11:38 PM to 1 October 2026 at 12:22 AM",
         ),
+        (
+            "screen-last-old",
+            "today from 14:02 to 14:03, and 1 more time today",
+        ),
+        ("screen-last", COUNTED),
+        ("screen-last", LONGEST_COUNT),
+        ("screen-last-away", COUNTED),
+        ("screen-last-away", LONGEST_COUNT),
     ] {
-        // As `day_of` gives it.
-        let glued = [" AM", " PM", "to ", "1 O", "30 S"];
+        // As `day_of` and `more_looks` give it.
+        let glued = [" AM", " PM", "to ", "1 O", "30 S", "28 S", "28 D"];
         let when = glued.iter().fold(when.to_owned(), |when, part| {
             when.replace(part, &part.replace(' ', "\u{a0}"))
         });
@@ -347,7 +359,7 @@ fn the_longest_last_look_is_whole() {
                 c.nothing_leaves();
                 c.texts_are_whole(|_| false);
                 if let Some(folder) = std::env::var_os("PICTURES")
-                    && size.1 == 1100
+                    && (size.1 == 1100 || size == (380, 480))
                 {
                     let file = format!(
                         "{situation}-{}-{theme:?}-{}.png",
@@ -373,9 +385,13 @@ fn the_longest_note_is_whole() {
     // On Your desk, and where the app opens when nobody is paired any more.
     for (page, it, when) in [
         ("forgot-us", short, today),
+        ("forgot-us", short, COUNTED),
         ("forgot-us", &name, longest),
+        ("forgot-us", &name, LONGEST_COUNT),
         ("forgot-us-last", short, today),
+        ("forgot-us-last", short, COUNTED),
         ("forgot-us-last", &name, longest),
+        ("forgot-us-last", &name, LONGEST_COUNT),
     ] {
         let (mut known, open) = made_up::situation(page).unwrap();
         let says = words::forgot_us_after(it, when);
@@ -393,13 +409,20 @@ fn the_longest_note_is_whole() {
                     let (_, e) = texts.iter().find(|(text, _)| is_it(text)).expect(says);
                     e.accessible_description().unwrap()
                 };
-                let has_room = size != (380, 480) || when != longest || page != "forgot-us";
+                let has_room = size != (380, 480)
+                    || ![longest, LONGEST_COUNT].contains(&when)
+                    || page != "forgot-us";
                 assert_eq!(how(&says).contains("low"), !has_room, "{}", c.what);
                 how("OK");
                 if let Some(folder) = std::env::var_os("PICTURES")
-                    && size.1 == 640
+                    && (size.1 == 640 || size == (380, 480))
                 {
-                    let file = format!("{page}-{}-{theme:?}-{}.png", it.len(), size.0);
+                    let file = format!(
+                        "{page}-{}-{}-{theme:?}-{}.png",
+                        it.len(),
+                        when.len(),
+                        size.0
+                    );
                     let file = std::path::Path::new(&folder).join(file);
                     made_up::picture(&c.app, file.to_str().unwrap()).unwrap();
                 }
@@ -429,10 +452,13 @@ fn a_time_is_never_torn_apart() {
 #[test]
 fn when_it_last_looked_goes_on_with_the_row_above() {
     for (name, said) in [
-        ("screen-last", "Last looked today from 10:38 to\u{a0}10:52"),
+        (
+            "screen-last",
+            "Last looked today from 10:38 to\u{a0}10:52, and 2 more times since 12\u{a0}December",
+        ),
         (
             "screen-last-asks",
-            "Last looked yesterday from 10:38 to\u{a0}10:52",
+            "Last looked yesterday from 10:38 to\u{a0}10:52, and 1 more time on Monday",
         ),
         ("screen-seen", "Looks at it now"),
     ] {

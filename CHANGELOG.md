@@ -128,6 +128,8 @@
 - When a screen is unplugged on Windows just as you go to another one, you see one that is still there.
   Before, the picture could end.
 - If the scale of the display changes on Windows, the view keeps its size, also when it is minimized or as large as the screen.
+- The line that says when another computer last looked at your screen also says how many other looks there were, and since when,
+  but not how long they took: "today from 14:02 to 14:03, and 2 more times since 28 December".
 
 **Smaller**
 
