@@ -1061,6 +1061,11 @@ fn puts_it_away(window: &str, screen: &str) {
             app.global::<deskweave_ui::Frame>().get_maximized() == is
         });
     }
+    // The portal has said what GNOME wants. This is another desktop.
+    until("all three buttons, and a double click as ever", |d| {
+        assert_eq!(d.twice, Act::Maximize);
+        shape(d) == frame::THREE
+    });
     assert_eq!(press(0, "WM_CHANGE_STATE")[0], 3, "3 is an icon");
     until("it is remembered", |d| d.minimized);
     xdotool(&["windowfocus", window]);
@@ -1098,18 +1103,17 @@ fn one_again() {
         puts_it_away(&window, &screen);
 
         // The desktop changes the buttons of the app again and again. The last one counts, and they rest then.
-        let shape = |d: &Desk| d.app.upgrade().map(|app| app.global::<Frame>().get_shape());
-        let (before, draws) = look(move |d| (shape(d), d.draws));
+        let (before, draws) = look(|d| (shape(d), d.draws));
         for layout in [":close", "close:"].repeat(500) {
             looks::tell_line(|line| line.shape = Some(frame::gnome(layout)));
         }
-        until("the last one counts, and it rests", move |d| {
+        until("the last one counts, and it rests", |d| {
             let app = d.app.upgrade().expect("a window");
-            shape(d) == Some(frame::gnome("close:")) && app.global::<Do>().invoke_waits(true)
+            shape(d) == frame::gnome("close:") && app.global::<Do>().invoke_waits(true)
         });
         let more = look(|d| d.draws) - draws;
         assert!(more < 100, "it drew {more} times");
-        looks::tell_line(|line| line.shape = before);
+        looks::tell_line(|line| line.shape = Some(before));
 
         // A second start ends by itself.
         let again = |role| {
@@ -1127,7 +1131,11 @@ fn one_again() {
         let pid = daemon_pid().to_string();
         let kill = |signal: &str| Command::new("kill").args([signal, &*pid]).status();
         assert!(kill("-STOP").expect("kill").success());
-        let mut silent = again("real::silent");
+        // On GNOME.
+        let mut silent = window_for(&std::env::current_exe().expect("a path"), "real::silent")
+            .env("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+            .spawn()
+            .expect("it starts");
         wait_for("it does not answer");
         assert!(kill("-CONT").expect("kill").success());
         assert!(silent.wait().expect("a child").success());
@@ -1388,6 +1396,11 @@ fn silent() {
             let shown = d.app.upgrade().is_some_and(|app| app.window().is_visible());
             shown && view(&d.known(), &d.open).bar.text.starts_with(w::SILENT)
         });
+        until("the buttons that GNOME has", |d| {
+            shape(d) == frame::gnome("close:maximize")
+        });
+        in_window(|d| d.act(Act::Maximize, "line"));
+        until("a double click puts it away there", |d| d.minimized);
         tell("it does not answer", "");
     });
 }
@@ -1439,11 +1452,19 @@ struct Dark;
 #[zbus::interface(name = "org.freedesktop.portal.Settings")]
 impl Dark {
     fn read_one(&self, _group: &str, key: &str) -> zbus::fdo::Result<zbus::zvariant::OwnedValue> {
+        let text = |it: &'static str| Ok(zbus::zvariant::Str::from_static(it).into());
         match key {
             "color-scheme" => Ok(1u32.into()),
+            "button-layout" => text("close:maximize"),
+            "action-double-click-titlebar" => text("minimize"),
             _ => Err(zbus::fdo::Error::Failed("no such setting".into())),
         }
     }
+}
+
+fn shape(d: &Desk) -> deskweave_ui::Shape {
+    let app = d.app.upgrade().expect("a window");
+    app.global::<Frame>().get_shape()
 }
 
 fn is_dark(d: &Desk) -> bool {

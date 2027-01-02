@@ -249,7 +249,9 @@ export component IconButton inherits Pressable {
 
 // The buttons of the app itself. It lies over the page and takes nothing from it.
 export component Captions inherits Rectangle {
+    // Of what lies below those at the right, and at the left.
     in property <Ink> ink;
+    in property <Ink> ink-left;
     // How far the last one is from the edge, if they do not stand in the corner.
     in property <length> edge;
     // They need a ground of their own, because anything may lie under them.
@@ -281,11 +283,11 @@ export component Captions inherits Rectangle {
         size: Frame.shape.icon;
         thick: Frame.shape.thick;
         border-radius: Frame.shape.corner ? 0px : self.disc ? self.width / 2 : 9px;
-        ink: root.ink;
+        ink: at > 0 ? root.ink : root.ink-left;
         act: act;
         red: act == Act.close && Frame.shape.corner;
         disc: Frame.shape.round;
-        below: root.on-picture ? root.ground : root.ink.surface;
+        below: root.on-picture ? root.ground : self.ink.surface;
         icon: act == Act.close ? Icons.close : act == Act.minimize ? Icons.minimize : Frame.maximized ? Icons.restore : Icons.maximize;
         hint: act == Act.close ? Say.close : act == Act.minimize ? Say.minimize : Frame.maximized ? Say.restore : Say.maximize;
     }

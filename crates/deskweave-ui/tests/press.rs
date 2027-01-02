@@ -1385,6 +1385,41 @@ fn buttons_that_have_changed_places_rest_for_a_moment() {
     assert_eq!(c.press(at), ["Minimize "]);
 }
 
+/// The page of a device has a colour of its own. Buttons at the left stand on the map beside it.
+#[test]
+fn a_button_at_the_left_has_the_colour_of_what_lies_below_it() {
+    for theme in [Theme::Light, Theme::Dark] {
+        let of = |name| {
+            let c = open(name, theme, (1060, 640));
+            c.point(LogicalPosition::new(300.0, 620.0));
+            mock_elapsed_time(Duration::from_secs(1));
+            let all = captions(&c);
+            let spots = |it: &Rect| [(it.middle().x, it.y + 3.0), (it.middle().x, it.middle().y)];
+            let picture = c.draw();
+            let found: Vec<_> = all
+                .iter()
+                .flat_map(spots)
+                .map(|(x, y)| picture.at(x, y))
+                .collect();
+            found
+        };
+        assert_eq!(of("bar-gnome-left"), of("bar-gnome-left-device"));
+    }
+    // "Back" stands on that page, and needs no room for them. A finger need not meet the round ground itself.
+    let back = |name| {
+        let c = open(name, Theme::Light, (1060, 640));
+        Rect::of(&c.any("Back")[0]).x
+    };
+    assert!(near(
+        back("bar-gnome-left-device"),
+        back("bar-gnome-device")
+    ));
+    let c = open("bar-gnome-left", Theme::Light, (1060, 640));
+    let close = captions(&c)[0];
+    let beside = LogicalPosition::new(close.x - 4.0, close.y - 4.0);
+    assert_eq!(c.press(beside), ["Close "]);
+}
+
 /// Another computer may ask while one is being connected.
 #[test]
 fn a_question_over_a_page_of_connecting_shows_them_once() {

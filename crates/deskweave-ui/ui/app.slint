@@ -136,6 +136,8 @@ export component App inherits Window {
     // For the buttons of the app itself.
     property <bool> connects: root.page == Page.pair;
     property <length> beside: connects ? 9px : root.m - 9px;
+    // At the left end of the line, if the page of a device stands beside the map.
+    property <Ink> signs-left: root.page == Page.side && !root.narrow ? Look.plain : root.signs;
     property <Ink> signs: connects ? Dark.ink : root.page == Page.side ? Look.ink(root.right.tone) : Look.plain;
     property <int> downs: Do.downs;
     changed downs => { keys.focus(); }
@@ -185,6 +187,7 @@ export component App inherits Window {
             ground: Dark.ground;
             edge: root.beside;
             ink: root.signs;
+            ink-left: root.signs-left;
         }
 
         // What is said stands before the page here, so that the Tab key comes to it first.
@@ -283,6 +286,7 @@ export component App inherits Window {
             ground: Dark.ground;
             edge: root.beside;
             ink: root.signs;
+            ink-left: root.signs-left;
         }
 
         // Without a frame of the system it draws its own edge.
