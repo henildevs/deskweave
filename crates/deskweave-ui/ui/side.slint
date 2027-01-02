@@ -102,8 +102,8 @@ export component Side inherits Rectangle {
     property <string> title: part.title;
     changed title => { scroll.content-y = 0; }
     if part.takes && Drag.on == "": taker := Rectangle { border-width: 3px; border-color: root.ink.main; }
-    // Right of the round buttons of a Mac.
-    Back { x: root.narrow && Frame.wide == 0px ? 86px : root.m - 10px; y: (Frame.shape.line - 32px) / 2; width: self.preferred-width; ink: root.ink; act: Act.map; }
+    // Its sign stands where the line begins.
+    Back { x: (root.narrow ? Frame.start(root.m) : root.m) - 10px; y: (Frame.shape.line - 32px) / 2; width: self.preferred-width; ink: root.ink; act: Act.map; }
     HorizontalLayout {
         x: parent.width - self.width - Frame.room(root.m - 9px);
         y: (Frame.shape.line - 32px) / 2;

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! How the desktop looks: light or dark, its colour, its font, and how fast things blink and click. The portal says it, and
-//! says at once when it changes. Slint hears it from here, as it would bring the connection of `zbus` along.
+//! How the desktop looks: light or dark, its colour, its font, how fast things blink and click, and which buttons an app has
+//! on GNOME. The portal says it, and says at once when it changes. Slint hears it from here, as it would bring the connection
+//! of `zbus` along.
 use std::convert::Infallible;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use deskweave_core::bus::{
     Address, BUS_NAME, PATH, PORTAL, bus_address, call, is_from, new_owner, reply_to, serial,
@@ -12,8 +15,13 @@ use zbus::Message;
 use zbus::message::Type;
 use zbus::zvariant::Value;
 
+use deskweave_ui::{Frame, Shape, state::Act};
+use slint::ComponentHandle;
+
+use crate::{Desk, frame, in_window, later};
+
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
-const SETTINGS: [(&str, &str); 7] = [
+const SETTINGS: [(&str, &str); 9] = [
     ("org.freedesktop.appearance", "color-scheme"),
     ("org.freedesktop.appearance", "accent-color"),
     ("org.gnome.desktop.interface", "font-name"),
@@ -21,6 +29,11 @@ const SETTINGS: [(&str, &str); 7] = [
     ("org.gnome.desktop.interface", "cursor-blink-time"),
     ("org.gnome.desktop.peripherals.mouse", "double-click"),
     ("org.kde.kdeglobals.KDE", "DoubleClickInterval"),
+    ("org.gnome.desktop.wm.preferences", "button-layout"),
+    (
+        "org.gnome.desktop.wm.preferences",
+        "action-double-click-titlebar",
+    ),
 ];
 
 /// Before the first window. The thread sleeps until the desktop says something.
@@ -28,8 +41,15 @@ pub fn follow() {
     set_desktop_settings_source(|desktop| {
         let hears = desktop.clone();
         let follow = move || {
+            // Other desktops have these settings, too, where they mean nothing.
+            let is_gnome = frame::of_this_desktop() == Some(frame::GNOME);
             let hear = |heard| match heard {
                 Heard::Setting(setting) => hears.tell(setting),
+                Heard::Buttons(_) | Heard::Twice(_) if !is_gnome => {}
+                Heard::Buttons(layout) => {
+                    tell_line(|line| line.shape = Some(frame::gnome(&layout)))
+                }
+                Heard::Twice(action) => tell_line(|line| line.twice = Some(frame::twice(&action))),
                 Heard::All => hears.is_known(),
             };
             if let Ok(path) = bus_address() {
@@ -45,9 +65,51 @@ pub fn follow() {
     });
 }
 
+/// What was told of the line on top, and is not there yet.
+pub(super) struct Line {
+    pub shape: Option<Shape>,
+    twice: Option<Act>,
+    /// The app is going to look here.
+    comes: bool,
+}
+static LINE: Mutex<Line> = Mutex::new(Line {
+    shape: None,
+    twice: None,
+    comes: false,
+});
+
+/// A desktop can change them without a pause. If each change drew the page, the app would hear nothing else, and end.
+pub(super) fn tell_line(tell: impl FnOnce(&mut Line)) {
+    let mut line = LINE.lock().unwrap_or_else(PoisonError::into_inner);
+    tell(&mut line);
+    if !std::mem::replace(&mut line.comes, true) {
+        in_window(see_line);
+    }
+}
+
+fn see_line(desk: &mut Desk) {
+    let mut line = LINE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (shape, twice) = (line.shape.take(), line.twice.take());
+    line.comes = shape.is_some() || twice.is_some();
+    if line.comes {
+        later(Duration::from_millis(200), see_line);
+    }
+    desk.twice = twice.unwrap_or(desk.twice);
+    if let Some((app, shape)) = desk.app.upgrade().zip(shape)
+        && app.global::<Frame>().get_shape() != shape
+    {
+        frame::put(&app, shape);
+        // Another button may lie under the pointer now.
+        app.invoke_shifted();
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Heard {
     Setting(DesktopSetting),
+    /// Which buttons GNOME wants, and what a double click on the line does there.
+    Buttons(String),
+    Twice(String),
     /// The portal has answered all questions, or there is none.
     All,
 }
@@ -133,17 +195,17 @@ fn is_change(message: &Message) -> bool {
 }
 
 fn tell(at: usize, value: zbus::Result<Value<'_>>, hear: &mut impl FnMut(Heard)) {
-    if let Some(setting) = value.ok().and_then(|value| setting(at, value)) {
-        hear(Heard::Setting(setting));
+    if let Some(heard) = value.ok().and_then(|value| heard(at, value)) {
+        hear(heard);
     }
 }
 
-fn setting(at: usize, mut value: Value<'_>) -> Option<DesktopSetting> {
+fn heard(at: usize, mut value: Value<'_>) -> Option<Heard> {
     // `Read` wraps it once more.
     while let Value::Value(inner) = value {
         value = *inner;
     }
-    Some(match (at, value) {
+    Some(Heard::Setting(match (at, value) {
         (0, Value::U32(scheme)) => DesktopSetting::ColorScheme(scheme),
         (1, value) => {
             let (red, green, blue) = value.downcast_ref().ok()?;
@@ -153,8 +215,10 @@ fn setting(at: usize, mut value: Value<'_>) -> Option<DesktopSetting> {
         (3, Value::Bool(blinks)) => DesktopSetting::CursorBlink(blinks),
         (4, value) => DesktopSetting::CursorBlinkTime(number(&value)?),
         (5 | 6, value) => DesktopSetting::DoubleClick(number(&value)?),
+        (7, Value::Str(layout)) => return Some(Heard::Buttons(layout.to_string())),
+        (8, Value::Str(action)) => return Some(Heard::Twice(action.to_string())),
         _ => return None,
-    })
+    }))
 }
 
 /// KDE says each one as a text.
@@ -258,6 +322,8 @@ pub mod tests {
             ("org.gnome.desktop.interface", "cursor-blink") => false.into(),
             ("org.gnome.desktop.interface", "cursor-blink-time") => 1000.into(),
             ("org.kde.kdeglobals.KDE", "DoubleClickInterval") => "300".into(),
+            ("org.gnome.desktop.wm.preferences", "button-layout") => "close:".into(),
+            ("org.gnome.desktop.wm.preferences", "action-double-click-titlebar") => "none".into(),
             _ => return Err(zbus::fdo::Error::Failed("no such setting".into())),
         };
         Ok(value.try_into().expect("no handle"))
@@ -299,27 +365,39 @@ pub mod tests {
     }
 
     /// What it hears until the portal has said all, in the order of [`of`]: the portal of the test answers as it likes.
-    fn all(hear: &Receiver<Heard>) -> Vec<DesktopSetting> {
+    fn all(hear: &Receiver<Heard>) -> Vec<Heard> {
         let heard = std::iter::from_fn(|| match hear.recv_timeout(SOON) {
-            Ok(Heard::Setting(setting)) => Some(setting),
             Ok(Heard::All) => None,
+            Ok(heard) => Some(heard),
             Err(e) => panic!("the portal did not answer: {e}"),
         });
         let mut heard: Vec<_> = heard.collect();
-        let kind = std::mem::discriminant::<DesktopSetting>;
+        let kind = |it: &Heard| {
+            let setting = match it {
+                Heard::Setting(setting) => Some(std::mem::discriminant(setting)),
+                _ => None,
+            };
+            (std::mem::discriminant(it), setting)
+        };
         heard.sort_by_key(|it| of(0).iter().position(|other| kind(other) == kind(it)));
         heard
     }
 
-    fn of(number: u32) -> Vec<DesktopSetting> {
-        vec![
+    fn of(number: u32) -> Vec<Heard> {
+        let settings = [
             DesktopSetting::ColorScheme(number),
             DesktopSetting::AccentColor(0.5, 0.25, 1.0),
             DesktopSetting::FontName("Sans 11".into()),
             DesktopSetting::CursorBlink(false),
             DesktopSetting::CursorBlinkTime(1000),
             DesktopSetting::DoubleClick(300),
-        ]
+        ];
+        let line = [Heard::Buttons("close:".into()), Heard::Twice("none".into())];
+        settings
+            .map(Heard::Setting)
+            .into_iter()
+            .chain(line)
+            .collect()
     }
 
     #[test]
@@ -331,6 +409,12 @@ pub mod tests {
             assert_eq!(all(&hear), of(1), "{is_old}");
             change(&portal, None, 2);
             assert_eq!(hear.recv_timeout(SOON), Ok(scheme(2)));
+            let (group, key) = ("org.gnome.desktop.wm.preferences", "button-layout");
+            let body = (group, key, Value::from(":close"));
+            let told = portal.emit_signal(None::<&str>, PATH, INTERFACE, "SettingChanged", &body);
+            zbus::block_on(told).expect("told");
+            let heard = Heard::Buttons(":close".into());
+            assert_eq!(hear.recv_timeout(SOON), Ok(heard));
         }
     }
 

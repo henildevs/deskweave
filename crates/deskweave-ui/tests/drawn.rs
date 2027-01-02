@@ -597,6 +597,8 @@ fn everything_stands_on_the_margin() {
             c.w
         } else if c.what.starts_with("bar-its-own") {
             c.w - 155.0 // ours end before those that the system draws
+        } else if c.what.starts_with("bar-gnome") && !c.what.starts_with("bar-gnome-left") {
+            c.w - 11.0
         } else {
             c.w - c.m + 9.0
         };

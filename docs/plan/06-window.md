@@ -290,7 +290,7 @@ without a hint on hover.
 ### The buttons of the app itself
 
 The app draws the line at its top alone. `Frame.shape` in `ui/tokens.slint` says how high the line is and which buttons stand in it, and the
-Rust code sets it once before the app is shown (`src/frame.rs`). Without that there is only the one for closing.
+Rust code sets it before the app is shown (`src/frame.rs`). Without that there is only the one for closing.
 
 | Where | Buttons | Line |
 |---|---|---|
@@ -300,7 +300,8 @@ Rust code sets it once before the app is shown (`src/frame.rs`). Without that th
 | niri | maximize, close | 56 |
 | sway, i3, Hyprland | close | 56 |
 | macOS | its own three round ones, at the left end. In full screen they are gone | 52 |
-| GNOME, KDE on Wayland | close, until each has what fits there | 56 |
+| GNOME | those of GNOME's own setting, at the side where it has them. Without a setting only close, at the right. Each on a round ground of 24 | 46 |
+| KDE on Wayland | close, until it has what fits there | 56 |
 
 - On Windows 11 the frame of Windows reaches below the picture of the app at the top, and a small black window of ours in the corner keeps the
   picture away from its buttons (`src/windows_bar.rs`). So the menu for placing an app opens over "maximize". The ground of the buttons follows
@@ -311,7 +312,13 @@ Rust code sets it once before the app is shown (`src/frame.rs`). Without that th
   and at the left edge in full screen. A double click on the line does what the System Settings say: zoom, minimize or nothing. In full screen it does
   nothing. An empty toolbar would also give them this place, but on macOS 15 it swallows the clicks on our line. While another program is in front
   they are grey, in the look that was chosen in the app.
-- A double click on the free part of the line maximizes, or leads back, where that button is. Both clicks have to meet the line: one for a button
+- On GNOME the settings portal says `button-layout` and `action-double-click-titlebar` (`src/looks.rs`), at the start and at each change, also while
+  the app is open. What is left of the colon stands at the left. Words that we do not know count for nothing, and closing is always there, at the
+  right if the setting does not name it. If nobody answers, it is only closing. The app follows at most five times a second, and buttons wait half a
+  second after they have changed places. The portal says the same on some other desktops, but there it is not used. "Your desk" and "Back" begin right
+  of buttons at the left.
+- A double click on the free part of the line maximizes, or leads back, where the desktop can do that. On GNOME it does what its setting says:
+  maximize, minimize, or nothing. What else can be set there, such as a menu, does nothing. Both clicks have to meet the line: one for a button
   that has gone since does not count.
 - The buttons work while a question waits, but only with the mouse: the Tab key stays in the question.
 - They rest for half a second after the page has turned, as all buttons do: a double click on close must not answer the question that it brings up.
@@ -319,6 +326,8 @@ Rust code sets it once before the app is shown (`src/frame.rs`). Without that th
 - Closing from outside, as with Alt+F4 or the button of Windows 11 or a Mac, waits only where a question has just come.
 - The buttons of a page and of a question also wait half a second after the app has changed its size, has come to the front, or, on Windows, a
   Mac and with X11, is to be seen again after it was minimized or covered.
+- With X11 the app draws itself again when it gets the keyboard or the pointer. While it is minimized Slint gives up what is due, and some
+  desktops, such as GNOME, do not ask for a new picture when it is back.
 - They stand there once for all pages, and the Tab key reaches them last. Over a question they stand once more, in the same place.
 - **Wayland lets no program end its own minimizing.** When the app is started again, it takes its window away and shows a new one of the same size, but
   only if nobody has looked at the app since our button was pressed.
