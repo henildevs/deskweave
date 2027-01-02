@@ -2456,6 +2456,48 @@ fn a_program_that_never_ends_its_answer_does_not_stop_the_clipboard() {
     assert!(took < Duration::from_secs(4), "asked after {took:?}");
 }
 
+/// Later changes of the window that has read it are its own.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_large_copy_is_over_when_all_of_it_was_read() {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+    let name = "a_large_copy_is_over_when_all_of_it_was_read";
+    let Some(_guard) = alone(name).filter(|(mode, _)| mode == "x11") else {
+        return;
+    };
+    // More than fits in one message.
+    let size = 17_000_000;
+    let (rt, mut backend) = open_backend();
+    backend.set_image(&std::rc::Rc::new(vec![7; size]));
+    let reader = X11SlowOwner::start();
+    let (window, property) = (reader.window, reader.data);
+    let [selection, png] = [reader.clipboard, reader.atom("image/png")];
+    let asked = (reader.conn).convert_selection(window, selection, png, property, 0_u32);
+    asked.expect("ask").check().expect("ask");
+    let mut piece = || {
+        let next =
+            async { tokio::time::timeout(Duration::from_millis(5), backend.next_change()).await };
+        let _ = rt.block_on(next);
+        // It is taken away with the reading, which asks for the next one.
+        let piece = (reader.conn).get_property(true, window, property, AtomEnum::ANY, 0, u32::MAX);
+        let piece = piece.expect("read").reply().expect("read");
+        (piece.type_ != x11rb::NONE).then_some(piece.value)
+    };
+    assert_eq!(common::until_some("its size", &mut piece).len(), 4);
+    let mut read = 0;
+    loop {
+        match common::until_some("a piece", &mut piece).len() {
+            0 => break,
+            more => read += more,
+        }
+    }
+    assert_eq!(read, size);
+    for _ in 0..50 {
+        assert_eq!(piece(), None, "nobody asks any more");
+    }
+}
+
 /// GNOME Shell crashes if it refuses a question of a window that is gone.
 #[test]
 #[cfg(target_os = "linux")]
