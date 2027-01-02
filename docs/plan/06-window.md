@@ -216,7 +216,7 @@ and button starts on the left margin of its area and ends on its right margin. N
 
 | Part | Rule |
 |---|---|
-| Window | 1060 by 640 at first, at least 380 by 480. The size is not remembered. |
+| Window | 1060 by 672 at first, with KDE's bar both together, and at least 380 by 480. The size is not remembered. |
 | Header | 56 high. Left the title, right the buttons 32 by 32, the last one with its drawn edge on the margin. |
 | Map | A neutral surface. Up to five screens: left, this one, right, above, below. **All in one size**, 16:10, so that edges and names form lines. What is there stands in the middle, also two computers; while one is held, the map makes room for all five places. Below each its name in the middle, with a dot: filled = connected, ring = not here, accent = needs you. A few words below the name say what is not as the dot promises (21a). The name of the open device stands on a filled ground, that below the pointer on a weaker one, also in the row of phones. A ring stands only where files would go, or where the keyboard is. The page of who gets the files has a frame meanwhile, as in a narrow window it covers the map. The screen of one that is not here is dark, with a crossed-out Wi-Fi sign, and "Disconnected" stands below it; not if everything is turned off. Why the pointer came back is said as it was ("An app blocked it"), because it may be over. |
 | Shelf | Under a line at the bottom of the map: phones and computers without a place. |
@@ -301,7 +301,7 @@ Rust code sets it before the app is shown (`src/frame.rs`). Without that there i
 | sway, i3, Hyprland | close | 56 |
 | macOS | its own three round ones, at the left end. In full screen they are gone | 52 |
 | GNOME | those of GNOME's own setting, at the side where it has them. Without a setting only close, at the right. Each on a round ground of 24 | 46 |
-| KDE on Wayland | close, until it has what fits there | 56 |
+| KDE on Wayland | none of ours: KDE's own bar stands above our line. In full screen, and where KDE has no bar, close | 40, with close 56 |
 
 - On Windows 11 the frame of Windows reaches below the picture of the app at the top, and a small black window of ours in the corner keeps the
   picture away from its buttons (`src/windows_bar.rs`). So the menu for placing an app opens over "maximize". The ground of the buttons follows
@@ -318,6 +318,10 @@ Rust code sets it before the app is shown (`src/frame.rs`). Without that there i
   right if the setting does not name it. If nobody answers, it is only closing. The app follows at most five times a second, and buttons wait half a
   second after they have changed places. The portal says the same on some other desktops, but there it is not used. "Your desk" and "Back" begin right
   of buttons at the left.
+- On KDE with Wayland the app asks KDE for its bar (`xdg-decoration`). KDE answers before the first picture, and again when that changes, and we look
+  at each picture (`frame::of_kde`). So the app has its own button for closing again when KDE's bars are switched off. In full screen the app has it
+  too, without asking KDE for anything new, or the bar would not come back after that. Two things KDE does not tell: that a rule takes the bar away
+  from this one app, and that it leaves the bar out while an app is maximized. Then a double click on our line, Alt+F4 or Ctrl+Q helps.
 - A double click on the free part of the line maximizes, or leads back, where the desktop can do that. On GNOME it does what its setting says:
   maximize, minimize, or nothing. What else can be set there, such as a menu, does nothing. Both clicks have to meet the line: one for a button
   that has gone since does not count.
@@ -326,7 +330,7 @@ Rust code sets it before the app is shown (`src/frame.rs`). Without that there i
   When only the buttons of the page became others, they go on.
 - Closing from outside, as with Alt+F4 or the button of Windows 11 or a Mac, waits only where a question has just come.
 - The buttons of a page and of a question also wait half a second after the app has changed its size, has come to the front, or, on Windows, a
-  Mac and with X11, is to be seen again after it was minimized or covered.
+  Mac and with X11, is to be seen again after it was minimized or covered. Wayland does not say that: there they wait when it gets the keyboard while a question is open.
 - With X11 the app draws itself again when it gets the keyboard or the pointer. While it is minimized Slint gives up what is due, and some
   desktops, such as GNOME, do not ask for a new picture when it is back.
 - They stand there once for all pages, and the Tab key reaches them last. Over a question they stand once more, in the same place.
