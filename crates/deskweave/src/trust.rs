@@ -652,7 +652,8 @@ impl TrustStore {
     fn leave_note(&mut self, device_id: &str, mut gone: Gone) {
         if let Some(before) = self.gone.remove(device_id) {
             let looks = std::mem::replace(&mut gone.looks, before.looks);
-            for (at, many) in looks {
+            // With the same last look it is the same pair: the service ended after the note, and before the pair was gone.
+            for (at, many) in looks.into_iter().filter(|_| before.at != gone.at) {
                 count(&mut gone.looks, at, many);
             }
         }
@@ -1449,6 +1450,10 @@ pub(crate) mod tests {
         for at in [day(0), day(1), day(1) + 9] {
             store.looked(&id, at, None, None);
         }
+        // The service ends before the pair is gone, and hears the end once more.
+        store.ended_there(&id);
+        saving::all_until(Turn::Later).wait().expect("all");
+        store = TrustStore::load(tmp.path()).expect("load");
         end(&mut store);
         let first = [(day(0), 1), (day(1), 2)];
         says(&store, day(1) + 9, &first);
@@ -1634,7 +1639,7 @@ pub(crate) mod tests {
         store.looked(&id, 5, None, None);
         end(&mut store);
         ends();
-        assert_eq!(load().gone_json(), says(None, "Mine", 2));
+        assert_eq!(load().gone_json(), says(None, "Mine", 1));
 
         // Somebody took the file away, or has read the note: then the end of the look does not bring it back.
         fs::remove_file(&note).expect("remove");
