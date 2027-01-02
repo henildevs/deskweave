@@ -97,9 +97,9 @@ export component App inherits Window {
     preferred-height: 672px; // the settings down to "Turn off for now", and "Done"
     min-width: 380px;
     min-height: Math.min(480px, room);
-    no-frame: true;
+    no-frame: Frame.wide > 0px;
     // Else the outermost pixels of a button in the corner would not press it.
-    property <bool> fills: root.maximized && Frame.shape.maximizes;
+    property <bool> fills: !root.no-frame || (root.maximized && Frame.shape.maximizes);
     changed fills => { Frame.maximized = root.fills; }
     // Something else lies under the pointer then, and the second click of a double click was not for that.
     changed width => { root.waits(); }
@@ -214,7 +214,8 @@ export component App inherits Window {
         if root.side-width < root.width && root.page != Page.pair: Rectangle {
             x: 0;
             width: root.width - root.side-width;
-            Words { x: root.m; y: (Frame.shape.line - 20px) / 2; text: Say.desk; font-weight: 600; }
+            // Right of the round buttons of a Mac. In full screen it has none.
+            Words { x: root.no-frame || root.full-screen ? root.m : 96px; y: (Frame.shape.line - 20px) / 2; text: Say.desk; font-weight: 600; }
             HorizontalLayout {
                 x: parent.width - self.width - (root.page == Page.side ? root.m - 9px : Frame.room(root.m - 9px));
                 y: (Frame.shape.line - 32px) / 2;
@@ -280,7 +281,7 @@ export component App inherits Window {
             ink: root.signs;
         }
 
-        // The window has no frame of the system, so it draws its own edge.
+        // Without a frame of the system it draws its own edge.
         Rectangle { visible: !root.fills; border-width: 1px; border-color: Look.dark ? #ffffff1f : #0000001f; }
         Hint { }
     }

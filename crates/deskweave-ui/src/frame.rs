@@ -38,6 +38,15 @@ pub const WINDOWS_ITSELF: Shape = Shape {
     drawn: true,
     ..WINDOWS
 };
+/// A Mac draws three round ones at the left end of our line.
+pub const MAC: Shape = Shape {
+    line: 52.0,
+    wide: 0.0,
+    gap: 0.0,
+    minimizes: false,
+    drawn: true,
+    ..THREE
+};
 
 /// Call it before the app is shown. Without it there is only the button for closing.
 pub fn put(app: &App, shape: Shape) {
