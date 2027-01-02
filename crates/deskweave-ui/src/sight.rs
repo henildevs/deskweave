@@ -132,6 +132,68 @@ mod tests {
     fn shown(desk: &Desk) -> View {
         view(&desk.known(), &desk.open)
     }
+    /// An eye only on the screen that was asked, and never while that computer looks here.
+    #[test]
+    fn the_eye_is_on_the_screen_that_was_asked() {
+        let stages = [
+            "question", "asked", "waits", "no_sign", "starts", "connects", "on", "ends",
+        ];
+        let map = |desk: &mut Desk| {
+            desk.open = Open::Map;
+            let mut other = desk.first().clone();
+            other["id"] = json!("c");
+            desk.add(other);
+            desk.all["kvm"] = json!({ "neighbours": { "right": "b", "left": "c" } });
+            let view = shown(desk);
+            let all = view.devices.iter().chain(&view.shelf);
+            let eyes = all
+                .filter(|d| d.sign == "screen")
+                .map(|d| (&*d.id, &*d.line));
+            let eyes: Vec<_> = eyes.map(|(id, line)| format!("{id} {line}")).collect();
+            (eyes, view.sight.press.text.to_string())
+        };
+        let asked = || vec![format!("b {}", w::WAITS_FOR_ANSWER)];
+        for stage in stages {
+            for (shows, seen) in [(false, false), (true, false), (true, true)] {
+                let desk = &mut with(stage, json!({ "shows": shows, "seen": seen }));
+                let (eyes, button) = map(desk);
+                if !shows && ["asked", "waits"].contains(&stage) {
+                    assert_eq!((eyes, &*button), (asked(), w::CANCEL), "{stage}");
+                } else {
+                    assert!(eyes.is_empty(), "{stage} {shows} {seen}: {eyes:?}");
+                }
+            }
+        }
+        // Files and what somebody has to do there come first, and without a place there is only the bar.
+        let desk = &mut with("waits", json!({ "shows": false }));
+        assert_eq!(map(desk).0, asked());
+        let mut known = desk.known();
+        let eyes = |known: &Known| {
+            let view = view(known, &Open::Map);
+            assert_eq!(view.sight.press.text, w::CANCEL);
+            let all = view.devices.iter().chain(&view.shelf);
+            all.filter(|d| d.sign == "screen").count()
+        };
+        assert_eq!(eyes(&known), 1);
+        let takes: [fn(&mut Known); 4] = [
+            |k| k.devices[0].emergency = true,
+            |k| k.devices[0].came = w::arrived(1, 0, true),
+            |k| {
+                k.sending = Some(Sending {
+                    to: "b".into(),
+                    ..Sending::default()
+                });
+            },
+            |k| k.devices[0].place = Place::Nowhere,
+        ];
+        for (at, take) in takes.into_iter().enumerate() {
+            let before = known.clone();
+            take(&mut known);
+            assert_eq!(eyes(&known), 0, "{at}");
+            known = before;
+        }
+    }
+
     fn last(desk: &mut Desk, why: &str, shows: bool, again: Option<u64>) {
         let mut last = json!({ "number": 7, "device": "b", "shows": shows, "why": why });
         if let Some(again) = again {
