@@ -903,6 +903,66 @@ async fn a_still_screen_stays_until_the_program_of_macos_dies() {
     assert_eq!(ended.as_deref(), Ok("broken"));
 }
 
+/// The real programs, each behind its fence, and two displays more than this Mac has.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn who_looks_goes_round_the_displays_of_a_mac() {
+    use std::process::{Command, Stdio};
+    if std::env::var("DESKWEAVE_TEST_SCREEN").as_deref() != Ok("macos") {
+        println!("the displays: skipped (requires DESKWEAVE_TEST_SCREEN=macos)");
+        return;
+    }
+    let _alone = DESKTOP.lock().await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let canvas = folder.path().join("canvas");
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/capture/macos/canvas.m");
+    let built = Command::new("clang")
+        .args(["-fobjc-arc", "-framework", "AppKit", "-framework"])
+        .args(["QuartzCore", source, "-o"])
+        .arg(&canvas)
+        .status();
+    assert!(built.expect("clang").success());
+    let made = ["display 1024 768 1 8 0", "display 1440 900 1 9 0"].map(|order| {
+        let mut made = Command::new(&canvas)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("it starts");
+        let orders = made.stdin.as_mut().expect("a line");
+        std::io::Write::write_all(orders, format!("{order}\n").as_bytes()).expect("an order");
+        let mut answer = [0];
+        let answers = made.stdout.as_mut().expect("a line");
+        std::io::Read::read_exact(answers, &mut answer).expect("an answer");
+        made
+    });
+    let mut show = End::new(Role::Show, "", &folder).await;
+    let mut view = End::new(Role::View, "round", &folder).await;
+    let port = view.port;
+    introduce(&mut show, &mut view, port).await;
+    for word in [
+        FromMedia::Connected,
+        FromMedia::Screens { of: 3 },
+        FromMedia::Drawing,
+    ] {
+        assert_eq!(show.hear().await, word);
+    }
+    // Twice round. Nothing moves on the two, so only the wish can bring them.
+    view.sees("all three", 30 * SECOND, |seen| {
+        let times = |what: &str| seen.iter().filter(|line| *line == what).count();
+        (1..=3).all(|n| times(&format!("screen {n} of 3")) > 1)
+            && times("size (1024, 768)") > 1
+            && times("size (1440, 900)") > 1
+    })
+    .await;
+    show.tell(&ToMedia::Stop).await;
+    assert_eq!(view.ends().await, "stopped");
+    for mut made in made {
+        // It ends with its line.
+        drop(made.stdin.take());
+        made.wait().expect("it ends");
+    }
+}
+
 /// With the permission. On macOS there is nothing to say of the question yet.
 #[cfg(target_os = "macos")]
 fn capture(ends: show::Ends) -> Result<Box<dyn show::Source>, deskweave_media::End> {
@@ -1225,7 +1285,8 @@ async fn a_person_can_use_the_view() {
     println!("a person: {was:?} with {colours} colours");
     assert!(colours > 20);
     // Between the words and the buttons the bar has only the colour of the other computer, here coral.
-    let bar = desktop::Area(was.0 + 400.0, was.1 + 40.0, 400.0, 16.0);
+    // On a screen with 1024 points it is 921 wide, and the buttons begin at 690.
+    let bar = desktop::Area(was.0 + 300.0, was.1 + 40.0, 300.0, 16.0);
     let bar = desktop::colours(bar, folder.path());
     assert!(
         matches!(bar[..], [[blue, green, red]] if red > green && green > blue && red - blue > 60),
@@ -1283,7 +1344,7 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
         return;
     }
     let _alone = DESKTOP.lock().await;
-    // With half the scale, so that it opens with twice the size, below its bar.
+    // With half the scale, so that it opens with twice the size, below its bar. On a small screen it is less.
     let small = "typing@640x400x60";
     let mut show = End::begin(Role::Show, small, None, None, 1.0, json!({})).await;
     let mut view = End::begin(Role::View, small, None, None, 1.0, json!(blocks())).await;
@@ -1295,6 +1356,11 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
     let was = desktop::in_front().filter(|(owner, _)| *owner == its);
     let was = was.expect("it is in front").1;
     let screen = desktop::screen();
+    // As `first_size` counts: at most 90 % of the screen, and our bar has 48 points.
+    let wide = 1280_f64
+        .min(screen.2 * 0.9)
+        .min((screen.3 * 0.9 - 48.0) * 640.0 / 400.0);
+    assert!((was.2 - wide).abs() < 2.0, "{was:?} on {screen:?}");
     let folder = tempfile::tempdir().expect("a folder");
     let colours =
         |x, y, width, height| desktop::colours(desktop::Area(x, y, width, height), folder.path());
@@ -1332,7 +1398,7 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
     };
     let coral = |bar: &[[u8; 3]]| matches!(bar, [[blue, green, red]] if red > green && green > blue && red - blue > 60);
     // The title of macOS and our bar.
-    let above = was.3 - 800.0;
+    let above = was.3 - was.2 * 400.0 / 640.0;
     assert!((70.0..90.0).contains(&above), "{was:?}");
     is_right(was, above);
     desktop::click(was.0 + 58.0, was.1 + 15.0);
@@ -1415,12 +1481,14 @@ async fn the_dock_offers_to_quit_the_view() {
     let port = view.port;
     introduce(&mut show, &mut view, port).await;
     are_connected(&mut show, &mut view).await;
-    let its = r#"UI element "deskweave-media" of list 1"#;
+    // macOS 26 shows the name of the bundle, macOS 15 that of the program.
+    let its = r#"(first UI element of list 1 whose name is "Screen" or name is "deskweave-media")"#;
     let begin = Instant::now();
     while desktop::dock(&format!("exists {its}")) != "true" {
-        // On a rented Mac with macOS 26 it shows nothing once a new app is there. `LINE` is looked at there, too.
+        // On a rented Intel Mac with macOS 26 it shows nothing once a new app is there. `LINE` is looked at there, too.
         let names = desktop::dock("name of UI elements of list 1");
-        if names.contains("list 1") {
+        // With Apple silicon it has to answer: no other job asks it.
+        if names.contains("list 1") && cfg!(not(target_arch = "aarch64")) {
             println!("the Dock: skipped (it shows nothing on this Mac: {names})");
             return;
         }
