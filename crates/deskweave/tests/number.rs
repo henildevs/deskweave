@@ -775,11 +775,16 @@ fn after_our_proof_the_service_says_wrong_whatever_comes() {
         let answer = deskweave_core::ipc::decode_response(&line).expect("decode");
         assert_eq!(why(&answer).as_deref(), Some("wrong"), "{instead:?}");
         peer.take();
+        // It says that it looks before it shows, and who types between the two hears "gone". It is away first, so that we see when
+        // it shows again.
+        peer.peer.send(&number::ready(number::State::Away));
+        wait_until("it is away", || daemon.number()["from"] == json!([]));
         // A fresh machine, which knows already that the service types.
         peer.anew();
         peer.hears_only_types();
         let fx = peer.machine.show();
         peer.carry(fx);
+        wait_until("it shows there", || daemon.number()["from"] == json!([id]));
     }
     // Three typed wrong: the service stops for it.
     assert_eq!(daemon.number()["stopped"], json!(id));
