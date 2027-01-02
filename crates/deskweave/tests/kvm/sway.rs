@@ -6,6 +6,7 @@
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,7 @@ type Log = Arc<Mutex<Vec<String>>>;
 #[derive(Default)]
 struct Program {
     log: Log,
+    has_keyboard: Arc<AtomicBool>,
     seat: Option<wl_seat::WlSeat>,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
@@ -191,7 +193,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Program {
                 state: WEnum::Value(state),
                 ..
             } => p.say(format!("key {key} {state:?}")),
-            E::Leave { .. } => p.say("no keyboard".to_owned()),
+            E::Enter { .. } => p.has_keyboard.store(true, Ordering::Relaxed),
+            E::Leave { .. } => {
+                p.has_keyboard.store(false, Ordering::Relaxed);
+                p.say("no keyboard".to_owned());
+            }
             E::Modifiers {
                 mods_depressed,
                 mods_locked,
@@ -378,6 +384,7 @@ struct Desk {
     peer: PairedPeer,
     daemon: DaemonGuard,
     log: Log,
+    has_keyboard: Arc<AtomicBool>,
     conn: Connection,
     /// Another keyboard, at this computer.
     other: ZwpVirtualKeyboardV1,
@@ -465,6 +472,7 @@ impl Desk {
         let pointers = program.pointers.as_ref().expect("virtual pointers");
         let mouse = pointers.create_virtual_pointer(Some(seat), &qh, ());
         let log = Log::clone(&program.log);
+        let has_keyboard = Arc::clone(&program.has_keyboard);
         let over = {
             let layers = program.layers.clone().expect("a layer shell");
             let (compositor, qh) = (compositor.clone(), qh.clone());
@@ -503,6 +511,7 @@ impl Desk {
             peer,
             daemon,
             log,
+            has_keyboard,
             conn,
             other,
             mouse,
@@ -921,6 +930,10 @@ impl Desk {
 
     /// The program here gets the keys and the pointer.
     fn works_here(&self) {
+        // Wayland promises no order between two programs: a key from here can be there before what Weave asked for earlier.
+        wait_until("the program has the keyboard", || {
+            self.has_keyboard.load(Ordering::Relaxed)
+        });
         self.type_key(D, true);
         self.type_key(D, false);
         self.until("key 32 Released");
