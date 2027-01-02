@@ -113,7 +113,6 @@ unstable-wgpu-30 = [
 ]
 wayland = [
     "winit/wayland",
-    "winit/wayland-csd-adwaita",
     "glutin?/wayland",
     "glutin-winit?/wayland",
     "dep:arboard",
@@ -251,9 +250,6 @@ default-features = false
 version = "0.28"
 features = ["derive"]
 default-features = false
-
-[dependencies.webbrowser]
-version = "1.2.0"
 
 [dependencies.winit]
 version = "0.30.2"

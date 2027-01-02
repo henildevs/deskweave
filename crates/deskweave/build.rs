@@ -4,13 +4,14 @@ include!("../../packaging/windows.rs");
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    // Functions of the service with the same code are there only once: 35 KB less. Why only here, and with which linker: see
-    // `deskweave-media/build.rs`. Two functions can have one address then, so nothing may compare the addresses of functions:
-    // rustc warns of it (`unpredictable_function_pointer_comparisons`), and no library of the service does it.
+    // Functions with the same code are there only once: 35 KB less for the service, 2 KB for the command. Why only here, and with
+    // which linker: see `deskweave-media/build.rs`. Two functions can have one address then, so nothing may compare the addresses
+    // of functions: rustc warns of it (`unpredictable_function_pointer_comparisons`), but not if they became `*const ()` before.
+    // No library of these two does either.
     let target =
         ["OS", "ARCH", "ENV"].map(|what| std::env::var(format!("CARGO_CFG_TARGET_{what}")));
     if target.each_ref().map(|is| is.as_deref()) == [Ok("linux"), Ok("x86_64"), Ok("gnu")] {
-        println!("cargo:rustc-link-arg-bin=deskweaved=-Wl,--icf=all");
+        println!("cargo:rustc-link-arg-bins=-Wl,--icf=all");
     }
     #[cfg(windows)]
     {
