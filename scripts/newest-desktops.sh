@@ -38,8 +38,8 @@ if [[ $2 == gnome ]]; then
   exit "$status"
 fi
 install sway labwc wlr-randr swaylock wl-clipboard dbus-daemon xorg-x11-server-Xvfb xclip xdotool setxkbmap xrandr xsetroot xprop xwininfo xterm procps-ng findutils util-linux \
-  shadow-utils mesa-dri-drivers xkeyboard-config libxkbcommon-x11 libXcursor libXi
-rpm -q sway labwc wl-clipboard
+  shadow-utils mesa-dri-drivers xkeyboard-config libxkbcommon-x11 libXcursor libXi pipewire-libs
+rpm -q sway labwc wl-clipboard pipewire-libs
 useradd -m tester
 # The tests are built already, and there is no cargo here.
 cat > /usr/local/bin/cargo <<'X'
