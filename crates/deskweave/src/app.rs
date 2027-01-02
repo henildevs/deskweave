@@ -508,8 +508,8 @@ async fn link_again(
 /// Those that [`Registry::want`] has named. But nobody is called at each word that is copied.
 fn call_wanted(app: &Rc<AppState>, last_calls: &mut RateLimiter<String>) {
     let mut wanted = app.link_ctx.registry.borrow().changes.wanted.devices.take();
-    wanted.retain(|device| !last_calls.limited(device.clone(), Instant::now()));
-    call_missing(app, &|device| wanted.contains(device));
+    wanted.retain(|device, ()| !last_calls.limited(device.clone(), Instant::now()));
+    call_missing(app, &|device| wanted.has(device));
 }
 
 /// Calls each of these paired devices that has no link and was near the last time.

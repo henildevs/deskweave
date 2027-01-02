@@ -23,6 +23,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 use crate::calls::Call;
 use crate::devices::{LinkMeta, LinkMsg, Registry};
+use crate::features;
 use crate::identity::Identity;
 #[cfg(feature = "kvm")]
 use crate::kvm::lane::{self, RawLaneKeys, TlsRole};
@@ -754,7 +755,7 @@ async fn run_after_tls(
         .map(packet::sanitize_name)
         .unwrap_or_default();
     let device_type = packet::sanitize_name(pkt.body_str("deviceType").unwrap_or("unknown"));
-    let types = |list| pkt.body_string_list(list).into_iter().collect();
+    let types = |list| features::known_types(&pkt.body_string_list(list));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<LinkMsg>();
     let meta = LinkMeta {

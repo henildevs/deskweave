@@ -3,7 +3,6 @@
 //! Moves the pointer and types here through a virtual pointer and a virtual keyboard: the protocols of sway, labwc,
 //! Hyprland and others. Such a keyboard brings its own keymap, and says itself which modifiers are held.
 
-use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -32,6 +31,7 @@ use super::lane::ScrollAxis;
 use super::late::{Late, Reader, to_write};
 use super::receiver::{Edge, InjectOp};
 use super::wire::{Screens, flush, socket_of, step, sync, text};
+use crate::few::FewMap;
 
 /// One click of a wheel in the pixels of `wl_pointer.axis`, as libinput has it.
 const CLICK: f64 = 15.0;
@@ -48,7 +48,7 @@ const SHIFT: u32 = 1;
 const NUM: u32 = 16;
 
 /// The keys that change a modifier: which bit, and whether it is a lock.
-type Modifiers = HashMap<u16, (u32, bool)>;
+type Modifiers = FewMap<u16, (u32, bool)>;
 
 /// Those of [`PLAIN`]: Shift, Control, Alt, Super, Caps Lock and Num Lock.
 pub(super) fn plain() -> Modifiers {
@@ -64,7 +64,11 @@ pub(super) fn plain() -> Modifiers {
     ];
     let held = held.map(|(code, bit)| (code, (bit, false)));
     let locks = [(58, (LOCK, true)), (69, (NUM, true))];
-    held.into_iter().chain(locks).collect()
+    let mut keys = Modifiers::default();
+    for (code, modifier) in held.into_iter().chain(locks) {
+        keys.insert(code, modifier);
+    }
+    keys
 }
 
 /// The keysyms that change a modifier, with their numbers, and whether it can be a lock.
@@ -104,13 +108,15 @@ fn modifiers_of(keymap: &str) -> Option<Modifiers> {
         "Shift", "Lock", "Control", "Mod1", "Mod2", "Mod3", "Mod4", "Mod5",
     ];
     let is_word = |c: char| c == '_' || c.is_alphanumeric();
-    let (mut codes, mut syms, mut bits) = (HashMap::new(), Vec::new(), HashMap::new());
+    let (mut codes, mut syms, mut bits) = (FewMap::default(), Vec::new(), FewMap::default());
     for part in keymap.split(';') {
         if let Some((_, map)) = part.split_once("modifier_map ") {
             let mut words = map.split(|c| !is_word(c) && !"+-".contains(c));
             let bit = words.next().and_then(|m| real.iter().position(|r| *r == m));
             for name in words.filter(|w| !w.is_empty()) {
-                bits.extend(bit.map(|bit| (name, 1_u32 << bit)));
+                if let Some(bit) = bit {
+                    bits.insert(name, 1_u32 << bit);
+                }
             }
         } else if let Some((name, rest)) = part
             .split_once("key <")
@@ -148,14 +154,11 @@ fn modifiers_of(keymap: &str) -> Option<Modifiers> {
     {
         return None;
     }
-    let mut keys = Modifiers::new();
+    let mut keys = Modifiers::default();
     for (name, sym) in &syms {
         let Some(sym) = *sym else { continue };
         // Right Alt with `ISO_Level3_Shift` stands in no `modifier_map`, but another key with it does.
-        let same = || {
-            syms.iter()
-                .find(|(n, s)| *s == Some(sym) && bits.contains_key(n))
-        };
+        let same = || syms.iter().find(|(n, s)| *s == Some(sym) && bits.has(n));
         let bit = bits.get(name).or_else(|| bits.get(same()?.0));
         if let (Some(bit), Some(code)) = (bit, codes.get(name)) {
             let (name, _, is_lock) = KEYSYMS[sym];
@@ -612,7 +615,9 @@ pub(super) mod tests {
             ),
         ] {
             let mut want = plain();
-            want.extend(more.iter().chain(differs).copied());
+            for (code, modifier) in more.iter().chain(differs) {
+                want.insert(*code, *modifier);
+            }
             if name == "neo" {
                 want.remove(&69);
             }

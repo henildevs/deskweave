@@ -895,7 +895,7 @@ mod drag_tests {
         let mut registry = Registry::new(trust, &ours, Rc::default());
         let takes = [packet::TYPE_SHARE, packet::TYPE_FOLDER];
         let meta = LinkMeta {
-            incoming_capabilities: takes.map(str::to_owned).into(),
+            incoming_capabilities: takes.into(),
             ..LinkMeta::example(PEER, registry.capabilities_for(&[]))
         };
         let (tx, link) = tokio::sync::mpsc::unbounded_channel();
