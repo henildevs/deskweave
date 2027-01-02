@@ -1225,7 +1225,8 @@ async fn a_person_can_use_the_view() {
     println!("a person: {was:?} with {colours} colours");
     assert!(colours > 20);
     // Between the words and the buttons the bar has only the colour of the other computer, here coral.
-    let bar = desktop::Area(was.0 + 400.0, was.1 + 40.0, 400.0, 16.0);
+    // On a screen with 1024 points it is 921 wide, and the buttons begin at 690.
+    let bar = desktop::Area(was.0 + 300.0, was.1 + 40.0, 300.0, 16.0);
     let bar = desktop::colours(bar, folder.path());
     assert!(
         matches!(bar[..], [[blue, green, red]] if red > green && green > blue && red - blue > 60),
@@ -1283,7 +1284,7 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
         return;
     }
     let _alone = DESKTOP.lock().await;
-    // With half the scale, so that it opens with twice the size, below its bar.
+    // With half the scale, so that it opens with twice the size, below its bar. On a small screen it is less.
     let small = "typing@640x400x60";
     let mut show = End::begin(Role::Show, small, None, None, 1.0, json!({})).await;
     let mut view = End::begin(Role::View, small, None, None, 1.0, json!(blocks())).await;
@@ -1332,7 +1333,7 @@ async fn a_small_picture_fills_the_screen_of_a_mac() {
     };
     let coral = |bar: &[[u8; 3]]| matches!(bar, [[blue, green, red]] if red > green && green > blue && red - blue > 60);
     // The title of macOS and our bar.
-    let above = was.3 - 800.0;
+    let above = was.3 - was.2 * 400.0 / 640.0;
     assert!((70.0..90.0).contains(&above), "{was:?}");
     is_right(was, above);
     desktop::click(was.0 + 58.0, was.1 + 15.0);
@@ -1415,10 +1416,11 @@ async fn the_dock_offers_to_quit_the_view() {
     let port = view.port;
     introduce(&mut show, &mut view, port).await;
     are_connected(&mut show, &mut view).await;
-    let its = r#"UI element "deskweave-media" of list 1"#;
+    // macOS 26 shows the name of the bundle, macOS 15 that of the program.
+    let its = r#"(first UI element of list 1 whose name is "Screen" or name is "deskweave-media")"#;
     let begin = Instant::now();
     while desktop::dock(&format!("exists {its}")) != "true" {
-        // On a rented Mac with macOS 26 it shows nothing once a new app is there. `LINE` is looked at there, too.
+        // On a rented Intel Mac with macOS 26 it shows nothing once a new app is there. `LINE` is looked at there, too.
         let names = desktop::dock("name of UI elements of list 1");
         if names.contains("list 1") {
             println!("the Dock: skipped (it shows nothing on this Mac: {names})");
