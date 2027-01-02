@@ -934,6 +934,8 @@ impl Desk {
         wait_until("the program has the keyboard", || {
             self.has_keyboard.load(Ordering::Relaxed)
         });
+        // What was typed before does not count.
+        self.log.lock().expect("log").clear();
         self.type_key(D, true);
         self.type_key(D, false);
         self.until("key 32 Released");
@@ -1536,6 +1538,10 @@ fn sway_a_lock_screen_takes_all_of_it_back() {
         desk.type_key(D, false);
         desk.until("key 32 Released");
         lock.unlock_and_destroy();
+        if version().contains("Hyprland") {
+            // It looks what is under the pointer then. Is that a strip or a panel, the keyboard is nobody's until the mouse moves.
+            desk.move_to(300, 600);
+        }
         desk.sent();
         desk.works_here();
         std::thread::sleep(Duration::from_millis(600));
@@ -2236,7 +2242,8 @@ fn sway_a_click_at_the_edge_of_a_lock_screen_counts_once() {
     // labwc 0.7.1 never lets a lock screen have the pointer.
     assert!(got == want || got.is_empty(), "{got:?}");
     lock.unlock_and_destroy();
-    desk.sent();
+    // After a click on a lock screen sway 1.12 gives the keyboard to nobody until the mouse moves, also without Weave.
+    desk.move_to(300, 600);
     desk.works_here();
 }
 
