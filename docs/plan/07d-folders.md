@@ -167,7 +167,7 @@ Built as follows.
 - **A device that takes no folders** has no such button, and its line at the switch says "Send and receive, no folders". For
   that `devices` has `takesFolders` for each connected device. So the window says it before somebody chooses one. If it
   happens all the same (dropped, or taken back meanwhile): "This device cannot take folders. Choose the files in it."
-- **While it is sent:** "Counting what is in it", then the time left, then "Being saved there" until the other
+- **While it is sent:** "Counting files", then how many are not there yet and the time left ("3 files, 2 min left"), then "Being saved there" until the other
   side has it. For that a transfer that is sent has `folders`, the bytes of each folder as soon as they are counted, and
   `saving`. The size of a folder is shown when it is known.
 - **At the end:** "Sent to the MacBook. 3 items in it were not sent, such as links." That line stays longer than a plain one.

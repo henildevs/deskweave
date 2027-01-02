@@ -372,7 +372,7 @@ Everything can be reached with Tab in the order of reading; Escape goes back; th
   that there is none, with the `deskweave send` command), on macOS `NSOpenPanel`.
 - **A transfer** that this window started is a list of its files. Each row fills while its file moves; name and size
   stay readable. For what comes in, and what the CLI or a file manager sends, only the current name, the number and
-  the total are known, and only these are shown. Below: the time left, and Stop, which stays the same button until the
+  the total are known, and only these are shown. Below: how many are not there yet and the time left ("3 files, 2 min left"), and Stop, which stays the same button until the
   end. If a transfer belongs to another device than the open one, it is a row above the map that leads there. Nothing
   hides it.
 - **Files and folders can be dropped** on a device: 07d, part 2.

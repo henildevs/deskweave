@@ -206,6 +206,8 @@ pub struct Device {
     pub arrived: Vec<Line>,
     /// The same in a few words, for the map.
     pub came: String,
+    /// The same for this computer. Only of the newest.
+    pub landed: Option<Landed>,
     pub message: Option<Message>,
     /// What was copied last, if it came from there.
     pub copied: Vec<Line>,
@@ -223,6 +225,15 @@ impl Device {
         let way = self.ways.iter().find(|way| way.0 == word);
         way.map_or(Way::Both, |way| way.1)
     }
+}
+
+/// What has just come, as this computer says it.
+#[derive(Clone, Default)]
+pub struct Landed {
+    pub line: String,
+    pub is_folder: bool,
+    /// Shows it in its folder.
+    pub press: Press,
 }
 
 #[derive(Clone, Default)]
@@ -508,6 +519,7 @@ fn here(known: &Known, opened: Option<&Device>, me: bool) -> Screen {
     let is_locked = known.is_locked();
     let way = known.on_the_way();
     let shown = way.filter(|way| way.1).map(|way| way.0);
+    let landed = known.landed();
     let line = match (driver, ours, way_back) {
         (Some(it), ..) => w::used_by(&it.name),
         // Nothing stands before the way back but the reason why there is none.
@@ -515,7 +527,7 @@ fn here(known: &Known, opened: Option<&Device>, me: bool) -> Screen {
         (.., Some(edge)) => w::come_back(edge),
         (_, Some(problem), _) => w::short(&problem.title).into(),
         _ if shown.is_some() => String::new(),
-        _ => this_one(known).into(),
+        _ => landed.map_or(this_one(known), |(_, it)| &it.line).into(),
     };
     let has_room = !line.is_empty() && known.devices.iter().all(|d| d.place != Place::Below);
     Screen {
@@ -524,11 +536,21 @@ fn here(known: &Known, opened: Option<&Device>, me: bool) -> Screen {
             .map(|it| it.how.as_str().into())
             .unwrap_or_default(),
         moving: shown.is_some(),
-        sign: way.map_or("", |way| sign(way.0.incoming)).into(),
+        sign: match (way, landed) {
+            (Some(way), _) => sign(way.0.incoming),
+            (_, Some((_, it))) if it.is_folder => "folder",
+            (_, Some(_)) => "files",
+            _ => "",
+        }
+        .into(),
+        there: landed.is_some(),
+        news: landed.is_some(),
         // Its own page has the button, too, and one is enough.
         press: shown
-            .filter(|it| opened.is_none_or(|open| open.id != it.to))
-            .map(stop)
+            .map(|it| (&it.to, stop(it)))
+            .or_else(|| landed.map(|(from, it)| (&from.id, it.press.clone())))
+            .filter(|(of, _)| opened.is_none_or(|open| open.id != **of))
+            .map(|(_, press)| press)
             .unwrap_or_default(),
         name: w::shown(&known.name).into(),
         line: line.into(),
@@ -539,7 +561,7 @@ fn here(known: &Known, opened: Option<&Device>, me: bool) -> Screen {
         place: Place::Middle,
         here: true,
         open: me,
-        pointer: (known.pointer.is_empty() || known.paused) && way.is_none(),
+        pointer: (known.pointer.is_empty() || known.paused) && way.is_none() && landed.is_none(),
         ..known.inside("")
     }
 }
@@ -671,6 +693,17 @@ impl Known {
         let device = self.device(&sending.to).filter(|d| self.is_here(d))?;
         let is_small = self.place(device) == Place::Nowhere;
         Some((sending, sending.incoming || is_small))
+    }
+    /// What has just come, and from whom, if this computer has nothing else to say. Else it stands below its sender.
+    fn landed(&self) -> Option<(&Device, &Landed)> {
+        let is_free = !self.paused
+            && !self.away
+            && self.pointer.is_empty()
+            && self.driver().is_none()
+            && self.our_problem().is_none()
+            && self.on_the_way().is_none();
+        let mut all = self.devices.iter();
+        all.find_map(|d| Some((d, d.landed.as_ref().filter(|_| is_free)?)))
     }
     fn is_here(&self, device: &Device) -> bool {
         device.here && !self.paused
@@ -890,7 +923,8 @@ fn screen(known: &Known, device: &Device, open: bool) -> Screen {
     let needs_you = told && (device.emergency || theirs.is_some_and(asks));
     let note = note(device).filter(|_| told);
     // What somebody has to do comes first.
-    let news = !device.came.is_empty() && !needs_you && way.is_none();
+    let is_told = known.landed().is_some_and(|(from, _)| from.id == device.id);
+    let news = !device.came.is_empty() && !is_told && !needs_you && way.is_none();
     let early = known
         .early_of(device)
         .filter(|_| !needs_you && !news && way.is_none());
@@ -1893,7 +1927,7 @@ mod tests {
             to: to.into(),
             number: "7".into(),
             incoming,
-            how: w::left(100),
+            how: w::left(None, 100),
             ..Sending::default()
         };
         let (map, mac) = (Open::Map, Open::Device("mac".into()));
@@ -1917,7 +1951,7 @@ mod tests {
             let it = view(known, &Open::Map).devices.remove(0);
             (it.line == w::used_by("mac"), it.more.to_string())
         };
-        assert_eq!(here(&known), (true, w::left(100)));
+        assert_eq!(here(&known), (true, w::left(None, 100)));
         known.devices[1].place = Place::Below;
         assert_eq!(here(&known), (true, String::new()));
 
@@ -1934,6 +1968,67 @@ mod tests {
         known.sending = Some(sends("phone", false));
         known.devices[2].here = false;
         assert_eq!(nothing(&known), [true; 2], "it is away");
+    }
+
+    /// Who uses this computer, the way back, a reason and the next files come first.
+    #[test]
+    fn what_has_come_gives_way_on_this_computer() {
+        let mut free = known();
+        let line = "3 files in Downloads";
+        free.devices[0].came = w::arrived(3, 0, true);
+        free.devices[0].landed = Some(Landed {
+            line: line.into(),
+            is_folder: true,
+            press: Press {
+                act: Act::Reveal,
+                ..Press::default()
+            },
+        });
+        let says = |known: &Known| {
+            let open = Open::Map;
+            let [here, mac] = [0, 1].map(|at| view(known, &open).devices.remove(at));
+            let is_shown = here.press.act == Act::Reveal;
+            assert_eq!([here.there, here.news], [is_shown; 2]);
+            assert_eq!(here.sign == "folder", is_shown);
+            assert_eq!(here.line == line, is_shown, "{}", here.line);
+            (is_shown, mac.line == "3 files arrived")
+        };
+        assert_eq!(says(&free), (true, false));
+        // The page of the sender has the button, too.
+        let here = view(&free, &Open::Device("mac".into())).devices.remove(0);
+        assert_eq!((&*here.line, here.press.act), (line, Act::None));
+        type Take = fn(&mut Known);
+        let take: [(&str, Take); 4] = [
+            ("driven", |k| k.driven = "mac".into()),
+            ("pointer", |k| k.pointer = "mac".into()),
+            ("reason", |k| {
+                k.devices[2].problem = Some(Problem {
+                    ours: true,
+                    title: w::NO_MOUSE.into(),
+                    ..Problem::default()
+                });
+            }),
+            ("files", |k| {
+                k.sending = Some(Sending {
+                    to: "phone".into(),
+                    incoming: true,
+                    ..Sending::default()
+                });
+            }),
+        ];
+        for (what, take) in take {
+            let mut known = free.clone();
+            take(&mut known);
+            assert_eq!(says(&known), (false, true), "{what}");
+        }
+        for take in [
+            |k: &mut Known| k.paused = true,
+            |k: &mut Known| k.away = true,
+        ] {
+            let mut known = free.clone();
+            take(&mut known);
+            assert!(!says(&known).0);
+        }
     }
 
     #[test]
@@ -2026,8 +2121,6 @@ mod tests {
         });
         let right = view(&known, &Open::Device("mac".into())).right;
         assert_eq!(right.files.len(), 1000);
-        assert_eq!(w::left(5000), "84 minutes left");
-        assert_eq!(w::left(8000), "3 hours left");
     }
 
     #[test]

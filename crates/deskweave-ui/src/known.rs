@@ -78,6 +78,20 @@ impl Desk {
                 let is_it = |line: &mut Line| line.press.of == came.path.as_str();
                 device.arrived = device.received.extract_if(.., is_it).collect();
                 device.came = w::arrived(came.files, came.folders, true);
+                // This computer has one line, and the newest is the last one.
+                device.landed = (self.came.last() == Some(came)).then(|| {
+                    let folder = came.lies_in.file_name().unwrap_or_default();
+                    Landed {
+                        line: w::landed(came.files, came.folders, &folder.to_string_lossy()),
+                        is_folder: came.files == came.folders,
+                        press: Press {
+                            text: w::SHOW.into(),
+                            act: Act::Reveal,
+                            of: came.path.as_str().into(),
+                            ..Press::default()
+                        },
+                    }
+                });
             }
         }
         for busy in self.busy.iter().filter(|b| b.until.is_none()) {
@@ -103,7 +117,8 @@ impl Desk {
             // Not while it counts, or while it is saved there.
             let is_moving = sending.how == w::IS_MOVING && transfer["bytes"].is_u64();
             if is_moving && done > before && time >= 1.0 {
-                sending.how = w::left((rest / (done - before) * time).round() as u64);
+                let seconds = (rest / (done - before) * time).round() as u64;
+                sending.how = w::left(self.still(transfer, &known.devices), seconds);
             }
             // Of a transfer that this window did not start, only the sums are known.
             if let Some(Sent { files, .. }) = self.sent_as(&transfer["id"]) {

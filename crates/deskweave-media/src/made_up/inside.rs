@@ -133,10 +133,10 @@ pub fn tries(numbers: &str, mut tell: impl FnMut(&str, bool)) {
     tell("has our file", has(left));
     tell("sees who runs", runs());
     tell("reads what others were started with", reads_start());
-    tell(
-        "writes a core",
-        File::create(format!("/cores/{}", std::process::id())).is_ok(),
-    );
+    // With Apple silicon only the administrator may write there, and macOS says so in other words than the fence.
+    let core = File::create(format!("/cores/{}", std::process::id()));
+    let refused = core.is_err_and(|why| why.raw_os_error() == Some(libc::EPERM));
+    tell("writes a core", !refused);
     for name in HELPERS {
         tell(&format!("finds {name}"), finds(name));
     }

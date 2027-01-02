@@ -797,9 +797,7 @@ impl Desk {
                 }
                 // Many small ones after each other are one.
                 if let Some(at) = self.came.iter().position(|old| old.from == came.from) {
-                    let old = self.came.remove(at);
-                    came.files += old.files;
-                    came.folders += old.folders;
+                    came.and(&self.came.remove(at));
                 }
                 came.at = Some(Instant::now());
                 self.came.push(came.clone());

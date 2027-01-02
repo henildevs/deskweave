@@ -865,6 +865,17 @@ fn every_problem_has_room_on_the_map() {
             assert!(c.texts().iter().filter(|t| says(t)).count() >= 4, "{title}");
         }
     }
+    // How many files are on their way, and the time.
+    for (files, seconds) in [((100_000, 0), 45), ((12, 12), 8000), ((3, 0), 700)] {
+        let (mut known, on) = made_up::situation("map-sending").unwrap();
+        let how = words::left(Some(files), seconds);
+        known.sending.as_mut().unwrap().how.clone_from(&how);
+        for size in &sizes {
+            let c = open_this("map-sending", &known, &on, Theme::Light, *size);
+            c.texts_are_whole(|_| false);
+            assert!(c.texts().iter().any(|t| t.0 == how), "{how}");
+        }
+    }
     // Who is here, the way back, and everybody away.
     for name in ["driven", "pointer-there", "no-network"] {
         for size in &sizes {

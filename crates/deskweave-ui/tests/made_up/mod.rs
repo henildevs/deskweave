@@ -97,7 +97,7 @@ pub fn sending(part: f32) -> Sending {
         number: "7".into(),
         files: files.map(|(name, size)| (name.into(), Some(size))).into(),
         part,
-        how: deskweave_ui::words::left(((1.0 - part) * 11.0).ceil() as u64),
+        how: deskweave_ui::words::left(Some((3, 0)), ((1.0 - part) * 11.0).ceil() as u64),
         ..Sending::default()
     }
 }
@@ -718,6 +718,8 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             known.sending = Some(Sending {
                 files,
                 incoming: true,
+                // It could be a folder, and nobody knows that here.
+                how: w::left(None, 7),
                 ..sending(0.4)
             });
             mac()
@@ -755,11 +757,12 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
             } else {
                 "mac"
             };
-            known.sending = Some(Sending {
-                to: to.into(),
-                incoming: name == "map-coming",
-                ..sending(0.4)
-            });
+            let mut sending = sending(0.4);
+            sending.to = to.into();
+            if name == "map-coming" {
+                (sending.incoming, sending.how) = (true, w::left(None, 7));
+            }
+            known.sending = Some(sending);
             Open::Map
         }
         "map-sending-folder" => {
@@ -953,6 +956,16 @@ pub fn situation_with(name: &str, it: &str) -> Option<(Known, Open)> {
         }
         "map-arrived" => {
             known.devices[0].came = w::arrived(3, 0, true);
+            known.devices[0].landed = Some(Landed {
+                line: w::landed(3, 0, "Downloads"),
+                press: Press {
+                    text: w::SHOW.into(),
+                    act: Act::Reveal,
+                    of: "Invoice March.pdf".into(),
+                    ..Press::default()
+                },
+                ..Landed::default()
+            });
             Open::Map
         }
         "problem" => {
