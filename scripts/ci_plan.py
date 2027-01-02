@@ -106,7 +106,7 @@ RULES = [
     (r"crates/deskweave-media/src/capture/x11\.rs$", {"lint", "app", "linux-tests", "minimal", "x11-lockers"}),  # `app` films with it
     (r"crates/deskweave-media/src/capture/x11", {"lint", "linux-tests", "minimal", "x11-lockers"}),
     (r"crates/deskweave-media/src/capture/wayland", {"lint", "linux-tests", "minimal", "sway-newest", "hyprland-newest"}),
-    (r"crates/deskweave-media/src/capture/(portal|pipewire|pod|ring)", {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}),
+    (r"crates/deskweave-media/src/capture/(portal|pipewire|pod|ring)", {"lint", "linux-tests", "minimal", "gnome", "gnome-newest", "sway-newest"}),
     # What all of them share.
     (r"crates/deskweave-media/src/capture/memory\.rs$", {"lint", "app", "linux-tests", "minimal", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
     (r"crates/deskweave-media/src/capture\.rs$", {"lint", "app", "linux-tests", "features", "minimal", "mac-media", "windows", "x11-lockers", "gnome", "gnome-newest", "sway-newest", "hyprland-newest"}),
@@ -121,7 +121,7 @@ RULES = [
     (r"crates/deskweave/src/(bin/|login\.rs$)", SERVICE),
     # What else changes in the daemon cannot break the image: the full run after the merge tries it.
     # Only sway, labwc and their like use these. A newer one can behave otherwise than the one of `linux-tests`.
-    (r"crates/deskweave/src/kvm/(edge_strips|virtual_input|wire)\.rs$", SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"}),
+    (r"crates/deskweave/src/kvm/(edge_strips|hyprland_lock|virtual_input|wire)\.rs$", SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"}),
     (r"crates/deskweave/src/kvm/(edge_portal|macos|mac_drag|wayland|x)", SERVICE - {"mac-image"} - WINDOWS),
     (r"crates/deskweave/src/kvm/", SERVICE - {"mac-image"}),
     # `look_test.py` tries it there with two real services.
@@ -226,7 +226,7 @@ def self_test():
         "crates/deskweave/src/kvm/wayland_held.rs": other_ends | {"gnome"}, "crates/deskweave/src/kvm/crossing.rs": SERVICE - {"mac-image"},
         "crates/deskweave/src/kvm/mac_core.rs": SERVICE - {"mac-image"}, "crates/deskweave/src/kvm/mac_drag.rs": other_ends | {"gnome"},
         "crates/deskweave/src/kvm/edge_strips.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"}, "crates/deskweave/src/kvm/virtual_input.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"},
-        "crates/deskweave/src/kvm/wire.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"},
+        "crates/deskweave/src/kvm/wire.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"}, "crates/deskweave/src/kvm/hyprland_lock.rs": SERVICE - {"mac-image"} | {"sway-newest", "hyprland-newest"},
         "crates/deskweave/tests/kvm/sway.rs": tests | {"windows", "windows-tests", "sway-newest", "hyprland-newest"}, "crates/deskweave/tests/common/sway.rs": tests | {"windows", "windows-tests", "sway-newest", "hyprland-newest"},
         "crates/deskweave/src/kvm/windows_keys.rs": WINDOWS, "crates/deskweave/tests/kvm/windows.rs": {"windows", "windows-tests"},
         "crates/deskweave/src/files/mod.rs": SERVICE - {"mac-image", "gnome"}, "crates/deskweave/src/files/windows.rs": WINDOWS, "crates/deskweave/src/clipboard/mod.rs": SERVICE - {"mac-image", "gnome"},
@@ -259,7 +259,7 @@ def self_test():
         "crates/deskweave/src/screen/start.rs": ALL - {"mac-image"},
         "crates/deskweave-media/src/capture/macos.rs": {"lint", "features", "mac-media"},
         "crates/deskweave-media/src/capture/macos/canvas.m": {"lint", "features", "mac-media"},
-        "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "minimal", "gnome", "gnome-newest"}, "scripts/kde-screen-test.py": {"gnome"}, "scripts/look_test.py": {"gnome", "gnome-newest"},
+        "crates/deskweave-media/src/capture/portal/tests.rs": {"lint", "linux-tests", "minimal", "gnome", "gnome-newest", "sway-newest"}, "scripts/kde-screen-test.py": {"gnome"}, "scripts/look_test.py": {"gnome", "gnome-newest"},
         "scripts/gnome-screen-test.py": {"gnome", "gnome-newest"}, "scripts/screen_test.py": {"gnome", "gnome-newest"},
         "crates/deskweave-media/src/capture/windows.rs": {"windows"}, "crates/deskweave-media/src/capture/windows/watch.rs": {"windows"},
         "crates/deskweave-media/src/way.rs": {"lint", "app", "linux-tests", "gnome", "features", "minimal", "mac-media", "windows"},

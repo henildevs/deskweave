@@ -236,8 +236,8 @@ struct Desk {
     focus: Option<u32>,
     /// A strip was put back under the pointer, which rests there. To enter it is no touch.
     is_put_back: bool,
-    /// The same after an unlock, until the new strip is shown.
-    is_unlocked: bool,
+    /// The same after an unlock: where, until the new strip there is shown.
+    unlocked_at: Option<Place>,
     /// The keyboard was taken for a push, and none came of it. A hand that pushes on without the key gets it for so long.
     rests: Option<Instant>,
     /// The last crossing brought no keyboard: another program has it for itself, such as an open menu.
@@ -460,7 +460,7 @@ impl Desk {
             taken: None,
             focus: None,
             is_put_back: false,
-            is_unlocked: false,
+            unlocked_at: None,
             rests: None,
             is_refused: false,
             back: None,
@@ -608,12 +608,16 @@ impl Desk {
     /// Hyprland gives the keyboard to what lies under the pointer then, and if that is a strip, to nobody until the mouse
     /// moves. When the strip goes, it looks again, and a new one takes nothing away.
     fn unlocked(&mut self) {
-        self.is_put_back = self.inside.is_some();
-        self.is_unlocked = self.is_put_back;
+        let strip = self.inside.as_ref().and_then(|i| self.strip(i.strip));
+        // After a second one at once the pointer was on a strip that is gone already.
+        if let Some(place) = strip.map(|s| s.place) {
+            (self.is_put_back, self.unlocked_at) = (true, Some(place));
+        }
+        // Else a click goes through them now, and `close` brings them back.
+        self.stale |= self.open.is_none();
         for strip in std::mem::take(&mut self.strips) {
             self.end(strip);
         }
-        self.stale = true;
     }
 
     /// One pixel along the edge, and back. Hyprland 0.56 says only then that the pointer is on the new strip, and a push
@@ -690,9 +694,10 @@ impl Desk {
             return;
         };
         strip.is_hidden = !is_shown;
-        let (id, edge) = (strip.id, strip.place.edge);
-        if is_shown && std::mem::take(&mut self.is_unlocked) {
-            self.nudge(edge);
+        let (id, place) = (strip.id, strip.place);
+        // Another edge may be shown first, and along that one the pointer would leave its own.
+        if is_shown && self.unlocked_at.take_if(|at| *at == place).is_some() {
+            self.nudge(place.edge);
         }
         if !is_shown && self.inside.as_ref().is_some_and(|i| i.strip == id) {
             self.over();
@@ -920,7 +925,7 @@ impl Desk {
         // What was given on before the last has come here by now, or never will.
         self.ours.truncate(1);
         // Where all have gone, new ones come. The pointer gets into one also if it rests there, so a push is seen.
-        self.stale |= self.is_sticky;
+        self.stale = true;
         for strip in &self.strips {
             strip.surface.set_input_region(None);
             strip.surface.commit();
@@ -2073,14 +2078,20 @@ pub(super) mod tests {
     async fn after_an_unlock_there_are_new_strips() {
         let (mut strips, asked) = at_an_edge().await;
         let desk = &mut strips.desk;
-        desk.edges = vec![Edge::Right];
+        // The other edge comes first, and the pointer is not there.
+        desk.edges = vec![Edge::Bottom, Edge::Right];
+        desk.strips[0].place.output = desk.screens.outputs[0].name;
         let before = desk.strips[0].id;
         desk.unlocked();
+        desk.unlocked();
         desk.arrange();
-        assert!(desk.strips.len() == 1 && desk.strips[0].id != before);
-        let shown = desk.strips[0].surface.clone();
+        assert!(desk.strips.len() == 2 && desk.strips.iter().all(|s| s.id != before));
+        desk.strips.reverse();
         let output = desk.screens.outputs[0].output.clone();
-        desk.shown(&shown, &output, true);
+        for at in [1, 0] {
+            let shown = desk.strips[at].surface.clone();
+            desk.shown(&shown, &output, true);
+        }
         // In 256ths of a pixel, one down and one up.
         let moves = asked_of_the_hand(desk, &asked);
         assert!(moves.ends_with(&[(0, 256), (0, 256_u32.wrapping_neg())]));
@@ -2095,6 +2106,12 @@ pub(super) mod tests {
         desk.arrange();
         enter(desk);
         assert!(desk.is_pushing);
+        // A strip that is made while a click goes through would not get the pointer on Hyprland 0.57.
+        desk.open = Some(Instant::now() + OPEN);
+        desk.unlocked();
+        assert!(!desk.stale);
+        desk.close();
+        assert!(desk.stale);
     }
 
     /// Its release was told to nobody. It must not keep the pointer from a push, nor another button from its click.

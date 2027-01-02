@@ -1601,12 +1601,18 @@ fn sway_after_a_lock_what_is_typed_arrives() {
     let mut desk = Desk::new(ONE);
     desk.place("right");
     let rest = || std::thread::sleep(Duration::from_millis(800));
-    for is_away in [false, true, false, true] {
+    for (is_away, clicks) in [(false, false), (true, false), (false, true), (true, false)] {
         if is_away {
             desk.cross(200);
         } else {
             desk.move_to(1279, 200);
             rest();
+        }
+        // On Hyprland 0.56 an edge that was clicked leads on only once the mouse has moved away, also without a lock.
+        if clicks && !version().contains("Hyprland 0.56") {
+            // Then the edge lets the pointer through for half a second, and the unlock comes before that is over.
+            desk.click(true);
+            desk.click(false);
         }
         let mut locker = Locker::new(&desk);
         common::until_some("the lock screen has the keyboard", || {
