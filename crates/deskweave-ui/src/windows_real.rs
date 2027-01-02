@@ -372,12 +372,15 @@ fn the_ground_of_the_buttons(scale: f32) {
             // SAFETY: It is the desktop itself.
             let _ = unsafe { SetForegroundWindow(GetShellWindow()) };
         }
-        for (page, asks) in [
-            (Page::Pair, false),
-            (Page::Map, false),
-            (Page::Map, true),
-            (Page::Side, false),
-            (Page::Side, true),
+        // Slate is dark in the light look, too.
+        for (page, tone, asks) in [
+            (Page::Pair, Tone::Leaf, false),
+            (Page::Map, Tone::Leaf, false),
+            (Page::Map, Tone::Leaf, true),
+            (Page::Side, Tone::Leaf, false),
+            (Page::Side, Tone::Leaf, true),
+            (Page::Side, Tone::Slate, false),
+            (Page::Side, Tone::Slate, true),
         ] {
             // The page of this test draws itself again now and then.
             for _ in 0..5 {
@@ -388,7 +391,7 @@ fn the_ground_of_the_buttons(scale: f32) {
                     app.global::<Look>().set_theme(theme);
                     app.set_page(page);
                     let mut right = app.get_right();
-                    right.tone = Tone::Leaf;
+                    right.tone = tone;
                     app.set_right(right);
                     app.set_question(if asks { "Really?".into() } else { "".into() });
                     windows_shell::tint(&app);
@@ -396,13 +399,13 @@ fn the_ground_of_the_buttons(scale: f32) {
                 sleep(Duration::from_millis(200));
             }
             let (ours, its_own) = (pixel(152.0, 6.0), pixel(143.0, 6.0));
-            println!("{theme:?} {page:?} {asks}: {ours:06x} {its_own:06x}");
+            println!("{theme:?} {page:?} {tone:?} {asks}: {ours:06x} {its_own:06x}");
             // What lies there on the page of connecting is a picture.
             if page != Page::Pair {
                 // Slint mixes the shade of a question a little differently. Nobody sees one step of 255.
                 let is_near =
                     [0, 8, 16].map(|n| (ours >> n & 0xff).abs_diff(its_own >> n & 0xff) < 2);
-                assert_eq!(is_near, [true; 3], "{theme:?} {page:?} {asks}");
+                assert_eq!(is_near, [true; 3], "{theme:?} {page:?} {tone:?} {asks}");
             }
             // Its sign for closing can be seen on it.
             let signs = (12..36).flat_map(|x| (8..22).map(move |y| (x as f32, y as f32)));
@@ -412,7 +415,10 @@ fn the_ground_of_the_buttons(scale: f32) {
                 .max();
             // Windows makes them paler behind another program.
             let least = if is_front { 200 } else { 100 };
-            assert!(most > Some(least), "{theme:?} {page:?} {asks}: {most:?}");
+            assert!(
+                most > Some(least),
+                "{theme:?} {page:?} {tone:?} {asks}: {most:?}"
+            );
         }
     }
     // The app draws its own page again, and the ground follows without the test.

@@ -482,10 +482,13 @@ impl Screen {
                 Stage::Asked => "asked",
                 Stage::Waits => "waits",
                 Stage::Question { .. } if s.held => "question",
-                Stage::NoSign | Stage::Question { .. } | Stage::Starts | Stage::Connects => {
-                    "starts"
-                }
-                Stage::On { .. } => "on",
+                Stage::On { drawn: true, .. } => "on",
+                // It can still end without a picture.
+                Stage::NoSign
+                | Stage::Question { .. }
+                | Stage::Starts
+                | Stage::Connects
+                | Stage::On { .. } => "starts",
                 Stage::Ends => "ends",
             }
             .to_owned(),

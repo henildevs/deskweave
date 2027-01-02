@@ -311,7 +311,8 @@ Rust code sets it before the app is shown (`src/frame.rs`). Without that there i
   size, and tells us of it at once: then they go to the middle of our line again, before anybody sees it. "Your desk" and "Back" begin right of them,
   and at the left edge in full screen. A double click on the line does what the System Settings say: zoom, minimize or nothing. In full screen it does
   nothing. An empty toolbar would also give them this place, but on macOS 15 it swallows the clicks on our line. While another program is in front
-  they are grey, in the look that was chosen in the app.
+  they are grey, in the look that was chosen in the app. On macOS 26 they are in the dark one where a dark page lies under them: connecting, and
+  slate in a narrow app. macOS 15 draws them in a grey that can be seen there anyway, better than that of its dark look.
 - On GNOME the settings portal says `button-layout` and `action-double-click-titlebar` (`src/looks.rs`), at the start and at each change, also while
   the app is open. What is left of the colon stands at the left. Words that we do not know count for nothing, and closing is always there, at the
   right if the setting does not name it. If nobody answers, it is only closing. The app follows at most five times a second, and buttons wait half a

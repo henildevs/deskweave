@@ -38,7 +38,8 @@ thread_local! {
     static SIZE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     /// What is asked for now is the size of the picture.
     static OF_PICTURE: Cell<bool> = const { Cell::new(false) };
-    /// The colour behind them, and whether their signs are light.
+    /// The colour behind them, and whether the page is dark. For their signs Windows takes black or white by the colour
+    /// alone. The other one is for the thin line around the app.
     static LOOK: Cell<(u32, bool)> = const { Cell::new((DWMWA_COLOR_DEFAULT, false)) };
 }
 
