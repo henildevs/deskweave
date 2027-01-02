@@ -515,7 +515,7 @@ jobs:
       - run: DESKWEAVE_TEST_LOCK=macos cargo test -p deskweave-media --test session --locked when_macos_locks -- --nocapture
       - name: Build what a release would have, for both kinds of Mac, and look at the size
         run: |
-          rustup target add aarch64-apple-darwin
+          rustup target add aarch64-apple-darwin || rustup target add aarch64-apple-darwin || rustup target add aarch64-apple-darwin
           cargo build -p deskweave-media --release --locked --target x86_64-apple-darwin --target aarch64-apple-darwin
           for kind in x86_64 aarch64; do
             size="$(wc -c < "target/$kind-apple-darwin/release/deskweave-media" | tr -d ' ')"
