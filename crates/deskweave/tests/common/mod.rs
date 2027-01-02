@@ -143,6 +143,8 @@ pub struct DaemonGuard {
     pub data_dir: PathBuf,
     pub device_id: String,
     pub tcp_port: u16,
+    /// Where the peers of a test call it.
+    pub address: std::net::Ipv4Addr,
     pub udp_port: u16,
     pub allow: &'static [&'static str],
 }
@@ -288,6 +290,7 @@ impl DaemonGuard {
             data_dir,
             device_id,
             tcp_port,
+            address: std::net::Ipv4Addr::LOCALHOST,
             udp_port,
             allow: opts.allow,
         }
