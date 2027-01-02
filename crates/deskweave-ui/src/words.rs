@@ -322,12 +322,12 @@ pub fn arrived(files: u64, folders: u64, is_there: bool) -> String {
 }
 /// The same on the computer where they are now. `folder`: the name of the one where all of them lie.
 pub fn landed(files: u64, folders: u64, folder: &str) -> String {
-    let line = format!("{files}{} in {}", what(files, folders), shown(folder));
-    // The map has room for 20 letters.
-    if folder.is_empty() || line.chars().count() > 20 {
-        return arrived(files, folders, true);
+    let line = format!("{files}{} in {}", what(files, folders), apart(folder));
+    // The map has room for 20 letters. Nobody sees the two signs around the name.
+    match folder.is_empty() || line.chars().count() > 22 {
+        true => arrived(files, folders, true),
+        false => line,
     }
-    format!("{files}{} in {}", what(files, folders), apart(folder))
 }
 /// `missing`: so many more were to come.
 pub fn came(is_folder: bool, files: u64, missing: u64, size: &str, when: &str) -> String {
@@ -1549,6 +1549,9 @@ mod tests {
             let said = landed(files, folders, folder);
             assert_eq!(said.replace(['\u{2068}', '\u{2069}'], ""), line);
         }
+        // A name from right to left turns only itself.
+        let said = landed(3, 0, "הורדות");
+        assert_eq!(said, "3 files in \u{2068}הורדות\u{2069}");
     }
 
     /// It gets mixed up with Windows.

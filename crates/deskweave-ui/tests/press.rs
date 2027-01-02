@@ -3144,6 +3144,28 @@ fn a_press_for_stop_does_not_show_the_files_and_the_other_way_round() {
         assert_eq!(c.press(button), [does], "{name}");
         mock_elapsed_time(Duration::from_millis(600));
     }
+    // The same with the keyboard on it.
+    for (before, was, known, does) in [
+        (&coming, "Stop 7", &arrived, shows),
+        (&arrived, shows, &coming, "Stop 7"),
+    ] {
+        let start = || open_this("map-coming", before, &at, Theme::Light, HIGH);
+        let c = start();
+        let steps = (1..30).find(|_| {
+            c.key(Key::Tab);
+            c.key(Key::Return);
+            c.heard.take() == [was]
+        });
+        let c = start();
+        (0..steps.expect(was)).for_each(|_| c.key(Key::Tab));
+        show(&c.app, view(known, &at));
+        mock_elapsed_time(Duration::from_millis(100));
+        c.key(Key::Return);
+        assert_eq!(c.heard.take(), [""; 0], "{does}");
+        mock_elapsed_time(Duration::from_millis(600));
+        c.key(Key::Return);
+        assert_eq!(c.heard.take(), [does]);
+    }
 }
 
 /// Up where they leave, down where they arrive. And what this computer has to say stays below it.

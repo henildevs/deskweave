@@ -414,7 +414,8 @@ screens says from where to where, and "Stop" is on it. For a phone this computer
 about how long it takes: "3 files, 2 min left". If files and folders are mixed, or if it comes from another computer, only the time stands there.
 
 What has just come stands for ten seconds: on the map below this computer as "3 files in Downloads", with "Show" on its screen, and on the page of the device.
-The folder is the one where the files lie. If they lie in more than one, or its name is too long for the map, it says "3 files arrived". If this computer
+The folder is the one where the files lie. If they lie in more than one, or its name is too long for the map, it says "3 files arrived", also with "Show". So it does
+with more than 20 files at once: "25 files arrived". If this computer
 has something else to say, such as who uses it or that files are still on their way, "3 files arrived" stands below the computer they came from.
 So does what came from a second computer. On a small map there is no "Show", only on the page of the device. Then it
 is the first one in the list below. The list of all is in the app and in `deskweave files`. What you have sent is told there for ten seconds, too: "3 files arrived"
@@ -620,8 +621,8 @@ asks and answers, and shows the picture if the program `deskweave-media` lies be
 - All of the picture is seen, as large as the view has room, and it keeps its shape: in full screen it reaches the edges, also when that
   screen has fewer dots than this one. At first it is about as large as it is for a person over there. The magnifying glass in the bar
   shows it dot for dot, and back; it is there whenever the two differ.
-- With several screens the one who looks can go from one to the next, with the small screens in the bar above the picture. So far this
-  works on Windows and with X11, sway, Hyprland and labwc. On those last three a turned screen is not among them. The question is the
+- With several screens the one who looks can go from one to the next, with the small screens in the bar above the picture. This works on
+  Windows, on a Mac, and with X11, sway, Hyprland and labwc. On those last three a turned screen is not among them. The question is the
   same, and one yes counts for all of them; "MacBook sees all 3 screens" stands here while somebody looks. GNOME and KDE show the one that
   you pick in the question of the desktop.
 

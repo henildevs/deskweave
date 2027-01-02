@@ -262,7 +262,7 @@ impl AsFd for Screen {
 #[cfg(windows)]
 pub use windows::Windows as Screen;
 
-/// The main display of macOS.
+/// One display of macOS, first the main one.
 #[cfg(target_os = "macos")]
 pub use macos::Mac as Screen;
 
@@ -333,16 +333,13 @@ pub fn clock(clock: libc::clockid_t) -> Duration {
 }
 
 /// More screens than this are not offered.
-#[cfg(any(target_os = "linux", windows))]
 const MOST: usize = crate::message::MOST_SCREENS as usize;
 
 /// Left edge, upper edge, width and height.
-#[cfg(any(target_os = "linux", windows))]
 type Place = (i32, i32, i32, i32);
 
 /// The numbers of the screens to choose from: from left to right, and the upper one first. Two at the same place show the
 /// same, so they are one.
-#[cfg(any(target_os = "linux", windows))]
 fn in_order(all: &[(Place, u32)], main: u32) -> Vec<u32> {
     let (mut numbers, mut last) = (Vec::new(), None);
     // The sort of the library would cost 8 KB.
