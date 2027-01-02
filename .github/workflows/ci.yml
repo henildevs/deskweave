@@ -596,6 +596,21 @@ jobs:
       - run: cargo test -p deskweave-ui --profile drawn --locked --bin deskweave-ui an_app_on_a_mac -- --nocapture
         env:
           DESKWEAVED: ${{ github.workspace }}/target/drawn/deskweaved
+      # Each walk leaves the same question of macOS behind, several times. They would lie over the pictures of the next tests.
+      - run: |
+          osascript <<'E'
+          set answered to 0
+          repeat 60 times
+            try
+              tell application "System Events" to tell window 1 of process "UserNotificationCenter" to click button 1
+              set answered to answered + 1
+              delay 0.4
+            on error
+              exit repeat
+            end try
+          end repeat
+          return "answered: " & answered
+          E
       # On the Intel machines the chooser never appears, and the display never goes dark.
       - run: cargo test -p deskweave-media --lib --locked capture::macos -- --nocapture --test-threads=1
         env:
