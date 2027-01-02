@@ -22,7 +22,7 @@ Four downloads. Their names are the same in every release, so a link to the newe
 |---|---|---|
 | `deskweave-linux-x86_64.deb` | Ubuntu 22.04 and newer, Debian 12 and newer, and what builds on them | 4.4 MB (measured) |
 | `deskweave-linux-x86_64.rpm` | Fedora; the same file works on openSUSE Leap 16 and Tumbleweed | 4.4 MB (measured) |
-| `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | 7.9 MB (measured) |
+| `deskweave-mac-universal.dmg` | macOS 13 and newer, Intel and Apple silicon in one file | 6.9 MB (measured) |
 | `deskweave-windows-x86_64.exe` | Windows 11 | 3.4 MB (measured) |
 
 | | Linux | Mac |
@@ -181,8 +181,8 @@ nightly:** no nightly compiler, and no builds of `main` among the releases.
   built and trusted. The packages have no signature of their own, as that needs a key. openSUSE may ask about it, and on
   Fedora 45 a plain `rpm -i` refuses such a package (tried), so the page says `sudo dnf install ./<file>`, which works.
 - **Only packages that GitHub built are published.** Those made on somebody's computer contain the names of its folders.
-- **The same lines in both,** before removing and not before an update, each with its own condition (`dpkg` says `remove`, `rpm` says 0): it ends the window and the daemon, of all users. A program that can use the mouse
-  must not go on after somebody removed it. It goes by `/proc/*/exe`, which must be `/usr/bin/deskweaved` or `/usr/bin/deskweave-ui`; after an update
+- **The same lines in both,** before removing and not before an update, each with its own condition (`dpkg` says `remove`, `rpm` says 0): it ends the window, the daemon and the program for the picture of a screen, of all users. A program that can use the mouse
+  must not go on after somebody removed it. It goes by `/proc/*/exe`, which must be `/usr/bin/deskweaved`, `/usr/bin/deskweave-ui` or `/usr/bin/deskweave-media`; after an update
   "(deleted)" stands behind it. By name it would end somebody's own copy, and a small Debian has no `pkill`. The root folder of the process must be ours,
   too: a program in a container on the same computer shows the same path. First it asks them to end, and after five seconds it ends them. Tried.
 - **The `.deb` asks for** `libc6 (>= 2.35)`, `libgcc-s1`, `libfontconfig1`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxkbcommon0`,
@@ -243,7 +243,7 @@ that belongs to the owner of the computer. The window already names the firewall
 | | Now | Limit, checked in the workflow |
 |---|---|---|
 | `.deb`, `.rpm` | 4.4 MB each | 4.5 MB each, checked in `package-linux.sh` |
-| `.dmg` for both kinds of Mac | 7.93 MB (8.37 MB in 0.3.1); for Intel only: 3.86 MB | 4.02 MB for each kind of processor, so 8.04 MB; checked in `mac-app.sh` |
+| `.dmg` for both kinds of Mac | 6.85 MB (8.37 MB in 0.3.1); for Intel only: 3.84 MB | 7.06 MB; for Intel only 3.96 MB; checked in `mac-app.sh`. It is made in two steps, because in one it was at times 1 MB larger with the same files |
 | Installer for Windows | 3.4 MB | 3.5 MB, checked in `windows-installer.ps1` |
 | On the disk | Linux 14.3 MB, Mac about 18 MB, Windows 8.7 MB | by the limits of `budget.sh` and `budget.ps1` for each program |
 

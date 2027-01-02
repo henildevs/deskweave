@@ -187,6 +187,13 @@ files=$(as_root "${list[@]}")
 [ "$(wc -l <<< "$files")" -gt 9 ] || no "the package has only these files: $files"
 settings=$(homes)
 [ "$(wc -l <<< "$settings")" -gt 5 ] || no "only these files in the home folders: $settings"
+# The program for the picture of a screen, which no package has yet: another one stands in for it.
+as_root cp /bin/bash /usr/bin/deskweave-media
+as_root bash -c 'mkfifo /wait; exec /usr/bin/deskweave-media -c "read -r _ <> /wait" > /dev/null 2>&1 &'
+picture() { programs | sed -n 's, 0 /usr/bin/deskweave-media$,,p'; }
+looks() { [ -n "$(picture)" ]; }
+wait_for "program for the picture of a screen" looks
+as_root bash -c 'kill -STOP "$1"' - "$(picture)"
 # One that hangs: it must be ended, too.
 as_root bash -c 'kill -STOP "$1"' - "$(programs | sed -n 's, 1001 /usr/bin/.*,,p')"
 as_root "${remove[@]}" > /dev/null
