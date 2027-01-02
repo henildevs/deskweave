@@ -1037,7 +1037,7 @@ impl Desk {
     /// It has the keyboard, so it is on the screen.
     fn is_back(&mut self) {
         // Else the desktop may have put it away, and only the keyboard says that it is there again. On some it follows the
-        // pointer, so only what gives something with one press waits then: a question, and what two computers will share.
+        // pointer, so only a question waits then, and the page that gives all chosen rights at once.
         let shares = self.open == Open::Pair(Step::Share);
         let may_be =
             |app: App| (shares || !app.get_question().is_empty()) && !knows_minimized(&app);
