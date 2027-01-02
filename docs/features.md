@@ -413,7 +413,8 @@ screens says from where to where, and "Stop" is on it. For a phone this computer
 about how long it takes: "3 files, 2 min left". If files and folders are mixed, or if it comes from another computer, only the time stands there.
 
 What has just come stands for ten seconds: on the map below this computer as "3 files in Downloads", with "Show" on its screen, and on the page of the device.
-The folder is the one where the files lie. If they lie in more than one, or its name is too long for the map, it says "3 files arrived". If this computer
+The folder is the one where the files lie. If they lie in more than one, or its name is too long for the map, it says "3 files arrived", also with "Show". So it does
+with more than 20 files at once: "25 files arrived". If this computer
 has something else to say, such as who uses it or that files are still on their way, "3 files arrived" stands below the computer they came from.
 So does what came from a second computer. On a small map there is no "Show", only on the page of the device. Then it
 is the first one in the list below. The list of all is in the app and in `deskweave files`. What you have sent is told there for ten seconds, too: "3 files arrived"

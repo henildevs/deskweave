@@ -396,6 +396,20 @@ mod tests {
         let apart = file(4, "b", &["/x/In/5", "/x/Out/6"]);
         let said = hear(&mut desk, &[&apart, &three, &two, &one]);
         assert_eq!(said, is(all, "/x/In/5", quiet, quiet));
+        // Only folders have the sign of one.
+        for (id, folders, line, sign) in [
+            (5, [true, false], "2 in In", "files"),
+            (6, [true, true], "2 folders in In", "folder"),
+        ] {
+            desk.came.clear();
+            let mut lot = file(id, "b", &["/x/In/7", "/x/In/8"]);
+            for (at, is_folder) in folders.into_iter().enumerate() {
+                lot["received"][at]["isFolder"] = json!(is_folder);
+            }
+            assert_eq!(hear(&mut desk, &[&lot]).0, line);
+            let here = view(&desk.known(), &Open::Map).devices.remove(0);
+            assert_eq!(here.sign, sign, "{line}");
+        }
     }
 
     /// From the button to its end, with what is in it.
